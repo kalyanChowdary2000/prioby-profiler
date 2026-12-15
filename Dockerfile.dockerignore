@@ -1,0 +1,8 @@
+parca
+parca-agent
+opentelemetry-ebpf-profiler
+**/.git
+companion/fsync_*.go
+companion/fsync_*.o
+companion/net_*.go
+companion/net_*.o
