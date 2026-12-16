@@ -304,7 +304,7 @@ Read-only check of `collector/` against the pins in `upstream/`.
 1. **Profiler pin.** `collector/go.mod:6` and `upstream/parca-agent/go.mod:213` have the same line: `replace go.opentelemetry.io/ebpf-profiler => github.com/parca-dev/opentelemetry-ebpf-profiler v0.0.202641-0.20261204014608-e145e0e53748`. Match.
 2. **eBPF licenses.** `collector/bpf/fsync.bpf.c:9` and `collector/bpf/net.bpf.c:14`: `char LICENSE[] SEC("license") = "GPL";`, both with `// SPDX-License-Identifier: GPL-2.0` on line 1. Match.
 3. **Profile types.** `fireweave_ping` (`main.go:72`), `fireweave_fsync` and `fireweave_net` (`main.go:92`). No others. Match.
-4. **Capability check.** `hasCap` (`main.go:194-202`) reads `CapEff` from `/proc/self/status`; `main.go:87` logs a warning if neither `CAP_CHECKPOINT_RESTORE` nor `CAP_SYS_ADMIN` is set (the collector still runs; Java/.NET/Python frames would stay unnamed). Match.
+4. **Capability check.** `hasCap` (`main.go:194-202`) reads `CapEff` from `/proc/self/status`; `main.go:87` logs and **exits with code 1** if neither `CAP_CHECKPOINT_RESTORE` nor `CAP_SYS_ADMIN` is set (without them Java/.NET/Python frames would stay unnamed with no error). Match. (Line numbers as of Step 2; Step 4 added `-version` above them.)
 5. **Network-round fixes.** Send starts or closes a round (`net.bpf.c:112-138`, `start_round` at 94); the reply is recorded on `kretprobe/tcp_recvmsg` (`net.bpf.c:152-167`); the return value is `int ret` (`net.bpf.c:153`, "a 64-bit read would not sign-extend -EAGAIN"); `tcp_close` closes the round and deletes it (`net.bpf.c:170-179`). Match.
 6. **Registration points for a new profile type** (all in `collector/`):
    - the probe's sample type: `typeMeta("<sample_type>")` (`probes.go:59`, used at 72 and 106);
@@ -353,3 +353,12 @@ Same image: P4 step 0, the frame log counts the library's GC placeholder frames 
 - **Multi-arch image:** the build stage runs on the builder's arch (`--platform=$BUILDPLATFORM`) and cross-compiles with `GOARCH=$TARGETARCH`; tests run natively. `docker buildx build --platform linux/arm64,linux/amd64 --build-arg VERSION=v0.1.0-dev -f collector/Dockerfile .` built both; `/prioby` ELF machine `b7` (AArch64) and `3e` (x86-64); `-version` prints `v0.1.0-dev` on both (amd64 under emulation).
 - **Not tested:** loading the x86 eBPF objects on an x86 kernel (needs an x86 node, Step 6 / P9).
 - **Check (arm64 image `sha256:a9e6742f…`):** `fw-judge.mjs --targets go-plain,python-plain --kinds disk,db,net` (`results/fw-2026-12-16T10-45-38-512Z.json`): all 24 verdicts equal `fw-2026-12-16T08-53-55-742Z.json`; fsync 2,287 / 2,295 (Go), 994 / 996 (Python).
+
+## Step 5: release files (2026-12-16, P10, D26, D27)
+
+- Added `LICENSE` (Apache-2.0, text from the vendored profiler), `collector/bpf/LICENSE` (GPL-2.0, text from the profiler's `support/ebpf/LICENSE`), `GPL-SOURCE.md`, `README.md`, `SECURITY.md`, `docs/install.md`, `CHANGELOG.md` (v0.1.0, not released).
+- **Third-party licenses** in `licenses/` (not `THIRD_PARTY/`: on a case-insensitive macOS file system that is the same folder as `third_party/`; a first script run deleted `third_party/` from the working tree, restored from git and checked with `diff -r`). `scripts/third-party.sh` runs `go list -deps` for linux/arm64 and linux/amd64 in `golang:1.26`: 42 modules. NOTICE files owed and copied: `github.com/elastic/go-freelru`, `google.golang.org/grpc`. The phase P10 table said 43 modules for arm64 only; the script's count is 42 across both arches (not re-checked which one differs).
+- **Correction to the P1 section above:** a missing `CAP_CHECKPOINT_RESTORE` makes the collector exit with code 1 (plan §4.3 was right).
+- **Install doc tested as written** (the local `prioby` image and `--network parca-lab_default` instead of the published image): probes attached, first flush after 10 s, `-ping` → `ping ok`, `-version` → `v0.1.0-dev`, and Parca's `/api/profiles/types` listed `fireweave_fsync`, `fireweave_net`, `fireweave_ping` after 15 s of `tm-go-plain` traffic.
+- **Not done:** pushing `ghcr.io/kalyanchowdary2000/prioby`. It is published with the `v0.1.0` tag, after Steps 6–8.
+- B6: the install doc recommends `--off-cpu-threshold=0.1` (NOTES sampling test); the lab judge keeps 1.

@@ -237,13 +237,13 @@ Also required (tested, NOTES Phase 9): `pid: host`, `cgroup: host`, `/sys/kernel
 | Architecture | arm64 | x86_64: image builds (Step 4), not run on an x86 kernel yet (P9) | others |
 | Parca server | v0.30.1 | other versions | — |
 | parca-agent | v0.52.1 alongside. **Required** for CPU, off-CPU, and native (Rust/C) names: the server symbolizes them from the agent's debuginfo upload (NOTES Phase 6 + 7) | other versions | collector without the agent: native frames unnamed |
-| Privileges | six capabilities, `pid: host`, `cgroup: host`, `/sys/kernel/debug`; no `--privileged` | — | missing `CHECKPOINT_RESTORE`: the collector refuses to start |
+| Privileges | six capabilities, `pid: host`, `cgroup: host`, `/sys/kernel/debug`; no `--privileged` | — | missing `CHECKPOINT_RESTORE`: the collector exits with code 1 |
 | App settings | none (every `fw-judge.mjs` target ran with no profiler settings) | — | Track B Go memory needs `net/http/pprof` (D8) |
 | CPU sampling rate (L2) | 19 Hz (lab default, `AGENT_SAMPLING_HZ`) | 100 / 1000 Hz: P11 | — |
 | SDKs (L3) | none yet | Node, Python, Ruby, Java, .NET, Bun: P13–P18 | Go, Rust: no SDK planned (§3.2) |
-| DB wait named | Java, .NET (blocking + async), Go, Python (+ asyncio), Rust (blocking + async) | — | Node, Ruby (until P4), Bun: per app only |
-| Network wait named | .NET, Python, Rust blocking. Java, lab async Rust: only with agent `--off-cpu-threshold` > 0 | — | Go HTTP, Node, real async Rust, Ruby (until P4), Bun: per app only |
-| Disk (fsync) | exact counts in all 8; named in Java, .NET, Go, Python, Node, Rust | — | Ruby names (until P4), Bun names |
+| DB wait named | Java, .NET (blocking + async), Go, Python (+ asyncio), Rust (blocking + async), Ruby (P4) | — | Node, Bun: per app only |
+| Network wait named | .NET, Python, Rust blocking, Ruby (P4). Java, lab async Rust: only with agent `--off-cpu-threshold` > 0 | — | Go HTTP, Node, real async Rust, Bun: per app only |
+| Disk (fsync) | exact counts in all 8; named in Java, .NET, Go, Python, Node, Rust, Ruby (P4) | — | Bun names |
 | Security | — | — | **WriteRaw has no auth** (`writer.go:15`): the Parca server's network must be private |
 
 ---
@@ -695,7 +695,7 @@ Output measured numbers; do not quote upstream figures.
 |---|---|
 | Consolidation | Done first (IMPLEMENTATION.md Step 1, D17): collector, docs and lab in `prioby-profiler`; `ebpf.git` archived. P10 only checks nothing outside the repo is needed to build, deploy or judge |
 | `LICENSE` (ours) | Go code and lab: the license from decision 1. `collector/bpf/*.bpf.c`: GPL-2.0 text (SPDX headers already say GPL-2.0). `third_party/` keeps its upstream licenses |
-| Third-party licenses | Generated from the modules **linked into the binary** (`GOOS=linux GOARCH=arm64 go list -deps`: 43 modules on 2026-12-16), not by hand. Includes the Parca OTel fork (Apache-2.0 + its `LICENSES/`), cilium/ebpf (MIT), google/pprof (Apache-2.0) |
+| Third-party licenses | Done in `licenses/` by `scripts/third-party.sh` (42 modules, arm64 + amd64, 2026-12-16). Generated from the modules **linked into the binary** (`go list -deps`), not by hand. Includes the Parca OTel fork (Apache-2.0 + its `LICENSES/`), cilium/ebpf (MIT), google/pprof (Apache-2.0) |
 | `NOTICE` | **Owed**: `github.com/elastic/go-freelru` and `google.golang.org/grpc` ship NOTICE files and are linked in. (NOTES Phase 8 says no NOTICE is owed; that checked only the fork — correct NOTES.) The OTel fork has no NOTICE. Parca server and agent are **not** in our binary: nothing owed for them unless we ship their images |
 | GPL source | If we ship a binary or image: the complete source of both GPL-2.0 eBPF parts, with build scripts, or a written offer (3 years). Ours: `collector/bpf/`. The profiler's `support/ebpf` (embedded as `tracer.ebpf.<arch>`): after P4 it is in this repo (`third_party/`), so the repo itself is the source; before P4, link the pinned fork commit. Modified GPL files marked as changed |
 | eBPF license lines | Re-check `SEC("license") = "GPL"` in every `.bpf.c` after any P4/P5 change (P1 checks it today) |
