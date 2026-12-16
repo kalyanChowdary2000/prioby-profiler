@@ -76,7 +76,7 @@ v1.0.0 — L2 + L3
 Step 9   P11 sampling rate ............ measured; default proposed (owner)
 Step 10  P12 SDK spec ........ drafted; waits for review (B12)
 Step 11  P13 Node SDK ......... prototype done (pg, fetch; no memory yet)
-Step 12  P14 Python SDK (5–8 d)
+Step 12  P14 Python SDK ....... done (memory −25% req in lab; default owner)
 Step 13  P15 Ruby SDK (3–5 d)
 Step 14  P16 Java SDK (5–10 d)
 Step 15  P17 .NET SDK (5–10 d)

@@ -1,0 +1,11 @@
+[project]
+name = "prioby"  # placeholder: name and registry are decided in P20 (docs/sdk-spec.md §2)
+version = "0.0.0"
+description = "Prioby SDK for Python: names the coroutine behind asyncpg/aiohttp waits and live memory, sent to Parca"
+license = "Apache-2.0"
+requires-python = ">=3.11"  # co_qualname
+dependencies = []
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"

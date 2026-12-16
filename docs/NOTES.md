@@ -437,3 +437,33 @@ The SDK starts V8's sampling heap profiler in-process (`node:inspector`, `HeapPr
 - **Decision:** the SDK does not change V8 flags. A user who needs exact memory names on hot paths can run with `--no-turbo-inlining --no-maglev-inlining` (cost measured above: −2% mixed, −8.5% memory-only).
 
 - `fw-judge.mjs` now includes `node-sdk` in its default targets, so `tm-node-sdk` must be running (`docker compose --profile plain up -d` in `apps/node`).
+
+## P14: Python SDK (2026-12-16, IMPLEMENTATION.md Step 12)
+
+Code: `sdk/python/prioby/` (standard library only). `python -m prioby app.py` (or `import prioby` in `sitecustomize`); off unless `PRIOBY_SDK_ENABLED=1`. Lab service `tm-python-sdk` (`fw-judge.mjs` target `python-sdk`): same image as python-plain, SDK mounted at `/sdk`.
+
+- **Async:** wraps `asyncpg` (`connect`, `Connection.fetch/fetchrow/fetchval/execute/executemany/close`) and `aiohttp` (`ClientSession._request`, `ClientResponse.read`). The stack is taken when the wrapper coroutine starts, so its parent frame is the coroutine that awaited it.
+- **Memory:** `tracemalloc`. Its frames carry file and line only; the SDK maps a line to its function by compiling the file once and walking the code objects (Python 3.12 inlines list comprehensions, so their lines belong to the function).
+
+**Finding: `tracemalloc` cannot stay on.** It records every allocation and has no sampling. In the lab image (Python 3.12), a loop of `render_catalog_rows`:
+
+| `tracemalloc` frames | ms per call | snapshot + statistics, 600k live objects |
+|---|---|---|
+| off | 3.2 | — |
+| 1 | 31.4 (10×) | 0.8 s |
+| 8 / 32 | 53.8 (17×) | 1.6–1.8 s |
+
+With it always on, the app served 355 requests in 45 s instead of 8,825, and used ~100% CPU when idle (`results/sdk/python-tracemalloc-always-on.json`). So the SDK traces for a short window per flush (`TRACE_S`), takes the snapshot, and stops. The value is the live bytes of objects allocated in that window.
+
+Runs (45 s, all kinds; SDK off = python-plain in the same run):
+
+| Run | SDK off | SDK on | Memory (`render_catalog_rows`) | `list_products_async` | `get_shipping_quote_async` |
+|---|---|---|---|---|---|
+| traced 1 s of 10 (`results/fw-2026-12-16T12-13-40-506Z.json`) | 9,104 | 5,687 (−38%) | ✓ 90% | ✓ 91% | ✓ 90% |
+| **traced 0.2 s of 10 (kept; `results/sdk/python-trace-0.2s.json`)** | 9,171 | 6,888 (**−25%**) | ✓ 77% | ✓ 92% | ✓ 93% |
+| async hooks only, no tracing (`results/sdk/python-async-hooks-only-2.json`) | 9,121 | 8,661 (−5%) | — | ✓ 96% | ✓ 96% |
+
+- The collector already names the Python async calls (✓ 61–94% in these runs), so for Python the SDK adds memory. Stock Parca has none for Python.
+- −25% is the lab's worst case: `/memory` allocates 10,000 strings per call, and the app is GIL-bound under a closed-loop load. Not measured on a less allocation-heavy app.
+- The SDK delays start-up by ~15 s in the lab container (imports `asyncpg` and `aiohttp` at start). Not measured precisely.
+- **Open for the owner:** whether Python memory stays on by default with the SDK (as now) or becomes opt-in.

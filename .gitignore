@@ -9,3 +9,4 @@
 # Local tool output, not project content
 /.architecture-map/
 /.claude/
+__pycache__/

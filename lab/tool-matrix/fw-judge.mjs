@@ -38,8 +38,9 @@ const TARGETS = {
   rust: { lang: "Rust", container: "tm-rust", case: "snake", extra: ASYNC, raw: "rust", parcaScrape: "tm-rust" },
   "ruby-plain": { lang: "Ruby", container: "tm-ruby-plain", case: "snake", raw: "ruby-plain" },
   bun: { lang: "Bun", container: "tm-bun", case: "camel", raw: "bun" },
-  // L3: node-noflags with the Prioby SDK on (sdk/node); scored also from prioby_async (P19)
-  "node-sdk": { lang: "Node.js", container: "tm-node-sdk", case: "camel", raw: "node", sdk: true },
+  // L3: the plain app with the Prioby SDK on (sdk/<language>); sdk = the wait kinds its prioby_async covers, plus memory (P19)
+  "node-sdk": { lang: "Node.js", container: "tm-node-sdk", case: "camel", raw: "node", sdk: ["db", "net"] },
+  "python-sdk": { lang: "Python", container: "tm-python-sdk", case: "snake", extra: ASYNC, raw: "python-perf", sdk: ["db-async", "net-async"] },
 }
 const SELECTED = arg("targets", Object.keys(TARGETS).join(",")).split(",")
 for (const t of SELECTED) if (!TARGETS[t]) throw new Error(`unknown target ${t}`)
@@ -177,7 +178,7 @@ for (const r of runs) {
       }
     }
     // SDK (L3): the function that started the async call, from prioby_async
-    if (r.sdk && port) {
+    if (r.sdk?.includes(kind)) {
       const sns = await through(`${ASYNC_T}{${fw}}`, win, f, fns), sr = sns / 1e6 / tm.totalMs
       cell.sdk = { verdict: verdict(sr), ratio: sr, evidence: `${Math.round(100 * sr)}% of the true ${Math.round(tm.totalMs)} ms (SDK async timing)` }
     }
