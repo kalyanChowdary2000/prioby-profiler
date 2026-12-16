@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.0 — not released yet
+
+- Opt-in SDKs (L3) for Node and Bun, Python, Ruby, Java and .NET (`sdk/`, [docs/sdk/](docs/sdk/README.md)): the function behind async DB and HTTP calls (`prioby_async`) and memory by stack (`prioby_memory`). Off unless `PRIOBY_SDK_ENABLED=1`. Not published to package registries yet.
+- Lab judge scores the SDKs; results page has an SDK table with the cost per language.
+
 ## v0.1.0 — not released yet
 
 First release: the eBPF collector (L1) next to stock Parca.

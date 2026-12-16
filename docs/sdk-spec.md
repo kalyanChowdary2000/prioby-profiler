@@ -1,6 +1,6 @@
 # Prioby SDK spec (L3, plan.md P12, D20)
 
-Status: **draft for review** (2026-12-16). No SDK code exists yet. Every SDK (P13–P18) follows this spec.
+Status: **draft for review** (2026-12-16). SDKs for Node, Python, Ruby, Java and .NET were built against this draft (Bun uses the Node SDK); what they do and what they measured: [docs/sdk/](sdk/README.md), NOTES P13–P18. Where the build changed the draft, §6 says so.
 
 ## 1. Purpose and scope
 
@@ -69,8 +69,19 @@ No user-supplied free-form labels in v1 (cardinality).
 ## 6. What each SDK hooks
 
 - **Async attribution:** wrap the runtime's DB and HTTP client entry points (e.g. Node `pg`, `fetch`/`http`; Python `asyncpg`, `aiohttp`/`httpx`; Java `HttpClient.sendAsync`, JDBC; .NET `HttpClient`, Npgsql; Ruby `pg`, `Net::HTTP`). At call start, capture the stack (the initiating function); at completion, record the duration against that stack. The runtime's context mechanism carries the start record across awaits: Node/Bun `AsyncLocalStorage`, Python `contextvars`, Ruby fiber-locals, Java context propagation, .NET `AsyncLocal<T>`. If a runtime cannot attribute the wait to the initiating function, the SDK says so and the language stays a gap (P13–P18 prompt).
-- **Memory:** the runtime's own heap profiler; no allocation hooks of our own.
-- **Call counts:** opt-in list of function names (`PRIOBY_COUNT=fn1,fn2`); counted by wrapping those functions. Off by default.
+- **Memory:** the runtime's own heap profiler; no allocation hooks of our own. As built (NOTES P13–P18):
+
+| Runtime | Source | Value | Limit found |
+|---|---|---|---|
+| Node | V8 sampling heap profiler (`node:inspector`) | `inuse_space` | inlined functions are reported under their caller |
+| Bun | none | — | `HeapProfiler.startSampling` missing; memory off |
+| Python | `tracemalloc`, 0.2 s of every 10 s | `inuse_space` of objects allocated in the window | always on: 10–17× slower allocation, so duty-cycled |
+| Ruby | `ObjectSpace.trace_object_allocations`, 0.2 s of every 10 s | `inuse_space`, one frame (the owning method) | no stack, only the allocation line |
+| Java | JFR `jdk.ObjectAllocationSample` | `alloc_space` (delta) | allocation rate, not live bytes |
+| .NET | EventPipe GC `AllocationTick` via TraceEvent `TraceLog` | `alloc_space` (delta) | needs two MIT dependencies; no line numbers |
+
+- **What async each SDK hooks, as built:** Node/Bun `pg`, `fetch`; Python `asyncpg`, `aiohttp`; Ruby `pg`, `Net::HTTP`; Java `HttpClient.send` (from JFR `jdk.ThreadPark`, no wrapping); .NET none (the collector names .NET async waits).
+- **Call counts:** opt-in list of function names (`PRIOBY_COUNT=fn1,fn2`); counted by wrapping those functions. Off by default. **Not built (2026-12-16):** wrapping a function by name needs a way into the module that defines it, which the lab apps do not give (functions private to a Node ES module or to the running `__main__` module), and Java and .NET would need bytecode changes. Open for the owner: drop from v1.0, or design it per runtime.
 
 ## 7. Build or reuse (B12)
 
@@ -87,7 +98,7 @@ Evidence, checked 2026-12-16 on the lab apps:
 | Call counts | none | — | **Build** |
 | Transport | Pyroscope SDKs push to Pyroscope's own ingest API, which Parca does not have (§3) | — | **Build** (small: §3) |
 
-**Proposed B12 decision:** build the SDKs; reuse only each runtime's heap profiler (plus `@datadog/pprof` for Node) for memory. Record as a decision in plan §7 after review.
+**Proposed B12 decision:** build the SDKs; reuse only each runtime's heap profiler for memory. Record as a decision in plan §7 after review. The SDKs were built this way; `@datadog/pprof` was not needed (Node's own `node:inspector` heap sampling was enough).
 
 ## 8. Tests (per SDK, P13–P18 gate)
 

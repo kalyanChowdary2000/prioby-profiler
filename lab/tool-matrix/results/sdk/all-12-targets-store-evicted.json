@@ -1,0 +1,2040 @@
+{
+  "seconds": 45,
+  "kinds": [
+    "cpu",
+    "memory",
+    "disk",
+    "db",
+    "net"
+  ],
+  "results": [
+    {
+      "name": "java-plain",
+      "lang": "Java",
+      "container": "tm-java-plain",
+      "id": "1e4762a2e29921c89b22c6a061c035f0769d29737330a900ed9ad30f310ce1ec",
+      "window": [
+        1797425389194,
+        1797425457257
+      ],
+      "counts": {
+        "POST /disk": 874,
+        "GET /cpu": 888,
+        "POST /memory": 857,
+        "GET /net": 1416,
+        "GET /db": 1481
+      },
+      "errors": {},
+      "stats": {
+        "scoreOrders": {
+          "totalMs": 10075.133094,
+          "calls": 888
+        },
+        "renderCatalogRows": {
+          "totalMs": 825.495075,
+          "calls": 857
+        },
+        "saveReceiptSync": {
+          "totalMs": 952.941901,
+          "calls": 874
+        },
+        "listProducts": {
+          "totalMs": 47672.938123,
+          "calls": 1481
+        },
+        "getShippingQuote": {
+          "totalMs": 87700.760966,
+          "calls": 1416
+        }
+      },
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "totalMs": 10075.133094,
+            "calls": 888
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no cpu profile"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "y",
+            "share": 0.18709935897435898,
+            "evidence": "19% of the app's CPU (raw: processor samples) [run java-fp]"
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "totalMs": 825.495075,
+            "calls": 857
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "p",
+            "share": 0.10765235457063711,
+            "evidence": "11% of memory:page faults (raw) [run java-fp]"
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "totalMs": 952.941901,
+            "calls": 874
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 953 ms (fsync timing)",
+            "calls": 0,
+            "appCalls": 0,
+            "trueCalls": 874
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 953 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.8789318550928166,
+            "evidence": "88% of the true 1163 ms (raw: fsync timing) [run java-fp]"
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "totalMs": 47672.938123,
+            "calls": 1481
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 47673 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 47673 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9829955098329588,
+            "evidence": "98% of the true 44790 ms (raw: off-CPU wait) [run java-fp]"
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "totalMs": 87700.760966,
+            "calls": 1416
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 87701 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 87701 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9937213835845764,
+            "evidence": "99% of the true 86028 ms (raw: off-CPU wait) [run java-fp]"
+          }
+        }
+      }
+    },
+    {
+      "name": "java-sdk",
+      "lang": "Java",
+      "container": "tm-java-sdk",
+      "id": "914fc17b9445ae30cc812e43ae220b6fb37f2da51fa6e3bb1a8e6301465fc5b9",
+      "window": [
+        1797425437041,
+        1797425505127
+      ],
+      "counts": {
+        "POST /memory": 856,
+        "GET /cpu": 880,
+        "POST /disk": 828,
+        "GET /net": 1464,
+        "GET /db": 1438
+      },
+      "errors": {},
+      "stats": {
+        "scoreOrders": {
+          "totalMs": 10056.551868,
+          "calls": 880
+        },
+        "renderCatalogRows": {
+          "totalMs": 701.148544,
+          "calls": 856
+        },
+        "saveReceiptSync": {
+          "totalMs": 917.716062,
+          "calls": 828
+        },
+        "listProducts": {
+          "totalMs": 45838.366442,
+          "calls": 1438
+        },
+        "getShippingQuote": {
+          "totalMs": 90347.050289,
+          "calls": 1464
+        }
+      },
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "totalMs": 10056.551868,
+            "calls": 880
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no cpu profile"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "y",
+            "share": 0.18709935897435898,
+            "evidence": "19% of the app's CPU (raw: processor samples) [run java-fp]"
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "totalMs": 701.148544,
+            "calls": 856
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "note": "— (waits only)",
+          "sdk": {
+            "verdict": "n",
+            "evidence": "no prioby_memory profile"
+          },
+          "raw": {
+            "verdict": "p",
+            "share": 0.10765235457063711,
+            "evidence": "11% of memory:page faults (raw) [run java-fp]"
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "totalMs": 917.716062,
+            "calls": 828
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 918 ms (fsync timing)",
+            "calls": 0,
+            "appCalls": 0,
+            "trueCalls": 828
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 918 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.8789318550928166,
+            "evidence": "88% of the true 1163 ms (raw: fsync timing) [run java-fp]"
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "totalMs": 45838.366442,
+            "calls": 1438
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 45838 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 45838 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9829955098329588,
+            "evidence": "98% of the true 44790 ms (raw: off-CPU wait) [run java-fp]"
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "totalMs": 90347.050289,
+            "calls": 1464
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 90347 ms (send-to-reply timing)"
+          },
+          "sdk": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 90347 ms (SDK async timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 90347 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9937213835845764,
+            "evidence": "99% of the true 86028 ms (raw: off-CPU wait) [run java-fp]"
+          }
+        }
+      }
+    },
+    {
+      "name": "dotnet-plain",
+      "lang": ".NET",
+      "container": "tm-dotnet-plain",
+      "id": "3990d4028f7bbcb733b48f157cf302653388783fe21732e834be2e1682447510",
+      "window": [
+        1797425484826,
+        1797425552880
+      ],
+      "counts": {
+        "POST /memory": 1062,
+        "POST /disk": 1079,
+        "GET /cpu": 1131,
+        "GET /db": 1853,
+        "GET /net": 1796,
+        "GET /db-sync": 1828,
+        "GET /net-sync": 1875
+      },
+      "errors": {},
+      "stats": {
+        "ScoreOrders": {
+          "calls": 1131,
+          "totalMs": 12126.716205
+        },
+        "RenderCatalogRows": {
+          "calls": 1062,
+          "totalMs": 1677.228193
+        },
+        "SaveReceiptSync": {
+          "calls": 1079,
+          "totalMs": 1360.508945
+        },
+        "ListProducts": {
+          "calls": 1853,
+          "totalMs": 58177.064812
+        },
+        "GetShippingQuote": {
+          "calls": 1796,
+          "totalMs": 110016.616183
+        },
+        "ListProductsSync": {
+          "calls": 1828,
+          "totalMs": 57120.773294
+        },
+        "GetShippingQuoteSync": {
+          "calls": 1875,
+          "totalMs": 115007.675206
+        }
+      },
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 1131,
+            "totalMs": 12126.716205
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no cpu profile"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "y",
+            "share": 0.28440366972477066,
+            "evidence": "28% of the app's CPU (raw: processor samples) [run dotnet-perfmap]"
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "calls": 1062,
+            "totalMs": 1677.228193
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "y",
+            "share": 0.870536653567623,
+            "evidence": "87% of memory:page faults (raw) [run dotnet-perfmap]"
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 1079,
+            "totalMs": 1360.508945
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1361 ms (fsync timing)",
+            "calls": 0,
+            "appCalls": 0,
+            "trueCalls": 1079
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1361 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9035789818583562,
+            "evidence": "90% of the true 1689 ms (raw: off-CPU wait) [run dotnet-perfmap]"
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 1853,
+            "totalMs": 58177.064812
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 58177 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 58177 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.989115390614493,
+            "evidence": "99% of the true 58085 ms (raw: send-to-reply timing) [run dotnet-perfmap]"
+          }
+        },
+        "db-sync": {
+          "fn": "listProductsSync",
+          "truth": {
+            "calls": 1828,
+            "totalMs": 57120.773294
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 57121 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 57121 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9970549425698889,
+            "evidence": "100% of the true 53533 ms (raw: send-to-reply timing) [run dotnet-perfmap]"
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "calls": 1796,
+            "totalMs": 110016.616183
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 110017 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 110017 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9934290496564913,
+            "evidence": "99% of the true 107552 ms (raw: send-to-reply timing) [run dotnet-perfmap]"
+          }
+        },
+        "net-sync": {
+          "fn": "getShippingQuoteSync",
+          "truth": {
+            "calls": 1875,
+            "totalMs": 115007.675206
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 115008 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 115008 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9977143495516764,
+            "evidence": "100% of the true 113046 ms (raw: off-CPU wait) [run dotnet-perfmap]"
+          }
+        }
+      }
+    },
+    {
+      "name": "dotnet-sdk",
+      "lang": ".NET",
+      "container": "tm-dotnet-sdk",
+      "id": "afd42729fb90a48a014d8feb3878bff3a80a7ce6f77b028f97e2fe36b246f4a3",
+      "window": [
+        1797425532484,
+        1797425600543
+      ],
+      "counts": {
+        "POST /memory": 1148,
+        "POST /disk": 1095,
+        "GET /cpu": 1162,
+        "GET /db-sync": 1825,
+        "GET /db": 1873,
+        "GET /net": 1818,
+        "GET /net-sync": 1784
+      },
+      "errors": {},
+      "stats": {
+        "ScoreOrders": {
+          "calls": 1162,
+          "totalMs": 13143.435316
+        },
+        "RenderCatalogRows": {
+          "calls": 1148,
+          "totalMs": 2627.783905
+        },
+        "SaveReceiptSync": {
+          "calls": 1095,
+          "totalMs": 1273.792449
+        },
+        "ListProducts": {
+          "calls": 1873,
+          "totalMs": 59070.228647
+        },
+        "GetShippingQuote": {
+          "calls": 1818,
+          "totalMs": 111572.807548
+        },
+        "ListProductsSync": {
+          "calls": 1825,
+          "totalMs": 57357.603239
+        },
+        "GetShippingQuoteSync": {
+          "calls": 1784,
+          "totalMs": 110208.162564
+        }
+      },
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 1162,
+            "totalMs": 13143.435316
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no cpu profile"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "y",
+            "share": 0.28440366972477066,
+            "evidence": "28% of the app's CPU (raw: processor samples) [run dotnet-perfmap]"
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "calls": 1148,
+            "totalMs": 2627.783905
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "note": "— (waits only)",
+          "sdk": {
+            "verdict": "n",
+            "evidence": "no prioby_memory profile"
+          },
+          "raw": {
+            "verdict": "y",
+            "share": 0.870536653567623,
+            "evidence": "87% of memory:page faults (raw) [run dotnet-perfmap]"
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 1095,
+            "totalMs": 1273.792449
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1274 ms (fsync timing)",
+            "calls": 0,
+            "appCalls": 0,
+            "trueCalls": 1095
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1274 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9035789818583562,
+            "evidence": "90% of the true 1689 ms (raw: off-CPU wait) [run dotnet-perfmap]"
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 1873,
+            "totalMs": 59070.228647
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 59070 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 59070 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.989115390614493,
+            "evidence": "99% of the true 58085 ms (raw: send-to-reply timing) [run dotnet-perfmap]"
+          }
+        },
+        "db-sync": {
+          "fn": "listProductsSync",
+          "truth": {
+            "calls": 1825,
+            "totalMs": 57357.603239
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 57358 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 57358 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9970549425698889,
+            "evidence": "100% of the true 53533 ms (raw: send-to-reply timing) [run dotnet-perfmap]"
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "calls": 1818,
+            "totalMs": 111572.807548
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 111573 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 111573 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9934290496564913,
+            "evidence": "99% of the true 107552 ms (raw: send-to-reply timing) [run dotnet-perfmap]"
+          }
+        },
+        "net-sync": {
+          "fn": "getShippingQuoteSync",
+          "truth": {
+            "calls": 1784,
+            "totalMs": 110208.162564
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 110208 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 110208 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9977143495516764,
+            "evidence": "100% of the true 113046 ms (raw: off-CPU wait) [run dotnet-perfmap]"
+          }
+        }
+      }
+    },
+    {
+      "name": "python-plain",
+      "lang": "Python",
+      "container": "tm-python-plain",
+      "id": "d645f6c9470a82da10ee63703de2bb7bf8cf289d48ca00b9720773fb285547a6",
+      "window": [
+        1797425580185,
+        1797425648249
+      ],
+      "counts": {
+        "GET /db": 1577,
+        "GET /net": 1587,
+        "POST /memory": 916,
+        "GET /net-async": 1574,
+        "GET /db-async": 1576,
+        "POST /disk": 900,
+        "GET /cpu": 943
+      },
+      "errors": {},
+      "stats": {
+        "list_products": {
+          "calls": 1577,
+          "totalMs": 59862.92218398194
+        },
+        "get_shipping_quote": {
+          "calls": 1587,
+          "totalMs": 99782.41011798491
+        },
+        "render_catalog_rows": {
+          "calls": 916,
+          "totalMs": 2750.673401978929
+        },
+        "get_shipping_quote_async": {
+          "calls": 1574,
+          "totalMs": 103099.82051001862
+        },
+        "list_products_async": {
+          "calls": 1576,
+          "totalMs": 66108.82135600878
+        },
+        "save_receipt_sync": {
+          "calls": 900,
+          "totalMs": 1982.3657890265167
+        },
+        "score_orders": {
+          "calls": 943,
+          "totalMs": 8683.855954988758
+        }
+      },
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 943,
+            "totalMs": 8683.855954988758
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no cpu profile"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "y",
+            "share": 0.24786576390933177,
+            "evidence": "25% of the app's CPU (raw: processor samples) [run python-perf]"
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "calls": 916,
+            "totalMs": 2750.673401978929
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "p",
+            "share": 0.20322223588734473,
+            "evidence": "20% of memory:page faults (raw) [run python-perf]"
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 900,
+            "totalMs": 1982.3657890265167
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1982 ms (fsync timing)",
+            "calls": 0,
+            "appCalls": 0,
+            "trueCalls": 900
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1982 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.8924989151693927,
+            "evidence": "89% of the true 2334 ms (raw: off-CPU wait) [run python-perf]"
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 1577,
+            "totalMs": 59862.92218398194
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 59863 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 59863 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9247242651108943,
+            "evidence": "92% of the true 57396 ms (raw: off-CPU wait) [run python-perf]"
+          }
+        },
+        "db-async": {
+          "fn": "listProductsAsync",
+          "truth": {
+            "calls": 1576,
+            "totalMs": 66108.82135600878
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 66109 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 66109 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.7003339879343659,
+            "evidence": "70% of the true 70178 ms (raw: send-to-reply timing) [run python-perf]"
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "calls": 1587,
+            "totalMs": 99782.41011798491
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 99782 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 99782 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9878043382315695,
+            "evidence": "99% of the true 91790 ms (raw: off-CPU wait) [run python-perf]"
+          }
+        },
+        "net-async": {
+          "fn": "getShippingQuoteAsync",
+          "truth": {
+            "calls": 1574,
+            "totalMs": 103099.82051001862
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 103100 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 103100 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.8825003816196064,
+            "evidence": "88% of the true 96672 ms (raw: send-to-reply timing) [run python-perf]"
+          }
+        }
+      }
+    },
+    {
+      "name": "python-sdk",
+      "lang": "Python",
+      "container": "tm-python-sdk",
+      "id": "2e79b64bc67799013fb5e9631888f38b7597af90806da046b5c64d54de84a7d7",
+      "window": [
+        1797425627926,
+        1797425695961
+      ],
+      "counts": {
+        "GET /cpu": 718,
+        "POST /memory": 704,
+        "POST /disk": 717,
+        "GET /db": 1267,
+        "GET /net": 1203,
+        "GET /db-async": 1224,
+        "GET /net-async": 1225
+      },
+      "errors": {},
+      "stats": {
+        "score_orders": {
+          "calls": 718,
+          "totalMs": 14803.5124909984
+        },
+        "render_catalog_rows": {
+          "calls": 704,
+          "totalMs": 26662.092336020578
+        },
+        "save_receipt_sync": {
+          "calls": 717,
+          "totalMs": 2909.4653650099644
+        },
+        "list_products": {
+          "calls": 1267,
+          "totalMs": 56543.43941403022
+        },
+        "get_shipping_quote": {
+          "calls": 1203,
+          "totalMs": 76992.69204102711
+        },
+        "list_products_async": {
+          "calls": 1224,
+          "totalMs": 63375.80107303256
+        },
+        "get_shipping_quote_async": {
+          "calls": 1225,
+          "totalMs": 89888.61678400644
+        }
+      },
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 718,
+            "totalMs": 14803.5124909984
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no cpu profile"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "y",
+            "share": 0.24786576390933177,
+            "evidence": "25% of the app's CPU (raw: processor samples) [run python-perf]"
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "calls": 704,
+            "totalMs": 26662.092336020578
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "note": "— (waits only)",
+          "sdk": {
+            "verdict": "n",
+            "evidence": "no prioby_memory profile"
+          },
+          "raw": {
+            "verdict": "p",
+            "share": 0.20322223588734473,
+            "evidence": "20% of memory:page faults (raw) [run python-perf]"
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 717,
+            "totalMs": 2909.4653650099644
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 2909 ms (fsync timing)",
+            "calls": 0,
+            "appCalls": 0,
+            "trueCalls": 717
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 2909 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.8924989151693927,
+            "evidence": "89% of the true 2334 ms (raw: off-CPU wait) [run python-perf]"
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 1267,
+            "totalMs": 56543.43941403022
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 56543 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 56543 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9247242651108943,
+            "evidence": "92% of the true 57396 ms (raw: off-CPU wait) [run python-perf]"
+          }
+        },
+        "db-async": {
+          "fn": "listProductsAsync",
+          "truth": {
+            "calls": 1224,
+            "totalMs": 63375.80107303256
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 63376 ms (send-to-reply timing)"
+          },
+          "sdk": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 63376 ms (SDK async timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 63376 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.7003339879343659,
+            "evidence": "70% of the true 70178 ms (raw: send-to-reply timing) [run python-perf]"
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "calls": 1203,
+            "totalMs": 76992.69204102711
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 76993 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 76993 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9878043382315695,
+            "evidence": "99% of the true 91790 ms (raw: off-CPU wait) [run python-perf]"
+          }
+        },
+        "net-async": {
+          "fn": "getShippingQuoteAsync",
+          "truth": {
+            "calls": 1225,
+            "totalMs": 89888.61678400644
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 89889 ms (send-to-reply timing)"
+          },
+          "sdk": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 89889 ms (SDK async timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 89889 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.8825003816196064,
+            "evidence": "88% of the true 96672 ms (raw: send-to-reply timing) [run python-perf]"
+          }
+        }
+      }
+    },
+    {
+      "name": "node-noflags",
+      "lang": "Node.js",
+      "container": "tm-node-noflags",
+      "id": "8f5291a16aa7bb4f121aed54820830983cbdf9a556595293b232c5e0a6eafcc7",
+      "window": [
+        1797425675815,
+        1797425743879
+      ],
+      "counts": {
+        "POST /memory": 1817,
+        "POST /disk": 1741,
+        "GET /cpu": 1782,
+        "GET /net": 2860,
+        "GET /db": 2881
+      },
+      "errors": {},
+      "stats": {
+        "renderCatalogRows": {
+          "calls": 1817,
+          "totalMs": 895.1401429735124
+        },
+        "saveReceiptSync": {
+          "calls": 1741,
+          "totalMs": 1513.541092036292
+        },
+        "scoreOrders": {
+          "calls": 1782,
+          "totalMs": 20109.319526989013
+        },
+        "getShippingQuote": {
+          "calls": 2860,
+          "totalMs": 190528.42129697092
+        },
+        "listProducts": {
+          "calls": 2881,
+          "totalMs": 104039.659299016
+        }
+      },
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 1782,
+            "totalMs": 20109.319526989013
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no cpu profile"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "p",
+            "share": 0.007328605200945627,
+            "evidence": "1% of the app's CPU (raw: processor samples) [run node]"
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "calls": 1817,
+            "totalMs": 895.1401429735124
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "n",
+            "share": 0.017533774073009486,
+            "evidence": "2% of memory:page faults (raw) [run node]"
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 1741,
+            "totalMs": 1513.541092036292
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1514 ms (fsync timing)",
+            "calls": 0,
+            "appCalls": 0,
+            "trueCalls": 1741
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1514 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9142828261708397,
+            "evidence": "91% of the true 1844 ms (raw: fsync timing) [run node]"
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 2881,
+            "totalMs": 104039.659299016
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 104040 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 104040 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "p",
+            "ratio": 1.1804582314116567e-7,
+            "evidence": "per service only: 2674 calls to port 5432 timed, 97329 ms in all (no function) [run node]"
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "calls": 2860,
+            "totalMs": 190528.42129697092
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 190528 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 190528 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "p",
+            "ratio": 0.0000188430859519722,
+            "evidence": "per service only: 2662 calls to port 8080 timed, 178229 ms in all (no function) [run node]"
+          }
+        }
+      }
+    },
+    {
+      "name": "node-sdk",
+      "lang": "Node.js",
+      "container": "tm-node-sdk",
+      "id": "13fce8a5e6d9a4b53478cf7217452f9da7eece31b220101cd7362b19feb85e87",
+      "window": [
+        1797425724024,
+        1797425792082
+      ],
+      "counts": {
+        "POST /disk": 1787,
+        "POST /memory": 1685,
+        "GET /cpu": 1762,
+        "GET /net": 2905,
+        "GET /db": 2834
+      },
+      "errors": {},
+      "stats": {
+        "saveReceiptSync": {
+          "calls": 1787,
+          "totalMs": 1594.997236999101
+        },
+        "renderCatalogRows": {
+          "calls": 1685,
+          "totalMs": 1021.9143779989099
+        },
+        "scoreOrders": {
+          "calls": 1762,
+          "totalMs": 19752.366434998694
+        },
+        "getShippingQuote": {
+          "calls": 2905,
+          "totalMs": 195915.0204870007
+        },
+        "listProducts": {
+          "calls": 2834,
+          "totalMs": 102259.69504600321
+        }
+      },
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 1762,
+            "totalMs": 19752.366434998694
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no cpu profile"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "p",
+            "share": 0.007328605200945627,
+            "evidence": "1% of the app's CPU (raw: processor samples) [run node]"
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "calls": 1685,
+            "totalMs": 1021.9143779989099
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "note": "— (waits only)",
+          "sdk": {
+            "verdict": "n",
+            "evidence": "no prioby_memory profile"
+          },
+          "raw": {
+            "verdict": "n",
+            "share": 0.017533774073009486,
+            "evidence": "2% of memory:page faults (raw) [run node]"
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 1787,
+            "totalMs": 1594.997236999101
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1595 ms (fsync timing)",
+            "calls": 0,
+            "appCalls": 0,
+            "trueCalls": 1787
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1595 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9142828261708397,
+            "evidence": "91% of the true 1844 ms (raw: fsync timing) [run node]"
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 2834,
+            "totalMs": 102259.69504600321
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 102260 ms (send-to-reply timing)"
+          },
+          "sdk": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 102260 ms (SDK async timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 102260 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "p",
+            "ratio": 1.1804582314116567e-7,
+            "evidence": "per service only: 2674 calls to port 5432 timed, 97329 ms in all (no function) [run node]"
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "calls": 2905,
+            "totalMs": 195915.0204870007
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 195915 ms (send-to-reply timing)"
+          },
+          "sdk": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 195915 ms (SDK async timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 195915 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "p",
+            "ratio": 0.0000188430859519722,
+            "evidence": "per service only: 2662 calls to port 8080 timed, 178229 ms in all (no function) [run node]"
+          }
+        }
+      }
+    },
+    {
+      "name": "ruby-plain",
+      "lang": "Ruby",
+      "container": "tm-ruby-plain",
+      "id": "cc98a2c21a856bbd83d711287892938526dffcb5aac6717be5b912e2a137bd58",
+      "window": [
+        1797425771824,
+        1797425839929
+      ],
+      "counts": {
+        "POST /memory": 730,
+        "GET /cpu": 739,
+        "GET /net": 1276,
+        "POST /disk": 775,
+        "GET /db": 1296
+      },
+      "errors": {},
+      "stats": {
+        "render_catalog_rows": {
+          "calls": 730,
+          "totalMs": 8660.280545987916
+        },
+        "score_orders": {
+          "calls": 739,
+          "totalMs": 7347.757639026895
+        },
+        "save_receipt_sync": {
+          "calls": 775,
+          "totalMs": 3125.0975450020633
+        },
+        "get_shipping_quote": {
+          "calls": 1276,
+          "totalMs": 83871.55549002273
+        },
+        "list_products": {
+          "calls": 1296,
+          "totalMs": 60128.00564604731
+        }
+      },
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 739,
+            "totalMs": 7347.757639026895
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no cpu profile"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "n",
+            "share": 0,
+            "evidence": "0% of the app's CPU (raw: processor samples) [run ruby-plain]"
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "calls": 730,
+            "totalMs": 8660.280545987916
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "n",
+            "share": 0,
+            "evidence": "0% of memory:page faults (raw) [run ruby-plain]"
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 775,
+            "totalMs": 3125.0975450020633
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 3125 ms (fsync timing)",
+            "calls": 0,
+            "appCalls": 0,
+            "trueCalls": 775
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 3125 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 5215 ms (raw: off-CPU wait) [run ruby-plain]"
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 1296,
+            "totalMs": 60128.00564604731
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 60128 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 60128 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "p",
+            "ratio": 0,
+            "evidence": "per service only: 5704 calls to port 5432 timed, 47442 ms in all (no function) [run ruby-plain]"
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "calls": 1276,
+            "totalMs": 83871.55549002273
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 83872 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 83872 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "p",
+            "ratio": 0,
+            "evidence": "per service only: 1148 calls to port 8080 timed, 75359 ms in all (no function) [run ruby-plain]"
+          }
+        }
+      }
+    },
+    {
+      "name": "ruby-sdk",
+      "lang": "Ruby",
+      "container": "tm-ruby-sdk",
+      "id": "1202a63c40f61272a4ac146f0bfa163f82f4de6fd05941ac79d5c49e8de04583",
+      "window": [
+        1797425819545,
+        1797425887614
+      ],
+      "counts": {
+        "GET /cpu": 757,
+        "POST /memory": 769,
+        "POST /disk": 747,
+        "GET /net": 1259,
+        "GET /db": 1251
+      },
+      "errors": {},
+      "stats": {
+        "score_orders": {
+          "calls": 757,
+          "totalMs": 7516.642320995743
+        },
+        "render_catalog_rows": {
+          "calls": 769,
+          "totalMs": 8844.278642012796
+        },
+        "save_receipt_sync": {
+          "calls": 747,
+          "totalMs": 3082.513826993818
+        },
+        "get_shipping_quote": {
+          "calls": 1259,
+          "totalMs": 84157.49284997764
+        },
+        "list_products": {
+          "calls": 1251,
+          "totalMs": 60092.060082008175
+        }
+      },
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 757,
+            "totalMs": 7516.642320995743
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no cpu profile"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "n",
+            "share": 0,
+            "evidence": "0% of the app's CPU (raw: processor samples) [run ruby-plain]"
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "calls": 769,
+            "totalMs": 8844.278642012796
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "note": "— (waits only)",
+          "sdk": {
+            "verdict": "n",
+            "evidence": "no prioby_memory profile"
+          },
+          "raw": {
+            "verdict": "n",
+            "share": 0,
+            "evidence": "0% of memory:page faults (raw) [run ruby-plain]"
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 747,
+            "totalMs": 3082.513826993818
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 3083 ms (fsync timing)",
+            "calls": 0,
+            "appCalls": 0,
+            "trueCalls": 747
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 3083 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 5215 ms (raw: off-CPU wait) [run ruby-plain]"
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 1251,
+            "totalMs": 60092.060082008175
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 60092 ms (send-to-reply timing)"
+          },
+          "sdk": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 60092 ms (SDK async timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 60092 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "p",
+            "ratio": 0,
+            "evidence": "per service only: 5704 calls to port 5432 timed, 47442 ms in all (no function) [run ruby-plain]"
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "calls": 1259,
+            "totalMs": 84157.49284997764
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 84157 ms (send-to-reply timing)"
+          },
+          "sdk": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 84157 ms (SDK async timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 84157 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "p",
+            "ratio": 0,
+            "evidence": "per service only: 1148 calls to port 8080 timed, 75359 ms in all (no function) [run ruby-plain]"
+          }
+        }
+      }
+    },
+    {
+      "name": "bun",
+      "lang": "Bun",
+      "container": "tm-bun",
+      "id": "85a80ea9a4411de683c240850a7b086ca7fe72c6581321c286f8d35ae5e9abf2",
+      "window": [
+        1797425867257,
+        1797425935317
+      ],
+      "counts": {
+        "POST /disk": 1898,
+        "POST /memory": 1852,
+        "GET /cpu": 1920,
+        "GET /net": 3151,
+        "GET /db": 3083
+      },
+      "errors": {},
+      "stats": {
+        "saveReceiptSync": {
+          "calls": 1898,
+          "totalMs": 1738.5666730273515
+        },
+        "renderCatalogRows": {
+          "calls": 1852,
+          "totalMs": 1692.0070030242205
+        },
+        "scoreOrders": {
+          "calls": 1920,
+          "totalMs": 18674.263827992603
+        },
+        "getShippingQuote": {
+          "calls": 3151,
+          "totalMs": 199667.87645798363
+        },
+        "listProducts": {
+          "calls": 3083,
+          "totalMs": 106406.30026902072
+        },
+        "_pyroscope": "not tried"
+      },
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 1920,
+            "totalMs": 18674.263827992603
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no cpu profile"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "n",
+            "share": 0,
+            "evidence": "0% of the app's CPU (raw: processor samples) [run bun]"
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "calls": 1852,
+            "totalMs": 1692.0070030242205
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "n",
+            "share": 0,
+            "evidence": "0% of memory:page faults (raw) [run bun]"
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 1898,
+            "totalMs": 1738.5666730273515
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1739 ms (fsync timing)",
+            "calls": 0,
+            "appCalls": 0,
+            "trueCalls": 1898
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1739 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1932 ms (raw: off-CPU wait) [run bun]"
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 3083,
+            "totalMs": 106406.30026902072
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 106406 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 106406 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "p",
+            "ratio": 0,
+            "evidence": "per service only: 2987 calls to port 5432 timed, 101518 ms in all (no function) [run bun]"
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "calls": 3151,
+            "totalMs": 199667.87645798363
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 199668 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 199668 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "p",
+            "ratio": 0,
+            "evidence": "per service only: 2973 calls to port 8080 timed, 179828 ms in all (no function) [run bun]"
+          }
+        }
+      }
+    },
+    {
+      "name": "bun-sdk",
+      "lang": "Bun",
+      "container": "tm-bun-sdk",
+      "id": "759869b344885c08f051dbdbaf5e577647bc89e82f93d0d7c27f377f55f0df0b",
+      "window": [
+        1797425914918,
+        1797425982960
+      ],
+      "counts": {
+        "POST /disk": 1880,
+        "GET /cpu": 1919,
+        "POST /memory": 1967,
+        "GET /net": 3222,
+        "GET /db": 3188
+      },
+      "errors": {},
+      "stats": {
+        "saveReceiptSync": {
+          "calls": 1880,
+          "totalMs": 1559.909504997544
+        },
+        "scoreOrders": {
+          "calls": 1919,
+          "totalMs": 18236.11022599705
+        },
+        "renderCatalogRows": {
+          "calls": 1967,
+          "totalMs": 1448.444995001657
+        },
+        "getShippingQuote": {
+          "calls": 3222,
+          "totalMs": 203055.4171730018
+        },
+        "listProducts": {
+          "calls": 3188,
+          "totalMs": 108755.82258699986
+        },
+        "_pyroscope": "not tried"
+      },
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 1919,
+            "totalMs": 18236.11022599705
+          },
+          "parca": {
+            "verdict": "n",
+            "share": 0,
+            "evidence": "0% of parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-bun-sdk\"}"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "n",
+            "share": 0,
+            "evidence": "0% of the app's CPU (raw: processor samples) [run bun]"
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "calls": 1967,
+            "totalMs": 1448.444995001657
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "note": "— (waits only)",
+          "sdk": {
+            "verdict": "n",
+            "evidence": "no prioby_memory profile"
+          },
+          "raw": {
+            "verdict": "n",
+            "share": 0,
+            "evidence": "0% of memory:page faults (raw) [run bun]"
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 1880,
+            "totalMs": 1559.909504997544
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1560 ms (fsync timing)",
+            "calls": 0,
+            "appCalls": 858,
+            "trueCalls": 1880
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1560 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1932 ms (raw: off-CPU wait) [run bun]"
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 3188,
+            "totalMs": 108755.82258699986
+          },
+          "fw": {
+            "verdict": "p",
+            "ratio": 0,
+            "evidence": "per app only: 1462 calls to port 5432 timed, 49250 ms in all (no function)"
+          },
+          "sdk": {
+            "verdict": "y",
+            "ratio": 0.4818980289453003,
+            "evidence": "48% of the true 108756 ms (SDK async timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 108756 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "p",
+            "ratio": 0,
+            "evidence": "per service only: 2987 calls to port 5432 timed, 101518 ms in all (no function) [run bun]"
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "calls": 3222,
+            "totalMs": 203055.4171730018
+          },
+          "fw": {
+            "verdict": "p",
+            "ratio": 0,
+            "evidence": "per app only: 1487 calls to port 8080 timed, 91262 ms in all (no function)"
+          },
+          "sdk": {
+            "verdict": "y",
+            "ratio": 0.4848812639365079,
+            "evidence": "48% of the true 203055 ms (SDK async timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 203055 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "p",
+            "ratio": 0,
+            "evidence": "per service only: 2973 calls to port 8080 timed, 179828 ms in all (no function) [run bun]"
+          }
+        }
+      }
+    }
+  ]
+}

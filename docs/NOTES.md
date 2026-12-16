@@ -436,7 +436,7 @@ The SDK starts V8's sampling heap profiler in-process (`node:inspector`, `HeapPr
 - **Finding (V8):** the sampling heap profiler records only the outermost function of an optimized frame; a function inlined into its caller is lost. With `/memory` hot, V8 inlines `renderCatalogRows` into the route arrow `POST /memory`, which then gets the bytes. Reproduced outside the lab: Node 24.24 (lab image), async caller, 20,000 calls: 0% with default flags, 100% with inlining off (script in the session scratchpad, not kept).
 - **Decision:** the SDK does not change V8 flags. A user who needs exact memory names on hot paths can run with `--no-turbo-inlining --no-maglev-inlining` (cost measured above: −2% mixed, −8.5% memory-only).
 
-- `fw-judge.mjs` now includes `node-sdk` in its default targets, so `tm-node-sdk` must be running (`docker compose --profile plain up -d` in `apps/node`).
+- SDK targets (`*-sdk`) run only when named with `--targets`; the default is the 8 SDK-off apps. Running all 14 at once overflowed the lab Parca store (4 GiB active memory): every cell came back 0% (`results/sdk/all-12-targets-store-evicted.json`). Run at most two pairs per judge run.
 
 ## P14: Python SDK (2026-12-16, IMPLEMENTATION.md Step 12)
 
@@ -539,3 +539,22 @@ Result `lab/tool-matrix/results/fw-2026-12-16T12-47-59-457Z.json` (45 s, all kin
 | DB `listProducts` / network `getShippingQuote`, collector | ! per app only | ! per app only (unchanged) |
 | DB / network, SDK | — | **✓ 100% / ✓ 100%** |
 | Disk, CPU, memory | ✕ (collector and Parca: Bun names, P5) | ✕ (memory: no heap profiler) |
+
+## P19: judge and results page for the SDKs (2026-12-16, IMPLEMENTATION.md Step 17)
+
+`fw-judge.mjs` scores the `*-sdk` targets: `prioby_async` against `/stats` (same 10% rule as the collector) for the kinds each SDK covers, and `prioby_memory` with the Parca memory rule (≥30% of the profile). `build-table.mjs` adds a section "Test of the Prioby SDKs" with the cost per language from the same run.
+
+Final paired run, each SDK target next to its SDK-off app, all kinds, 45 s each, two pairs per judge run:
+
+| Pair | File (`lab/tool-matrix/results/`) | Requests off → on | SDK cells | Collector verdicts off → on |
+|---|---|---|---|---|
+| Java | `fw-2026-12-16T13-32-15-207Z.json` | 5,527 → 5,522 (−0.1%) | network ✓ 100%, memory ✓ 45% (allocated) | unchanged (network ! per app only both) |
+| .NET | same | 10,825 → 10,628 (−1.8%) | memory ✓ 96% (allocated) | unchanged |
+| Python | `fw-2026-12-16T13-23-22-745Z.json` | 9,142 → 7,409 (**−19%**) | async DB ✓ 94%, async network ✓ 94%, memory ✓ 71% (live) | unchanged (disk ratio 51% → 28%: the GIL effect of the SDK's load, still ✓) |
+| Node | same | 10,811 → 11,058 (+2.3%) | DB ✓ 100%, network ✓ 100%, memory ✓ 95% (live) | unchanged |
+| Ruby | `fw-2026-12-16T13-27-40-367Z.json` | 4,849 → 4,877 (+0.6%) | DB ✓ 100%, network ✓ 100%, memory ✓ 98% (live) | unchanged |
+| Bun | same | 12,317 → 12,184 (−1.1%) | DB ✓ 100%, network ✓ 100%; memory none | unchanged |
+
+- **Gate (P19):** SDK rows in the judge and on the page; no L1 verdict changed. Met.
+- **Two failed attempts, kept in `results/sdk/`:** all 12 targets in one run overflowed the lab Parca store (every cell 0%, `all-12-targets-store-evicted.json`); a Java/.NET batch where the load on java-plain stalled for ~15 minutes after a JVM restart (434 requests, `java-dotnet-batch-java-plain-stalled.json`). Cause of the stall not found; the rerun right after was normal.
+- Request differences of ±2% are within the spread of repeated SDK-off runs (Python: 8,825–9,171 in this session).

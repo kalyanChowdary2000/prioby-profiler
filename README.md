@@ -30,7 +30,11 @@ Measured in this repository's lab (8 languages, each with known slow functions, 
 - Kernel: Linux ≥ 5.10 with BTF; tested on 7.0. Architecture: arm64 tested; x86_64 builds, not yet run.
 - Parca server v0.30.1 and parca-agent v0.52.1 tested. The agent is **required**: it provides CPU profiles and the debuginfo that names native (Rust, C) frames.
 - Privileges: six capabilities, host PID and cgroup namespaces, no `--privileged` ([SECURITY.md](SECURITY.md)).
-- Not covered: async calls in Node and Bun (the function returned before the wait), Bun function names (the `bun` binary has no unwind tables), memory. See the gap map in [plan.md §3](plan.md).
+- Not covered by the collector: async calls in Node and Bun (the function returned before the wait), Bun function names (the `bun` binary has no unwind tables), memory. The opt-in SDKs below cover async calls and memory. See the gap map in [plan.md §3](plan.md).
+
+## Opt-in SDKs
+
+For what the kernel cannot see (async calls, memory inside a runtime), an app can load a Prioby SDK with one line: Node and Bun, Python, Ruby, Java, .NET. Off unless `PRIOBY_SDK_ENABLED=1`; sends to the same Parca server. Not published yet; install from this repository: [docs/sdk/](docs/sdk/README.md). Measured results and cost per language: [results page](lab/tools-by-language.html#sdk).
 
 ## Ours and reused
 
@@ -46,11 +50,12 @@ Pyroscope appears in the 8 lab apps and in the frozen results as a comparison ba
 |---|---|
 | `collector/` | The `prioby` collector (Go) and its eBPF probes (`bpf/`) |
 | `third_party/opentelemetry-ebpf-profiler/` | Vendored profiler library with our patches |
+| `sdk/` | Opt-in SDKs: `node/` (also Bun), `python/`, `ruby/`, `java/`, `dotnet/` |
 | `deploy/compose.lab.yml` | The collector next to the lab's Parca |
 | `lab/` | Lab: Parca server + agent (`parca/`), 8 test apps, load, judge and results (`tool-matrix/`), results page |
-| `docs/` | Install guide, NOTES (evidence), architecture page |
+| `docs/` | Install guide, SDK pages (`sdk/`), SDK spec, NOTES (evidence), architecture page |
 | `scripts/` | `fetch-upstream.sh` (reference checkouts at the pins), `third-party.sh` (regenerates `licenses/`) |
 
 ## License
 
-Apache-2.0 ([LICENSE](LICENSE)), except the eBPF C in `collector/bpf/`, which is GPL-2.0 ([collector/bpf/LICENSE](collector/bpf/LICENSE); the kernel requires a GPL-compatible license). The vendored profiler keeps its licenses. Licenses of the modules linked into the binary: [licenses/](licenses/README.md). GPL source: [GPL-SOURCE.md](GPL-SOURCE.md).
+Apache-2.0 ([LICENSE](LICENSE)), except the eBPF C in `collector/bpf/`, which is GPL-2.0 ([collector/bpf/LICENSE](collector/bpf/LICENSE); the kernel requires a GPL-compatible license). The vendored profiler keeps its licenses. Licenses of the modules linked into the binary: [licenses/](licenses/README.md). GPL source: [GPL-SOURCE.md](GPL-SOURCE.md). The SDKs are Apache-2.0; the .NET SDK uses two MIT libraries from Microsoft, fetched at build time and not committed.

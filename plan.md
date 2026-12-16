@@ -119,10 +119,10 @@ Docker Desktop VM, kernel 7.0, load on 2 apps (NOTES Phase 9) — not a real nod
 | Gap | Closed by | Phase | Evidence today |
 |---|---|---|---|
 | **Ruby function names** | L1: library offset fix (`during_gc` 1320 → 1328, Ruby 3.3 arm64), done in `third_party/` (P4); `SkipNativeResume` in our code. Also L3 (Ruby SDK) | P4 done; P15 | Collector with the fix: disk 79%, DB 84%, network 99% of `/stats` (NOTES "P4"). Stock Parca still 0% (unpatched library in the agent) |
-| **Node async DB/HTTP function** | L3 Node SDK | P13 prototype done | Without the SDK: 0% in every tool tested (the function returned before the wait). With `sdk/node`: `listProducts` and `getShippingQuote` ✓ 100% (NOTES "P13") |
-| **Bun async DB/HTTP function** | L3 Bun SDK | P18 | Same async wall as Node |
-| **Managed-runtime memory** (Java, .NET, Python, Node, Ruby) | L3 SDKs | P13–P17 | Parca 0% on memory in 6/8 languages; the heap is inside the runtime |
-| **Call counts for JIT functions** (Metric B2) | L3 SDKs | P13–P18 | Call counts do not exist in a CPU profile (D11) |
+| **Node async DB/HTTP function** | L3 Node SDK | P13 done | Without the SDK: 0% in every tool tested (the function returned before the wait). With `sdk/node`: `listProducts` and `getShippingQuote` ✓ 100% (NOTES "P13") |
+| **Bun async DB/HTTP function** | L3: the Node SDK under `bun --preload` | P18 done | With the SDK: `listProducts` and `getShippingQuote` ✓ 100%, −0.6% requests (NOTES "P18") |
+| **Managed-runtime memory** (Java, .NET, Python, Node, Ruby) | L3 SDKs | P13–P17 done | Parca 0% in 6/8 languages. With the SDKs: Node ✓ 95% (24–29% when V8 inlines the function), Python ✓ 71–77% (−19% to −25% requests: `tracemalloc` duty-cycled), Ruby ✓ 97%, Java ✓ 45% and .NET ✓ 96% of allocations (NOTES P13–P17) |
+| **Call counts for JIT functions** (Metric B2) | L3 SDKs (planned) | not built | Call counts do not exist in a CPU profile (D11). Wrapping by name needs a way into the defining module (or bytecode in Java/.NET); open for the owner (`docs/sdk-spec.md` §6) |
 | **Short CPU bursts** (a few ms, rare) | L2 sampling rate | P11 | Not measured yet |
 
 ### 3.2 No layer planned (D23)
@@ -134,7 +134,7 @@ The SDK list in D20 does not reach these. D23 amends D22: they are listed as "no
 | **Go network (HTTP)** | The Go HTTP client sends from a separate goroutine; no Go SDK is planned. Collector and raw eBPF: per app only; stock Parca ✕ (NOTES Phase 6 + 7). Go **DB** is named (100%) | A Go SDK (context propagation in `net/http`), or amend D22 |
 | **Real async Rust network** | No blocked thread to watch; no Rust SDK is planned. Only the lab's `block_on` harness showed a result | A Rust SDK (tokio task-local), or amend D22 |
 | **Bun CPU and disk function names** | `bun` has no `.eh_frame` / `.debug_frame` (84 MB of code); the library stops at the first Bun frame. The Bun SDK as scoped (async + counts) does not name CPU or disk | P5 (library fork + JITDUMP reader, blocked by D9), or CPU profiling inside the Bun SDK |
-| **Bun memory** | JavaScriptCore heap access from an SDK is not confirmed | Check during P18 |
+| **Bun memory** | Checked in P18: Bun's inspector has no `HeapProfiler.startSampling` ("wasn't found"); the SDK turns memory off under Bun | A Bun heap-sampling API |
 
 ### 3.3 eBPF-only signals (not gaps: the SDKs must not duplicate them)
 
@@ -240,7 +240,7 @@ Also required (tested, NOTES Phase 9): `pid: host`, `cgroup: host`, `/sys/kernel
 | Privileges | six capabilities, `pid: host`, `cgroup: host`, `/sys/kernel/debug`; no `--privileged` | — | missing `CHECKPOINT_RESTORE`: the collector exits with code 1 |
 | App settings | none (every `fw-judge.mjs` target ran with no profiler settings) | — | Track B Go memory needs `net/http/pprof` (D8) |
 | CPU sampling rate (L2) | 19, 100, 1000 Hz measured (P11, NOTES): agent memory 317 / 405 / 1,079 MiB, median CPU 9.2 / 9.4 / 13.4%; verdicts unchanged. Proposed: default 19, opt-in 100, 1000 for short investigations (owner decision) | — | — |
-| SDKs (L3) | Node prototype (`sdk/node`: `pg`, `fetch`; async DB and network named ✓ 100%, −0.3% requests; NOTES "P13") | Python, Ruby, Java, .NET, Bun: P14–P18; Node memory | Go, Rust: no SDK planned (§3.2) |
+| SDKs (L3) | Node, Bun, Python, Ruby, Java, .NET built (`sdk/`, `docs/sdk/`); not published. Final paired run (NOTES "P19"): async DB/HTTP named in Node, Bun, Python, Ruby and Java (✓ 94–100%); memory ✓ in Node 95%, Python 71%, Ruby 98% (live), Java 45%, .NET 96% (allocated); requests −19% Python, −1.8% to +2.3% others; collector verdicts unchanged | Publishing (P20, owner); call counts | Go, Rust: no SDK planned (§3.2); Bun memory |
 | DB wait named | Java, .NET (blocking + async), Go, Python (+ asyncio), Rust (blocking + async), Ruby (P4) | — | Node, Bun: per app only |
 | Network wait named | .NET, Python, Rust blocking, Ruby (P4). Java, lab async Rust: only with agent `--off-cpu-threshold` > 0 | — | Go HTTP, Node, real async Rust, Bun: per app only |
 | Disk (fsync) | exact counts in all 8; named in Java, .NET, Go, Python, Node, Rust, Ruby (P4) | — | Bun names |
@@ -760,7 +760,7 @@ Order (D20 pushback: biggest gap surface first): Node, Python, Ruby, Java, .NET,
 | P15 | Ruby | Fiber-local | `ObjectSpace` | RubyGems, `-r` | 3–5 d |
 | P16 | Java | context propagation across `CompletableFuture` | JFR | `-javaagent` | 5–10 d |
 | P17 | .NET | `AsyncLocal<T>` | EventPipe | `DOTNET_STARTUP_HOOKS` | 5–10 d |
-| P18 | Bun | `AsyncLocalStorage` | JavaScriptCore: not confirmed (§3.2) | `--preload` | 2–3 d |
+| P18 | Bun | `AsyncLocalStorage` | JavaScriptCore: none (checked in P18, §3.2) | `--preload` | 2–3 d |
 
 **Prompt (per language):**
 

@@ -46,7 +46,8 @@ const TARGETS = {
   "ruby-sdk": { lang: "Ruby", container: "tm-ruby-sdk", case: "snake", raw: "ruby-plain", sdk: ["db", "net"] },
   "python-sdk": { lang: "Python", container: "tm-python-sdk", case: "snake", extra: ASYNC, raw: "python-perf", sdk: ["db-async", "net-async"] },
 }
-const SELECTED = arg("targets", Object.keys(TARGETS).join(",")).split(",")
+// default: the 8 SDK-off apps. More targets in one run overflow the lab Parca store (4 GiB active memory) and older data is dropped.
+const SELECTED = arg("targets", Object.keys(TARGETS).filter((t) => !TARGETS[t].sdk).join(",")).split(",")
 for (const t of SELECTED) if (!TARGETS[t]) throw new Error(`unknown target ${t}`)
 
 const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "")

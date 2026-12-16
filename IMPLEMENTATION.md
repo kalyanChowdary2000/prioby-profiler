@@ -75,14 +75,14 @@ Step 4   Build: x86 + version ... done ──┐              │
 v1.0.0 — L2 + L3
 Step 9   P11 sampling rate ............ measured; default proposed (owner)
 Step 10  P12 SDK spec ........ drafted; waits for review (B12)
-Step 11  P13 Node SDK ......... prototype done (pg, fetch; no memory yet)
-Step 12  P14 Python SDK ....... done (memory −25% req in lab; default owner)
+Step 11  P13 Node SDK ......... done (async 100%, memory 95%)
+Step 12  P14 Python SDK ....... done (memory costs −19 to −25% req in lab; default: owner)
 Step 13  P15 Ruby SDK ......... done (memory 97%, no measurable cost)
 Step 14  P16 Java SDK ......... done (JFR: net 99.5%, alloc 45%, −0.7%)
 Step 15  P17 .NET SDK ......... done (EventPipe: memory 96%, no cost)
 Step 16  P18 Bun SDK .......... done (Node SDK via --preload: async 100%; no memory in Bun)
-Step 17  P19 judge for SDK types .. partial: fw-judge scores prioby_async; build-table not yet
-Step 18  P20 SDK packaging and docs (3–5 d) ──► v1.0.0
+Step 17  P19 judge for SDK types .. done (SDK column + results-page table)
+Step 18  P20 SDK packaging and docs .. docs + package files done; publishing waits (owner) ──► v1.0.0
 
 v1.1
 Step 19  P2 compare script (2.5 d) → Step 20 P3 uprobe counter (4 d)
@@ -212,17 +212,18 @@ One step per language, in this order: Node (P13), Python (P14), Ruby (P15), Java
 - Run the plan P13–P18 prompt: async DB/HTTP functions named in Parca with the SDK on; `fireweave_net` / `fireweave_fsync` cells unchanged; request rate SDK off vs on.
 - Bun (P18): check JavaScriptCore heap access first; if not possible, Bun memory stays a D22 open item.
 - **Done when:** the plan P13–P18 gate for that language.
-- **Node (Step 11): prototype done.** `sdk/node`, lab service `node-sdk`; `listProducts` and `getShippingQuote` ✓ 100%, eBPF cells unchanged, −0.3% requests (NOTES "P13"). Still open: `prioby_memory`, more clients than `pg` and `fetch`, and a re-check once the spec is reviewed.
+- **All six done** (NOTES P13–P18; results page section "SDKs"). Still open: more clients than the ones hooked, call counts (spec §6), and a re-check once the spec is reviewed.
 
 ### Step 17 — P19 judge for SDK types (2 d)
 
 - Start after Step 11 (Node) so every later SDK is judged as it lands. `fw-judge.mjs` scores `prioby_async`, `prioby_memory`, `prioby_calls` as their own rows; `build-table.mjs` shows them.
-- **Partial:** `fw-judge.mjs` scores `prioby_async` (column "prioby SDK"); `prioby_memory`/`prioby_calls` rows and `build-table.mjs` not yet.
+- **Done:** `fw-judge.mjs` scores `prioby_async` and `prioby_memory` for the `*-sdk` targets (column "prioby SDK", only the kinds each SDK covers); `build-table.mjs` shows an SDK table with the cost per language. `prioby_calls`: no SDK emits it (call counts not built). SDK targets run only when named; at most two pairs per run (lab Parca store).
 - **Done when:** plan P19 gate.
 
 ### Step 18 — P20 SDK packaging and docs (3–5 d)
 
 - Publish to npm, PyPI, RubyGems, Maven, NuGet; Bun via its preload. One install page per language under `docs/sdk/`. Update plan §4.4 and README. Tag **v1.0.0**.
+- **Done (2026-12-16):** install pages in `docs/sdk/`, package files (`sdk/node/package.json`, `sdk/python/pyproject.toml`, `sdk/ruby/prioby.gemspec`, `sdk/java/build.sh`, `sdk/dotnet/Prioby.csproj`), README and spec updated. **Waits for the owner:** package names and registries, publishing (accounts), the v1.0.0 tag.
 - **Done when:** plan P20 gate.
 
 ### Step 19 — P2 compare script (v1.1; 2.5 d)

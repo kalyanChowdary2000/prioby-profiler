@@ -27,7 +27,7 @@ for (const f of readdirSync(RES).filter((f) => /^obi-.*\.json$/.test(f)).sort())
 // Companion collector runs (fw-*.json, from fw-judge.mjs): newest run per app, like OBI.
 const latestFwBy = {}
 for (const f of readdirSync(RES).filter((f) => /^fw-.*\.json$/.test(f)).sort()) {
-  // SDK targets (node-sdk) get their own rows in Step 17 (P19); the collector rows stay SDK-off.
+  // SDK targets (*-sdk) have their own table (sdkRows); the collector rows stay SDK-off.
   for (const r of JSON.parse(readFileSync(join(RES, f), "utf8")).results) if (!/-sdk$/.test(r.name)) latestFwBy[r.name] = r
 }
 const latestFw = Object.values(latestFwBy)
@@ -457,6 +457,33 @@ const realSum = (r, re) => Object.entries(r.cells).filter(([k]) => re.test(k)).r
 const pctOf = (a, b) => (b ? `${Math.round((100 * a) / b)}%` : "–")
 const sec = (ms) => `${(ms / 1000).toLocaleString("en", { maximumFractionDigits: 1 })} s`
 const reqs = (r) => Object.values(r?.counts ?? {}).reduce((a, b) => a + b, 0)
+
+// SDK (L3) table: newest run of each SDK target, next to the SDK-off app of the same run (fw-judge.mjs *-sdk targets).
+const SDK_BASE = { "java-sdk": "java-plain", "dotnet-sdk": "dotnet-plain", "python-sdk": "python-plain", "node-sdk": "node-noflags", "ruby-sdk": "ruby-plain", "bun-sdk": "bun" }
+const latestSdk = {}
+for (const f of readdirSync(RES).filter((f) => /^fw-.*\.json$/.test(f)).sort()) {
+  const rs = JSON.parse(readFileSync(join(RES, f), "utf8")).results
+  for (const r of rs) if (SDK_BASE[r.name]) latestSdk[r.name] = { r, base: rs.find((b) => b.name === SDK_BASE[r.name]) }
+}
+const SDK_SKIP = {
+  "Java|db": "Not needed: JDBC waits in the function itself, so the collector finds it.",
+  ".NET|db": "Not needed: the collector finds it (async and blocking).",
+  ".NET|net": "Not needed: the collector finds it (async and blocking).",
+  "Bun|memory": "Bun has no heap profiler that the SDK can use (<code>HeapProfiler.startSampling</code> is missing).",
+}
+function sdkCell(lang, r, kinds) {
+  const cs = kinds.map((k) => [k, r.cells[k]]).filter(([, c]) => c?.sdk)
+  if (!cs.length) return `<td class="cell untested"><span class="v">No SDK data</span>${SDK_SKIP[`${lang}|${kinds[0]}`] ?? ""}</td>`
+  const st = cs.reduce((a, [, c]) => (RANK[c.sdk.verdict] > RANK[a] ? c.sdk.verdict : a), "n")
+  const txt = (c) => (c.sdk.share != null ? `${Math.round(100 * c.sdk.share)}% of the ${/inuse_space/.test(c.sdk.evidence) ? "live" : "allocated"} memory of the app` : esc(c.sdk.evidence))
+  const li = cs.map(([k, c]) => `<li>${k.endsWith("-async") ? "<b>async:</b> " : ""}<code>${c.fn}</code>: ${txt(c)}.</li>`).join("")
+  return `<td class="cell ${st}"><span class="v"><span class="i">${ICON[st]}</span>${WORD[st]}</span><ul class="obil">${li}</ul></td>`
+}
+const sdkRows = Object.keys(SDK_BASE).filter((t) => latestSdk[t]).map((t) => {
+  const { r, base } = latestSdk[t], on = reqs(r), off = reqs(base)
+  const cost = off ? `${on.toLocaleString("en")} requests with the SDK, ${off.toLocaleString("en")} without (${on >= off ? "+" : ""}${(100 * (on - off) / off).toFixed(1)}%).` : "Not measured."
+  return `<tr><th class="lang" scope="row">${r.lang}</th>${sdkCell(r.lang, r, ["db", "db-async"])}${sdkCell(r.lang, r, ["net", "net-async"])}${sdkCell(r.lang, r, ["memory"])}<td class="cell untested">${cost}</td></tr>`
+}).join("")
 const extraRows = RAWBEST.map(([lang, t]) => {
   const r = latestRaw[t]; if (!r) return ""
   const d = r.rawebpf, db = (d.call["5432"]?.total ?? 0) / 1e6, net = (d.call["8080"]?.total ?? 0) / 1e6 // ns → ms
@@ -587,7 +614,7 @@ const html = `<!DOCTYPE html>
   <h1>Can each tool identify the function that causes the problem?</h1>
   <p class="lead">We made the same small shop app in 8 languages. We put 5 problems in the app. Each problem is in its own function. Then we tested if Pyroscope, Parca and Coroot identify the correct function. We also wrote our own raw eBPF script and tested it the same way. A message such as "the app is slow" is not sufficient.</p>
   <div class="chips"><span class="chip"><b>8</b> languages</span><span class="chip"><b>3</b> tools + raw eBPF</span><span class="chip"><b>5</b> problems</span><span class="chip"><b>${testedCells}</b> of ${ROWS.length * 5 * TOOLS.length} boxes tested</span><span class="chip"><b>${changed}</b> results changed after the test</span></div>
-  <nav class="jump">Go to: <a href="#results">Results</a><a href="#raw">Extra data from raw eBPF</a><a href="#obi">OBI test</a><a href="#fw">Our collector</a><a href="#tools">How each tool works</a><a href="#judge">How the judge decides</a><a href="#learned">What we learned</a></nav>
+  <nav class="jump">Go to: <a href="#results">Results</a><a href="#raw">Extra data from raw eBPF</a><a href="#obi">OBI test</a><a href="#fw">Our collector</a><a href="#sdk">SDKs</a><a href="#tools">How each tool works</a><a href="#judge">How the judge decides</a><a href="#learned">What we learned</a></nav>
 </header>
 
 <div class="sums">${summary}</div>
@@ -671,6 +698,18 @@ const html = `<!DOCTYPE html>
   <li><b>Tested on:</b> Linux 7.0 on arm64 (Docker on an Apple Silicon Mac). The x86_64 image builds, but we did not run it on an x86_64 kernel.</li>
   <li><b>Rollback:</b> when we stopped the collector, the stock agent continued to send data. When we started it again, it connected again.</li>
   <li><b>Stock Parca stopped once</b> during the first full run, for approximately 3 minutes, for all apps. The table uses a later run without this problem.</li>
+</ul>
+
+<h2 id="sdk">Test of the Prioby SDKs (opt-in, one line per app)</h2>
+<p class="sec">Some problems are not visible from the kernel: async calls (the function returns before the wait) and memory inside the language engine. For these, an app can load a Prioby SDK with one line. The SDK sends its data to the same Parca server. We ran each app with and without the SDK in the same judge run. The memory box counts as found when 30% or more of the memory profile is in the function.</p>
+<div class="scroll"><table class="judge obi fw">
+<thead><tr><th>Language</th><th><span class="ico">⏳</span>Slow database<small>listProducts</small></th><th><span class="ico">🌐</span>Slow network call<small>getShippingQuote</small></th><th><span class="ico">📦</span>High memory use<small>renderCatalogRows</small></th><th>Cost</th></tr></thead>
+<tbody>${sdkRows}</tbody></table></div>
+<ul class="notes">
+  <li><b>Go and Rust</b> have no SDK. Go and Rust memory comes from the apps' own memory profiles, which Parca reads.</li>
+  <li><b>Live or allocated memory:</b> Node, Python and Ruby report live memory. Java and .NET report the memory that the function allocates (from JFR and from .NET runtime events).</li>
+  <li><b>Python and Ruby</b> record allocations only 0.2 seconds in every 10 seconds, because recording all allocations makes the app much slower (Python 10–17 times, Ruby 3 times).</li>
+  <li><b>Node.js:</b> when V8 puts a hot function inside its caller (inlining), the memory goes to the caller. In a run with only the memory problem, the function had 24–29% of the memory.</li>
 </ul>
 
 <h2 id="tools">How each tool works</h2>
