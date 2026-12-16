@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fwcollector: workflow architecture</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --s1: #ffffff; --s0: #f1f1ee; --t1: #1d1d1b; --t2: #5f5f5a; --line: #e2e2dc; --line2: #c9c9c1;
+    --fw: #0f766e; --fwbg: #e6f4f2; --lib: #6d28d9; --libbg: #f1ebfd; --pa: #c2410c; --pabg: #fdf0e8;
+    --sv: #475569; --svbg: #eef2f6; --app: #1d4ed8; --appbg: #eaf0fd; --kern: #3f3f46; --kernbg: #f4f4f5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141413; --s1: #1c1c1a; --s0: #232321; --t1: #ecece8; --t2: #a3a39b; --line: #33332f; --line2: #4a4a44;
+      --fw: #2dd4bf; --fwbg: #10302c; --lib: #a78bfa; --libbg: #261c3d; --pa: #fb923c; --pabg: #3a2213;
+      --sv: #94a3b8; --svbg: #1e2630; --app: #60a5fa; --appbg: #162338; --kern: #a1a1aa; --kernbg: #222225;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--t1); font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 1180px; margin: 0 auto; padding: 32px 20px 60px; }
+  h1 { font-size: 28px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  h2 { font-size: 21px; margin: 38px 0 8px; }
+  h3 { font-size: 16px; margin: 20px 0 6px; }
+  p.sec { color: var(--t2); max-width: 880px; margin: 0 0 14px; }
+  code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--s0); border: 1px solid var(--line); border-radius: 5px; padding: 0 4px; }
+  .hero { background: var(--s1); border: 1px solid var(--line); border-radius: 16px; padding: 24px 26px 18px; position: relative; overflow: hidden; }
+  .hero::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 5px; background: linear-gradient(90deg, var(--app) 0 20%, var(--fw) 20% 50%, var(--lib) 50% 70%, var(--pa) 70% 85%, var(--sv) 85%); }
+  .lead { color: var(--t2); max-width: 900px; margin: 6px 0 12px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { border: 1px solid var(--line); background: var(--s0); border-radius: 999px; padding: 2px 12px; font-size: 13px; }
+  nav { margin-top: 12px; font-size: 14px; } nav a { color: var(--fw); margin-right: 14px; text-decoration: none; } nav a:hover { text-decoration: underline; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; margin: 4px 0 10px; color: var(--t2); }
+  .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; border: 1.5px solid; }
+  figure { margin: 0; background: var(--s1); border: 1px solid var(--line); border-radius: 14px; padding: 12px; overflow-x: auto; }
+  figure svg { display: block; width: 100%; min-width: 900px; height: auto; }
+  svg text { fill: var(--t1); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  svg .t2 { fill: var(--t2); } svg .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  svg .h { font-weight: 650; }
+  .b-app { fill: var(--appbg); stroke: var(--app); } .b-fw { fill: var(--fwbg); stroke: var(--fw); } .b-lib { fill: var(--libbg); stroke: var(--lib); }
+  .b-pa { fill: var(--pabg); stroke: var(--pa); } .b-sv { fill: var(--svbg); stroke: var(--sv); } .b-k { fill: var(--kernbg); stroke: var(--kern); stroke-dasharray: 5 4; }
+  .b-c { fill: none; stroke: var(--line2); stroke-dasharray: 3 4; }
+  svg rect { stroke-width: 1.5; }
+  .a { fill: none; stroke-width: 1.8; } .a-fw { stroke: var(--fw); } .a-lib { stroke: var(--lib); } .a-pa { stroke: var(--pa); } .a-sv { stroke: var(--sv); } .a-app { stroke: var(--app); }
+  .dash { stroke-dasharray: 6 5; }
+  .life { stroke: var(--line2); stroke-width: 1.5; stroke-dasharray: 4 5; }
+  .num { fill: var(--t1); } .numt { fill: var(--bg); font-weight: 700; font-size: 11px; }
+  .steps { counter-reset: s; list-style: none; padding: 0; margin: 12px 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; }
+  .steps li { counter-increment: s; background: var(--s1); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px 10px 44px; position: relative; font-size: 14px; }
+  .steps li::before { content: counter(s); position: absolute; left: 12px; top: 10px; width: 22px; height: 22px; border-radius: 50%; background: var(--t1); color: var(--bg); font-size: 12px; font-weight: 700; display: grid; place-items: center; }
+  .scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--s1); }
+  table { width: 100%; border-collapse: collapse; min-width: 760px; font-size: 14px; }
+  th, td { text-align: left; vertical-align: top; padding: 9px 11px; border-bottom: 1px solid var(--line); }
+  thead th { font-size: 13px; border-bottom: 2px solid var(--line2); }
+  tr:last-child td { border-bottom: 0; }
+  .tag { display: inline-block; font-size: 11.5px; font-weight: 600; padding: 0 7px; border-radius: 999px; border: 1.5px solid; white-space: nowrap; }
+  .tag.fw { color: var(--fw); } .tag.lib { color: var(--lib); } .tag.pa { color: var(--pa); } .tag.sv { color: var(--sv); }
+  ul.notes { padding-left: 20px; } ul.notes li { margin-bottom: 6px; }
+  footer { margin-top: 36px; color: var(--t2); font-size: 13px; border-top: 1px solid var(--line); padding-top: 12px; }
+</style>
+</head>
+<body>
+<main>
+
+<header class="hero">
+  <h1>fwcollector: workflow architecture</h1>
+  <p class="lead">fwcollector is our companion collector for stock Parca. It runs on each host, next to the unchanged Parca agent. It adds eBPF probes for database calls, network calls and disk writes (fsync). It uses the profiler library of Parca to find function names. It sends the data to the unchanged Parca server. The apps need no settings.</p>
+  <div class="chips">
+    <span class="chip"><b>0</b> Parca code changes</span>
+    <span class="chip">Parca server <b>v0.30.1</b></span>
+    <span class="chip">parca-agent <b>v0.52.1</b></span>
+    <span class="chip">profiler fork <b>e145e0e5</b> (pinned in go.mod)</span>
+    <span class="chip">Linux kernel <b>5.10+</b></span>
+  </div>
+  <nav><a href="#system">System</a><a href="#round">One network call</a><a href="#parts">Parts</a><a href="#data">Data written</a><a href="#ops">Build and operate</a><a href="#limits">Limits</a><a href="#bun">Bun</a></nav>
+</header>
+
+<h2 id="system">1. System: where each part runs</h2>
+<p class="sec">Each host has one Linux kernel, the app containers, the stock Parca agent and fwcollector. The two collectors are independent. If you stop fwcollector, the stock agent continues to send its data.</p>
+<div class="legend">
+  <span><i style="border-color:var(--app);background:var(--appbg)"></i>Apps (no change, no settings)</span>
+  <span><i style="border-color:var(--fw);background:var(--fwbg)"></i>Our code (fwcollector)</span>
+  <span><i style="border-color:var(--lib);background:var(--libbg)"></i>Profiler library (Parca's fork, imported, not changed)</span>
+  <span><i style="border-color:var(--pa);background:var(--pabg)"></i>Stock Parca agent</span>
+  <span><i style="border-color:var(--sv);background:var(--svbg)"></i>Parca server and readers</span>
+</div>
+<figure>
+<svg viewBox="0 0 1140 680" role="img" aria-labelledby="sysT sysD">
+  <title id="sysT">System architecture of fwcollector with stock Parca</title>
+  <desc id="sysD">Apps make system calls into the Linux kernel. Our kprobes on tcp_sendmsg, tcp_recvmsg, tcp_close and vfs_fsync_range tail-call the profiler's unwinder. The unwinder sends named stacks to the fwcollector process, and our ring buffer sends call durations. fwcollector joins them and writes pprof to the Parca server WriteRaw API every 10 seconds. The stock Parca agent sends CPU and off-CPU profiles and uploads debug info. The server names native frames by build ID. The Parca UI and the judge script read from the server.</desc>
+  <defs>
+    <marker id="m-fw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--fw)"/></marker>
+    <marker id="m-lib" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--lib)"/></marker>
+    <marker id="m-pa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--pa)"/></marker>
+    <marker id="m-sv" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--sv)"/></marker>
+    <marker id="m-app" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--app)"/></marker>
+  </defs>
+
+  <!-- column labels -->
+  <text x="16" y="22" class="h t2" font-size="12">HOST: USER SPACE</text>
+  <text x="186" y="22" class="h t2" font-size="12">HOST: LINUX KERNEL</text>
+  <text x="566" y="22" class="h t2" font-size="12">HOST: COLLECTOR CONTAINERS</text>
+  <text x="894" y="22" class="h t2" font-size="12">PARCA SERVER</text>
+
+  <!-- apps -->
+  <rect x="16" y="36" width="150" height="352" rx="12" class="b-app"/>
+  <text x="28" y="60" class="h" font-size="14">App containers</text>
+  <text x="28" y="78" class="t2" font-size="12">no agent, no flags</text>
+  <g font-size="13">
+    <rect x="28" y="92" width="126" height="26" rx="6" class="b-app"/><text x="40" y="110">Java</text>
+    <rect x="28" y="124" width="126" height="26" rx="6" class="b-app"/><text x="40" y="142">.NET</text>
+    <rect x="28" y="156" width="126" height="26" rx="6" class="b-app"/><text x="40" y="174">Go</text>
+    <rect x="28" y="188" width="126" height="26" rx="6" class="b-app"/><text x="40" y="206">Python</text>
+    <rect x="28" y="220" width="126" height="26" rx="6" class="b-app"/><text x="40" y="238">Node.js</text>
+    <rect x="28" y="252" width="126" height="26" rx="6" class="b-app"/><text x="40" y="270">Rust</text>
+    <rect x="28" y="284" width="126" height="26" rx="6" class="b-app"/><text x="40" y="302">Ruby</text>
+    <rect x="28" y="316" width="126" height="26" rx="6" class="b-app"/><text x="40" y="334">Bun</text>
+  </g>
+  <text x="28" y="362" class="t2" font-size="11.5">calls DB :5432</text>
+  <text x="28" y="377" class="t2" font-size="11.5">and shipping :8080</text>
+
+  <!-- kernel -->
+  <rect x="186" y="36" width="320" height="600" rx="12" class="b-k"/>
+  <rect x="200" y="52" width="284" height="70" rx="9" class="b-fw"/>
+  <text x="214" y="74" class="h" font-size="13.5">Our network probes</text>
+  <text x="214" y="93" class="mono" font-size="11.5">kprobe tcp_sendmsg · tcp_close</text>
+  <text x="214" y="110" class="mono" font-size="11.5">kprobe + kretprobe tcp_recvmsg</text>
+
+  <rect x="200" y="134" width="284" height="54" rx="9" class="b-fw"/>
+  <text x="214" y="156" class="h" font-size="13.5">Our disk probe</text>
+  <text x="214" y="175" class="mono" font-size="11.5">kprobe + kretprobe vfs_fsync_range</text>
+
+  <rect x="200" y="200" width="284" height="92" rx="9" class="b-fw"/>
+  <text x="214" y="222" class="h" font-size="13.5">Our eBPF maps</text>
+  <text x="214" y="241" class="mono" font-size="11.5">rounds (LRU): socket → open round</text>
+  <text x="214" y="258" class="mono" font-size="11.5">ext_probe_value: ID / fsync time</text>
+  <text x="214" y="275" class="mono" font-size="11.5">events: ring buffer, 4 MiB</text>
+
+  <rect x="200" y="322" width="284" height="96" rx="9" class="b-lib"/>
+  <text x="214" y="344" class="h" font-size="13.5">Profiler unwinder (eBPF, GPL-2.0)</text>
+  <text x="214" y="363" font-size="12">walks the stack of the thread and</text>
+  <text x="214" y="380" font-size="12">reads JVM, .NET, Python, Ruby, V8, Go</text>
+  <text x="214" y="397" class="mono" font-size="11.5">entry: kprobe__external</text>
+
+  <rect x="200" y="470" width="284" height="80" rx="9" class="b-pa"/>
+  <text x="214" y="492" class="h" font-size="13.5">Stock agent eBPF</text>
+  <text x="214" y="511" font-size="12">CPU samples, 19 per second</text>
+  <text x="214" y="528" font-size="12">off-CPU waits (sched_switch, if enabled)</text>
+
+  <text x="200" y="584" class="t2" font-size="12">Both collectors load their own copy</text>
+  <text x="200" y="600" class="t2" font-size="12">of the profiler eBPF code.</text>
+
+  <!-- apps -> kernel -->
+  <path d="M166,105 C180,105 184,88 198,88" class="a a-app" marker-end="url(#m-app)"/>
+  <path d="M166,297 C184,297 182,162 198,161" class="a a-app" marker-end="url(#m-app)"/>
+  <path d="M166,375 C184,380 182,508 198,508" class="a a-app dash" marker-end="url(#m-app)"/>
+
+  <!-- probes -> maps (right side); tail call -->
+  <path d="M484,87 H496 V246 H488" class="a a-fw" marker-end="url(#m-fw)"/>
+  <path d="M484,161 H496" class="a a-fw"/>
+  <path d="M300,292 V320" class="a a-lib" marker-end="url(#m-lib)"/>
+  <text x="308" y="311" font-size="11.5" class="h">tail call</text>
+
+  <!-- fwcollector container -->
+  <rect x="566" y="36" width="300" height="420" rx="12" class="b-fw"/>
+  <text x="580" y="60" class="h" font-size="14">fwcollector container (our Go code)</text>
+  <text x="580" y="78" class="t2" font-size="12">no --privileged · 6 capabilities</text>
+
+  <rect x="588" y="92" width="262" height="58" rx="8" class="b-lib"/>
+  <text x="600" y="113" class="h" font-size="13">tracer (library)</text>
+  <text x="600" y="132" class="mono" font-size="11.5">NewTracer · Enable · HandleTrace</text>
+
+  <rect x="588" y="162" width="262" height="58" rx="8" class="b-fw"/>
+  <text x="600" y="183" class="h" font-size="13">traceReporter</text>
+  <text x="600" y="202" font-size="12">named stack + value · frame counter</text>
+
+  <rect x="588" y="232" width="262" height="58" rx="8" class="b-fw"/>
+  <text x="600" y="253" class="h" font-size="13">joiner (network only)</text>
+  <text x="600" y="272" font-size="12">stack + duration, same round ID</text>
+
+  <rect x="588" y="302" width="262" height="58" rx="8" class="b-fw"/>
+  <text x="600" y="323" class="h" font-size="13">agg</text>
+  <text x="600" y="342" font-size="12">sum per comm, pid, container, dport</text>
+
+  <rect x="588" y="372" width="262" height="66" rx="8" class="b-fw"/>
+  <text x="600" y="393" class="h" font-size="13">writer (every 10 s)</text>
+  <text x="600" y="412" font-size="12">pprof → HTTP POST</text>
+  <text x="600" y="428" class="mono" font-size="11.5">/api/profiles/writeraw</text>
+
+  <path d="M719,150 V160 M719,220 V230 M719,290 V300 M719,360 V370" class="a a-fw"/>
+  <path d="M719,150 V160" class="a a-fw" marker-end="url(#m-fw)"/>
+  <path d="M719,220 V230" class="a a-fw" marker-end="url(#m-fw)"/>
+  <path d="M719,290 V300" class="a a-fw" marker-end="url(#m-fw)"/>
+  <path d="M719,360 V370" class="a a-fw" marker-end="url(#m-fw)"/>
+  <path d="M850,191 H858 V331 H852" class="a a-fw dash" marker-end="url(#m-fw)"/>
+
+  <!-- kernel -> fwcollector -->
+  <path d="M484,360 H546 V121 H586" class="a a-lib" marker-end="url(#m-lib)"/>
+  <text x="510" y="337" font-size="10.5" class="t2">trace</text>
+  <text x="510" y="350" font-size="10.5" class="t2">events</text>
+  <path d="M484,264 H586" class="a a-fw" marker-end="url(#m-fw)"/>
+  <text x="508" y="244" font-size="10.5" class="t2">ring</text>
+  <text x="508" y="257" font-size="10.5" class="t2">buffer</text>
+
+  <!-- stock agent container -->
+  <rect x="566" y="480" width="300" height="112" rx="12" class="b-pa"/>
+  <text x="580" y="504" class="h" font-size="14">parca-agent v0.52.1 (unchanged)</text>
+  <text x="580" y="524" font-size="12">CPU profile · off-CPU profile (if enabled)</text>
+  <text x="580" y="542" font-size="12">uploads debug info of native files</text>
+  <text x="580" y="560" font-size="12">(Go, Rust, C) by build ID</text>
+  <text x="580" y="578" class="t2" font-size="11.5">privileged in our lab</text>
+  <path d="M484,510 H564" class="a a-pa" marker-end="url(#m-pa)"/>
+
+  <!-- server -->
+  <rect x="894" y="36" width="230" height="400" rx="12" class="b-sv"/>
+  <text x="908" y="60" class="h" font-size="14">Parca server v0.30.1</text>
+  <text x="908" y="78" class="t2" font-size="12">unchanged</text>
+  <rect x="908" y="92" width="202" height="58" rx="8" class="b-sv"/>
+  <text x="920" y="113" class="h" font-size="13">WriteRaw API</text>
+  <text x="920" y="132" font-size="12">any sender, no auth</text>
+  <rect x="908" y="162" width="202" height="58" rx="8" class="b-sv"/>
+  <text x="920" y="183" class="h" font-size="13">Agent ingest</text>
+  <text x="920" y="202" font-size="12">profiles + debug info</text>
+  <rect x="908" y="232" width="202" height="58" rx="8" class="b-sv"/>
+  <text x="920" y="253" class="h" font-size="13">Profile store</text>
+  <text x="920" y="272" class="mono" font-size="11">fireweave_net / _fsync</text>
+  <rect x="908" y="302" width="202" height="58" rx="8" class="b-sv"/>
+  <text x="920" y="323" class="h" font-size="13">Symbolizer (at query)</text>
+  <text x="920" y="342" font-size="12">native address → name</text>
+  <rect x="908" y="372" width="202" height="52" rx="8" class="b-sv"/>
+  <text x="920" y="392" class="h" font-size="13">Scraper (Track B)</text>
+  <text x="920" y="410" font-size="12">pulls Go /debug/pprof</text>
+
+  <path d="M850,405 C876,405 876,121 906,121" class="a a-fw" marker-end="url(#m-fw)"/>
+  <path d="M866,520 C888,520 886,191 906,191" class="a a-pa" marker-end="url(#m-pa)"/>
+  <path d="M1110,121 H1117 V255 H1112" class="a a-sv" marker-end="url(#m-sv)"/>
+  <path d="M1009,220 V230" class="a a-sv" marker-end="url(#m-sv)"/>
+  <path d="M1009,290 V300" class="a a-sv" marker-end="url(#m-sv)"/>
+
+  <!-- readers -->
+  <rect x="894" y="470" width="230" height="56" rx="10" class="b-sv"/>
+  <text x="908" y="492" class="h" font-size="13">Parca UI</text>
+  <text x="908" y="511" font-size="12">flame graphs per profile type</text>
+  <rect x="894" y="538" width="230" height="74" rx="10" class="b-sv"/>
+  <text x="908" y="560" class="h" font-size="13">fw-judge.mjs (test only)</text>
+  <text x="908" y="579" font-size="12">gRPC queries; compares with</text>
+  <text x="908" y="596" font-size="12">each app's own /stats clock</text>
+  <path d="M1009,436 V468" class="a a-sv" marker-end="url(#m-sv)"/>
+
+  <!-- Track B pull: around the right side and the bottom -->
+  <path d="M1110,398 H1132 V652 H91 V392" class="a a-sv dash" marker-end="url(#m-sv)"/>
+  <text x="600" y="670" class="t2" font-size="11.5" text-anchor="middle">Track B: the server pulls Go heap profiles from the app (pprof over HTTP)</text>
+</svg>
+</figure>
+
+<h2 id="round">2. Workflow of one network call</h2>
+<p class="sec">The stack is known when the request goes out. The duration is known only when the reply has arrived. Thus fwcollector gets the two halves at different times and joins them with a round ID. The fsync path is simpler: the kretprobe knows the duration and the stack at the same time (step 7).</p>
+<figure>
+<svg viewBox="0 0 1140 640" role="img" aria-labelledby="rT rD">
+  <title id="rT">Sequence of one network round</title>
+  <desc id="rD">The app thread sends a request. Our tcp_sendmsg kprobe starts a round with a new ID and tail-calls the profiler unwinder, which sends the named stack with the ID to fwcollector. The reply arrives and the tcp_recvmsg kretprobe keeps the time. The next send on the socket or tcp_close closes the round and puts the ID and duration in the ring buffer. fwcollector joins stack and duration by ID, sums them and writes pprof to Parca every 10 seconds. At query time the server names native frames.</desc>
+  <defs>
+    <marker id="s-fw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--fw)"/></marker>
+    <marker id="s-lib" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--lib)"/></marker>
+    <marker id="s-app" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--app)"/></marker>
+    <marker id="s-sv" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--sv)"/></marker>
+  </defs>
+  <!-- lifeline heads -->
+  <rect x="30" y="14" width="160" height="44" rx="9" class="b-app"/><text x="110" y="41" text-anchor="middle" class="h" font-size="13">App thread</text>
+  <rect x="250" y="14" width="200" height="44" rx="9" class="b-fw"/><text x="350" y="34" text-anchor="middle" class="h" font-size="13">Our kprobes + maps</text><text x="350" y="50" text-anchor="middle" class="t2" font-size="11">kernel</text>
+  <rect x="490" y="14" width="180" height="44" rx="9" class="b-lib"/><text x="580" y="34" text-anchor="middle" class="h" font-size="13">Profiler unwinder</text><text x="580" y="50" text-anchor="middle" class="t2" font-size="11">kernel</text>
+  <rect x="710" y="14" width="200" height="44" rx="9" class="b-fw"/><text x="810" y="34" text-anchor="middle" class="h" font-size="13">fwcollector (Go)</text><text x="810" y="50" text-anchor="middle" class="t2" font-size="11">user space</text>
+  <rect x="950" y="14" width="170" height="44" rx="9" class="b-sv"/><text x="1035" y="41" text-anchor="middle" class="h" font-size="13">Parca server</text>
+  <path d="M110,58 V620 M350,58 V620 M580,58 V620 M810,58 V620 M1035,58 V620" class="life"/>
+
+  <!-- 1 -->
+  <circle cx="22" cy="96" r="10" class="num"/><text x="22" y="100" text-anchor="middle" class="numt">1</text>
+  <path d="M110,96 H346" class="a a-app" marker-end="url(#s-app)"/>
+  <text x="122" y="88" font-size="12"><tspan class="mono">send()</tspan> request in <tspan class="mono">getShippingQuote</tspan></text>
+  <rect x="262" y="104" width="196" height="52" rx="7" class="b-fw"/>
+  <text x="272" y="123" font-size="11.5" class="mono">tcp_sendmsg: client port?</text>
+  <text x="272" y="140" font-size="11.5">new round: ID, start time</text>
+
+  <!-- 2 -->
+  <circle cx="22" cy="182" r="10" class="num"/><text x="22" y="186" text-anchor="middle" class="numt">2</text>
+  <path d="M350,182 H576" class="a a-lib" marker-end="url(#s-lib)"/>
+  <text x="362" y="174" font-size="12">tail call, value = round ID</text>
+  <rect x="492" y="190" width="186" height="52" rx="7" class="b-lib"/>
+  <text x="502" y="209" font-size="11.5">walk stack of this thread,</text>
+  <text x="502" y="226" font-size="11.5">name runtime frames</text>
+
+  <!-- 3 -->
+  <circle cx="22" cy="268" r="10" class="num"/><text x="22" y="272" text-anchor="middle" class="numt">3</text>
+  <path d="M580,268 H806" class="a a-lib" marker-end="url(#s-lib)"/>
+  <text x="592" y="260" font-size="12">trace event: stack + round ID</text>
+  <rect x="722" y="276" width="176" height="36" rx="7" class="b-fw"/>
+  <text x="732" y="298" font-size="11.5" class="mono">joiner.addStack(ID)</text>
+
+  <!-- 4 -->
+  <circle cx="22" cy="340" r="10" class="num"/><text x="22" y="344" text-anchor="middle" class="numt">4</text>
+  <path d="M110,340 H346" class="a a-app" marker-end="url(#s-app)"/>
+  <text x="122" y="332" font-size="12"><tspan class="mono">recv()</tspan> reply bytes</text>
+  <rect x="262" y="348" width="196" height="36" rx="7" class="b-fw"/>
+  <text x="272" y="370" font-size="11.5">kretprobe: last = now</text>
+
+  <!-- 5 -->
+  <circle cx="22" cy="412" r="10" class="num"/><text x="22" y="416" text-anchor="middle" class="numt">5</text>
+  <path d="M110,412 H346" class="a a-app" marker-end="url(#s-app)"/>
+  <text x="122" y="404" font-size="12">next <tspan class="mono">send()</tspan> or <tspan class="mono">close()</tspan></text>
+  <path d="M350,440 H806" class="a a-fw" marker-end="url(#s-fw)"/>
+  <text x="362" y="432" font-size="12">ring buffer: ID, duration = last − start, pid, dport</text>
+  <rect x="722" y="448" width="176" height="52" rx="7" class="b-fw"/>
+  <text x="732" y="467" font-size="11.5" class="mono">joiner.addDur(ID)</text>
+  <text x="732" y="484" font-size="11.5">both halves → agg.add</text>
+
+  <!-- 6 -->
+  <circle cx="22" cy="530" r="10" class="num"/><text x="22" y="534" text-anchor="middle" class="numt">6</text>
+  <path d="M810,530 H1031" class="a a-fw" marker-end="url(#s-fw)"/>
+  <text x="822" y="522" font-size="12">every 10 s: pprof, WriteRaw</text>
+  <rect x="955" y="538" width="160" height="52" rx="7" class="b-sv"/>
+  <text x="965" y="557" font-size="11.5">store fireweave_net;</text>
+  <text x="965" y="574" font-size="11.5">name native at query</text>
+
+  <!-- 7 note -->
+  <circle cx="22" cy="608" r="10" class="num"/><text x="22" y="612" text-anchor="middle" class="numt">7</text>
+  <text x="40" y="612" font-size="12" class="t2">fsync: kprobe keeps the start time; the kretprobe puts the duration in the value and tail-calls the unwinder. No join is necessary.</text>
+</svg>
+</figure>
+<ol class="steps">
+  <li><b>Only client sockets.</b> The probe starts a round only when the local port is in the ephemeral range. Thus a server reply does not start a round.</li>
+  <li><b>The unwinder is the library's.</b> Our eBPF code puts the round ID in <code>ext_probe_value</code> and tail-calls the program that the library registers (<code>RegisterCollectTrampoline</code>).</li>
+  <li><b>Names in the process.</b> The library names Java, .NET, Python, Node.js and Go frames. Rust and C frames go to the server as address + build ID. Ruby frames need two fixes in the library; fwcollector has one of them (see <a href="#limits">Limits</a>).</li>
+  <li><b>A round ends at the next send</b> after a reply, or at <code>tcp_close</code>. Thus a keep-alive connection gives one round for each request. For idle connections, see <a href="#limits">Limits</a>.</li>
+  <li><b>Lost halves are counted.</b> If one half does not arrive in 30 s, the joiner drops it and adds 1 to <code>unjoined</code> in the log.</li>
+  <li><b>The server names native frames</b> from the debug info that the stock agent uploaded. Thus fwcollector does not upload debug info.</li>
+</ol>
+
+<h2 id="parts">3. Parts and their origin</h2>
+<div class="scroll"><table>
+<thead><tr><th>Part</th><th>Origin</th><th>What it does</th><th>Source</th></tr></thead>
+<tbody>
+<tr><td>Network probes</td><td><span class="tag fw">ours</span></td><td>Start a round on send, keep the reply time, close the round, put ID + duration in the ring buffer.</td><td><code>collector/bpf/net.bpf.c</code></td></tr>
+<tr><td>Disk probe</td><td><span class="tag fw">ours</span></td><td>Time each <code>vfs_fsync_range</code> call and give the duration to the unwinder.</td><td><code>collector/bpf/fsync.bpf.c</code></td></tr>
+<tr><td>Probe loader</td><td><span class="tag fw">ours</span></td><td>Loads our eBPF with bpf2go, puts the library's unwinder in our <code>progs</code> array, reads the ring buffer.</td><td><code>collector/probes.go</code></td></tr>
+<tr><td>Tracer and unwinder</td><td><span class="tag lib">library</span></td><td>Process tracking, stack unwinding, runtime frame names.</td><td>Parca fork of the OTel eBPF profiler, e145e0e5 (<code>go.mod</code> replace)</td></tr>
+<tr><td>Tracer settings</td><td><span class="tag fw">ours</span></td><td>No CPU sampling (the stock agent does CPU). Ruby: <code>SkipNativeResume</code>, so that a C method on top of the stack does not lose the Ruby frames.</td><td><code>main.go</code></td></tr>
+<tr><td>Reporter, joiner, agg</td><td><span class="tag fw">ours</span></td><td>Receive named stacks, join with durations, count frames per type, sum per series.</td><td><code>main.go</code>, <code>join.go</code>, <code>profile.go</code>, <code>stats.go</code></td></tr>
+<tr><td>Writer</td><td><span class="tag fw">ours</span></td><td>pprof + labels to the server's WriteRaw API; <code>-ping</code> writes one small profile for the health check.</td><td><code>writer.go</code></td></tr>
+<tr><td>Start-up check</td><td><span class="tag fw">ours</span></td><td>Stops the process if CHECKPOINT_RESTORE (or SYS_ADMIN) is missing. Without it, runtime names are silently missing.</td><td><code>main.go</code> (<code>hasCap</code>)</td></tr>
+<tr><td>CPU and off-CPU profiles, debug info upload</td><td><span class="tag pa">stock agent</span></td><td>Processor problems; waits when off-CPU recording is enabled.</td><td>parca-agent v0.52.1</td></tr>
+<tr><td>Storage, symbolizer, UI, scraper</td><td><span class="tag sv">stock server</span></td><td>Accepts both senders, names native frames at query time, pulls pprof endpoints.</td><td>Parca v0.30.1</td></tr>
+</tbody></table></div>
+
+<h2 id="data">4. Data that fwcollector writes</h2>
+<div class="scroll"><table>
+<thead><tr><th>Profile</th><th>Sample types</th><th>Labels</th><th>Value</th></tr></thead>
+<tbody>
+<tr><td><code>fireweave_net</code></td><td><code>net_wait/nanoseconds</code>, <code>calls/count</code></td><td><code>comm</code>, <code>pid</code>, <code>container_id</code>, <code>dport</code></td><td>Time from the first send to the last reply bytes, for each round</td></tr>
+<tr><td><code>fireweave_fsync</code></td><td><code>fsync_wait/nanoseconds</code>, <code>calls/count</code></td><td><code>comm</code>, <code>pid</code>, <code>container_id</code></td><td>Time of each fsync call</td></tr>
+<tr><td><code>fireweave_ping</code></td><td><code>wait/nanoseconds</code>, <code>calls/count</code></td><td><code>comm</code>, <code>pid</code></td><td>One sample from the health check every 5 minutes</td></tr>
+</tbody></table></div>
+<p class="sec" style="margin-top:10px">The <code>dport</code> label gives the target service (5432 database, 8080 shipping). Thus, also when the function is not known (Node.js, Ruby, Bun), the app, the target and the total time are known.</p>
+
+<h2 id="ops">5. Build, deploy and operate</h2>
+<ol class="steps">
+  <li><b>Build (in Docker).</b> <code>go generate</code> compiles our eBPF C with clang (bpf2go, arm64). Then <code>go test</code> and a static build. The profiler fork comes from the Go module proxy; <code>go.sum</code> checks its hash.</li>
+  <li><b>Deploy.</b> <code>docker compose -f deploy/compose.lab.yml up -d --build</code>. Host PID and cgroup namespaces, <code>/sys/kernel/debug</code>, cgroup files read-only. Capabilities: BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE. No <code>--privileged</code>.</li>
+  <li><b>Start.</b> Capability check → load tracer → sched monitor → attach the fsync and network probes → start the map monitors. If a step fails, the process stops and compose restarts it.</li>
+  <li><b>Health.</b> Every 5 minutes the health check writes <code>fireweave_ping</code>. This proves that the write path to the server works.</li>
+  <li><b>Logs.</b> Every 10 s: <code>flushed N series; traces=… unjoined=…</code>. Every 60 s: frames for each type, for example <code>jvm=24488/0</code> (total / unnamed). A runtime that goes to 0 or to all unnamed has a broken unwinder.</li>
+  <li><b>Rollback.</b> <code>docker compose -f deploy/compose.lab.yml down</code>. The stock agent and the server continue without change.</li>
+  <li><b>Upgrade the fork.</b> Copy the <code>replace</code> line from the parca-agent release → <code>go mod tidy</code> → rebuild → run <code>fw-judge.mjs</code> on all 8 apps → compare with the last result → record the pin in NOTES.md. Do the same judge run after each change to fwcollector. Last run: 2026-12-16, after the <code>SkipNativeResume</code> change: the verdicts did not change in the 30 cells of the 8 apps (<code>results/fw-2026-12-16T08-53-55-742Z.json</code>).</li>
+  <li><b>Stock agent setting.</b> For wait data from the agent (Java network, blocked async Rust), set <code>--off-cpu-threshold=0.1</code> (recommended, to be confirmed). It is a probability, and the default 0 records no waits.</li>
+</ol>
+
+<h2 id="limits">6. Limits</h2>
+<ul class="notes">
+  <li><b>No function for some network calls.</b> When another thread or async code sends the request, the send stack does not contain the function: Java (HttpClient thread), Go HTTP, real async Rust, Node.js and Bun. fwcollector gives the app, the port, the count and the time.</li>
+  <li><b>Idle connections lose their last round.</b> A round closes only at the next send or at <code>tcp_close</code>. If a pooled connection stays idle for more than 30 s, the joiner drops the stack half before the duration arrives, and the round goes into <code>unjoined</code>. Also, the time of a round goes into the 10 s interval in which the round closes, not the interval in which the wait occurred. Services with low traffic can show less time than the real time.</li>
+  <li><b>Bun disk writes:</b> counted exactly, but the function is not named. The cause is in <a href="#bun">section 7</a>.</li>
+  <li><b>Ruby (database, network, disk): per app only on arm64, because of two problems in the profiler library.</b> fsync calls are counted exactly.
+    <ol>
+      <li>For Ruby 3.3 on arm64, the library reads the garbage-collection flag at a wrong offset (1320; correct: 1328). Thus each Ruby stack shows only <code>(garbage collection)</code> → <code>(running)</code>. On amd64 the offset is correct. <b>Not fixed:</b> this needs a change in the library (upstream or a fork).</li>
+      <li>When the top Ruby frame is a C method (<code>IO#fsync</code>, <code>PG::Connection#exec</code>), the unwinder goes back to native unwinding and does not return. Thus all Ruby frames are lost. <b>Fixed in fwcollector:</b> <code>main.go</code> sets the library option <code>Ruby.SkipNativeResume</code>. The stock agent has no flag for it.</li>
+    </ol>
+    A test build with both fixes named <code>save_receipt_sync</code>, <code>list_products</code> and <code>get_shipping_quote</code> (70–99% of the true time). On amd64, fix 2 is probably sufficient (not tested). Details: NOTES.md, section "Ruby track".</li>
+  <li><b>Tested only on arm64</b> (Docker Desktop, kernel 7.0). Not tested on x86_64, on a second kernel or on a production node. Kernel minimum: 5.10.</li>
+  <li><b>Client sockets only by port range.</b> A client that binds a fixed local port is not seen.</li>
+  <li><b>Depends on internal parts of the fork</b> (<code>tracer.Probe</code>, <code>RegisterCollectTrampoline</code>, the reporter interfaces). Each fork upgrade needs a rebuild and a judge run.</li>
+  <li><b>Licenses:</b> our eBPF C and the profiler eBPF are GPL-2.0, the library Go code is Apache-2.0. Obligations start when we distribute the binary (see NOTES.md, Phase 8).</li>
+</ul>
+
+<h2 id="bun">7. Bun: why the function is not named</h2>
+<p class="sec">Test of 2026-12-15, Bun 1.4.5 (arm64). The profiler library stops each Bun stack at the first frame in the <code>bun</code> binary, because the binary has no unwind tables. Thus the stack never gets to the JavaScript code, and names for that code do not help. Bun stays an accepted gap. Bun has two separate gaps: the names (a fix needs a change in the profiler library) and the async database and HTTP calls (no fix: at wait time no stack holds the function, the same as Node.js). fwcollector gives Bun data for each app: the count and the time of database and network calls for each port, and the exact fsync count.</p>
+<figure>
+<svg viewBox="0 0 1000 400" role="img" aria-labelledby="bunT bunD">
+  <title id="bunT">Bun fsync stack: profiler library compared with a frame-pointer walk</title>
+  <desc id="bunD">Left: the profiler library unwinds the kernel frames, the libc fsync frame and one frame in the bun binary, then stops, because bun has no eh_frame or debug_frame. Right: a frame-pointer walk, as in our raw eBPF test, continues through more bun frames into JIT code. The JIT code names are only in the jit-tid-pid.dump file, which Bun writes when two environment variables are set.</desc>
+  <defs>
+    <marker id="b-k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--t2)"/></marker>
+  </defs>
+  <text x="20" y="24" class="h" font-size="14">Profiler library (fwcollector and stock agent)</text>
+  <text x="20" y="42" class="t2" font-size="12">tested: every Bun stack, fsync and CPU</text>
+  <text x="520" y="24" class="h" font-size="14">Frame-pointer walk (raw eBPF, bpftrace)</text>
+  <text x="520" y="42" class="t2" font-size="12">earlier test, 2026-12-14</text>
+
+  <g font-size="12">
+    <rect x="20" y="58" width="300" height="40" rx="7" class="b-sv"/><text x="32" y="83">kernel: ovl_fsync … el0t_64_sync (8 frames)</text>
+    <rect x="20" y="110" width="300" height="34" rx="7" class="b-sv"/><text x="32" y="132">libc: <tspan class="mono">fsync</tspan></text>
+    <rect x="20" y="156" width="300" height="34" rx="7" class="b-app"/><text x="32" y="178"><tspan class="mono">bun+0x2c187a3</tspan> (Bun native code)</text>
+    <rect x="20" y="214" width="300" height="74" rx="9" fill="none" stroke="var(--pa)" stroke-width="2" stroke-dasharray="6 4"/>
+    <text x="32" y="238" class="h" font-size="13" fill="var(--pa)" style="fill:var(--pa)">✕ Stack stops here</text>
+    <text x="32" y="257">no unwind rule for <tspan class="mono">bun</tspan>: no .eh_frame,</text>
+    <text x="32" y="274">no .debug_frame (84 MB of code)</text>
+  </g>
+  <path d="M170,98 V108 M170,144 V154" stroke="var(--t2)" stroke-width="1.6" fill="none"/>
+  <path d="M170,190 V212" stroke="var(--pa)" stroke-width="1.6" fill="none" stroke-dasharray="4 3"/>
+
+  <g font-size="12">
+    <rect x="520" y="58" width="300" height="40" rx="7" class="b-sv"/><text x="532" y="83">kernel frames</text>
+    <rect x="520" y="110" width="300" height="34" rx="7" class="b-sv"/><text x="532" y="132">libc: <tspan class="mono">fsync</tspan></text>
+    <rect x="520" y="156" width="300" height="34" rx="7" class="b-app"/><text x="532" y="178"><tspan class="mono">bun 0x2c187a4</tspan></text>
+    <rect x="520" y="202" width="300" height="34" rx="7" class="b-app"/><text x="532" y="224"><tspan class="mono">bun 0x2aba21c</tspan> …</text>
+    <rect x="520" y="248" width="300" height="40" rx="7" class="b-lib"/><text x="532" y="266">JIT code, for example <tspan class="mono">0xffff68f6bc5c</tspan></text><text x="532" y="281" class="t2">seen in CPU stacks; JavaScript, no name</text>
+  </g>
+  <path d="M670,98 V108 M670,144 V154 M670,190 V200 M670,236 V246" stroke="var(--t2)" stroke-width="1.6" fill="none"/>
+
+  <rect x="840" y="236" width="154" height="64" rx="8" class="b-fw"/>
+  <text x="850" y="256" font-size="11" class="h mono">jit-&lt;tid&gt;-&lt;pid&gt;.dump</text>
+  <text x="850" y="273" font-size="11.5">JITDUMP: address</text>
+  <text x="850" y="289" font-size="11.5">→ function name</text>
+  <path d="M822,268 H838" class="a a-fw dash" marker-end="url(#b-k)"/>
+
+  <text x="20" y="330" font-size="12.5" class="h">Result</text>
+  <text x="20" y="350" font-size="12.5">The library gets 1 Bun frame. A frame-pointer walk gets the JIT frames, and the dump file names them.</text>
+  <text x="20" y="370" font-size="12.5">But fwcollector uses the library. To use the right side, we must change the library (see the table below).</text>
+</svg>
+</figure>
+<div class="scroll" style="margin-top:12px"><table>
+<thead><tr><th>Step</th><th>Status</th><th>What it needs</th></tr></thead>
+<tbody>
+<tr><td>Bun writes the JITDUMP file</td><td><span class="tag fw">tested: works</span></td><td>Two environment variables in each Bun app: <code>BUN_JSC_useJITDump=1</code>, <code>BUN_JSC_jitDumpDirectory=/tmp</code>. This is an app setting. No custom Bun build.</td></tr>
+<tr><td>Unwind the <code>bun</code> binary</td><td><span class="tag pa">fails</span></td><td>A frame-pointer rule for ELF files without unwind tables. The library already does this for Go (<code>elfgopclntab.go</code>), not for other files. Change in the library.</td></tr>
+<tr><td>Unwind through JIT memory</td><td><span class="tag pa">not available</span></td><td>Frame-pointer unwinding in anonymous JIT memory. The library has no JavaScriptCore unwinder. Change in the library.</td></tr>
+<tr><td>Name the JIT frames</td><td><span class="tag pa">not available</span></td><td>A JITDUMP reader: read <code>/proc/&lt;pid&gt;/root/tmp/jit-*.dump</code> and map addresses to names. Neither the agent nor the library has one. New code.</td></tr>
+<tr><td>Async database and HTTP names</td><td><span class="tag sv">not possible</span></td><td>Also with all the steps above: when an async call waits, its stack is not there. The same limit as Node.js.</td></tr>
+</tbody></table></div>
+<p class="sec" style="margin-top:10px"><b>Result of the gate (2026-12-15):</b> Bun stays a gap, and no library change is planned. These changes would make a fork of the profiler library, which is larger than a fork of the agent. Evidence and source lines: NOTES.md, section "Bun track, B1 and B2". This test used Bun 1.4.5 on arm64 only. A different Bun build can have unwind tables.</p>
+
+<footer>
+  Sources: <code>collector/</code> (code), <code>docs/NOTES.md</code> (measurements, decisions), <code>lab/tools-by-language.html#fw</code> (test results per language).
+  The text on this page follows the ASD-STE100 Simplified Technical English rules.
+</footer>
+</main>
+</body>
+</html>

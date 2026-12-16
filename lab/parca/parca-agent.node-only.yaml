@@ -1,0 +1,9 @@
+relabel_configs:
+  # Drop every process whose executable is not `node` (Medusa, the load generator, fib demos).
+  - source_labels: [__meta_process_executable_name]
+    regex: node
+    action: keep
+  - source_labels: [__meta_process_executable_name]
+    target_label: executable
+  - source_labels: [__meta_docker_container_name]
+    target_label: container

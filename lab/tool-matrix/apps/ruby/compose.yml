@@ -1,0 +1,9 @@
+services:
+  tm-ruby:
+    build: .
+    container_name: tm-ruby
+    ports: ["9107:8080"]
+    networks: [toolmatrix]
+networks:
+  toolmatrix:
+    external: true

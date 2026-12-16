@@ -1,0 +1,48 @@
+OBI started; waiting 30 s for it to find the apps
+java: 45 s of load… 4266 calls, 0 errors
+dotnet: 45 s of load… 7569 calls, 0 errors
+go: 45 s of load… 7534 calls, 0 errors
+python: 45 s of load… 7400 calls, 0 errors
+node: 45 s of load… 7524 calls, 0 errors
+rust: 45 s of load… 7398 calls, 0 errors
+ruby: 45 s of load… 4122 calls, 0 errors
+bun: 45 s of load… 7564 calls, 0 errors
+
+java (0 server spans)
+  db        n no spans
+  net       n no spans
+
+dotnet (0 server spans)
+  db        n no spans
+  net       p per service only: 8 calls seen, 495 ms in all, not linked to /net
+  db-sync   n no spans
+  net-sync  p per service only: 8 calls seen, 495 ms in all, not linked to /net-sync
+
+go (7532 server spans)
+  db        p per endpoint: 3730 calls linked to /db, 99% of the true 117537 ms
+  net       p per endpoint: 3799 calls linked to /net, 100% of the true 235419 ms
+
+python (7400 server spans)
+  db        p per service only: 3741 calls seen, 114996 ms in all, not linked to /db
+  net       p per endpoint: 1829 calls linked to /net, 99% of the true 111445 ms
+  db-async  p per service only: 3741 calls seen, 114996 ms in all, not linked to /db-async
+  net-async p per endpoint: 1797 calls linked to /net-async, 96% of the true 113078 ms
+
+node (7524 server spans)
+  db        p per service only: 3738 calls seen, 118181 ms in all, not linked to /db
+  net       p per endpoint: 3786 calls linked to /net, 99% of the true 234423 ms
+
+rust (7398 server spans)
+  db        p per service only: 5323 calls seen, 111887 ms in all, not linked to /db
+  net       p per service only: 3797 calls seen, 232649 ms in all, not linked to /net
+  db-async  p per service only: 5323 calls seen, 111887 ms in all, not linked to /db-async
+  net-async p per service only: 3797 calls seen, 232649 ms in all, not linked to /net-async
+
+ruby (4122 server spans)
+  db        p per service only: 2077 calls seen, 64069 ms in all, not linked to /db
+  net       p per endpoint: 2045 calls linked to /net, 99% of the true 124725 ms
+
+bun (7564 server spans)
+  db        p per service only: 3795 calls seen, 119328 ms in all, not linked to /db
+  net       p per endpoint: 1613 calls linked to /net, 43% of the true 232388 ms
+saved lab/tool-matrix/results/obi-2026-12-14T10-56-17-698Z.json

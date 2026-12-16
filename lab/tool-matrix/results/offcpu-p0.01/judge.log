@@ -1,0 +1,23 @@
+java-plain: 45 s of load on /db /net… 4326 calls, 0 errors
+rust: 45 s of load on /db /db-async /net /net-async… 7609 calls, 0 errors
+waiting 30 s for the collector (10 s flush) and the Parca agent to upload…
+
+java-plain (Java)
+┌────────────────────────┬────────────────────────────────────────────────────────────────────┬────────────────────────────────────────┬────────────────────────────────────────────────────┐
+│ (index)                │ fwcollector                                                        │ stock Parca                            │ raw eBPF                                           │
+├────────────────────────┼────────────────────────────────────────────────────────────────────┼────────────────────────────────────────┼────────────────────────────────────────────────────┤
+│ db (listProducts)      │ '✓ 99% of the true 68217 ms (send-to-reply timing)'                │ '! 1% of the true 68217 ms (off-CPU)'  │ '✓ 98% of the true 44790 ms (raw: off-CPU wait) [' │
+│ net (getShippingQuote) │ '! per app only: 2149 calls to port 8080 timed, 130981 ms in all ' │ '! 1% of the true 131530 ms (off-CPU)' │ '✓ 99% of the true 86028 ms (raw: off-CPU wait) [' │
+└────────────────────────┴────────────────────────────────────────────────────────────────────┴────────────────────────────────────────┴────────────────────────────────────────────────────┘
+
+rust (Rust)
+┌───────────────────────────────────┬────────────────────────────────────────────────────────────────────┬────────────────────────────────────────┬────────────────────────────────────────────────────┐
+│ (index)                           │ fwcollector                                                        │ stock Parca                            │ raw eBPF                                           │
+├───────────────────────────────────┼────────────────────────────────────────────────────────────────────┼────────────────────────────────────────┼────────────────────────────────────────────────────┤
+│ db (listProducts)                 │ '✓ 99% of the true 58673 ms (send-to-reply timing)'                │ '! 1% of the true 58673 ms (off-CPU)'  │ '✓ 99% of the true 56066 ms (raw: off-CPU wait) [' │
+│ db-async (listProductsAsync)      │ '✓ 100% of the true 59205 ms (send-to-reply timing)'               │ '! 3% of the true 59205 ms (off-CPU)'  │ '✓ 100% of the true 55566 ms (raw: send-to-reply ' │
+│ net (getShippingQuote)            │ '✓ 99% of the true 116418 ms (send-to-reply timing)'               │ '! 3% of the true 116418 ms (off-CPU)' │ '! per service only: 3781 calls to port 8080 time' │
+│ net-async (getShippingQuoteAsync) │ '! per app only: 3846 calls to port 8080 timed, 235392 ms in all ' │ '! 2% of the true 120469 ms (off-CPU)' │ '✓ 100% of the true 114792 ms (raw: off-CPU wait)' │
+└───────────────────────────────────┴────────────────────────────────────────────────────────────────────┴────────────────────────────────────────┴────────────────────────────────────────────────────┘
+
+saved lab/tool-matrix/results/fw-2026-12-15T03-44-18-843Z.json

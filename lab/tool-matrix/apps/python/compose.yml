@@ -1,0 +1,11 @@
+services:
+  tm-python:
+    build: .
+    container_name: tm-python
+    ports: ["9104:8080"]
+    environment:
+      PY_ONCPU: ${PY_ONCPU:-true}
+    networks: [toolmatrix]
+networks:
+  toolmatrix:
+    external: true

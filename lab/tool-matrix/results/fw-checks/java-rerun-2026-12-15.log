@@ -1,0 +1,13 @@
+java-plain: 45 s of load on /db /net /disk… 4882 calls, 0 errors
+waiting 30 s for the collector (10 s flush) and the Parca agent to upload…
+
+java-plain (Java)
+┌────────────────────────┬────────────────────────────────────────────────────────────────────┬─────────────────────────────────────────┬────────────────────────────────────────────────────┬───────────────────────────────┐
+│ (index)                │ fwcollector                                                        │ stock Parca                             │ raw eBPF                                           │ fsync calls (fn / app / true) │
+├────────────────────────┼────────────────────────────────────────────────────────────────────┼─────────────────────────────────────────┼────────────────────────────────────────────────────┼───────────────────────────────┤
+│ db (listProducts)      │ '✓ 99% of the true 58229 ms (send-to-reply timing)'                │ '✓ 94% of the true 58229 ms (off-CPU)'  │ '✓ 98% of the true 44790 ms (raw: off-CPU wait) [' │                               │
+│ net (getShippingQuote) │ '! per app only: 1869 calls to port 8080 timed, 113890 ms in all ' │ '✓ 87% of the true 114464 ms (off-CPU)' │ '✓ 99% of the true 86028 ms (raw: off-CPU wait) [' │                               │
+│ disk (saveReceiptSync) │ '✓ 94% of the true 1270 ms (fsync timing)'                         │ '✓ 99% of the true 1270 ms (off-CPU)'   │ '✓ 88% of the true 1163 ms (raw: fsync timing) [r' │ '1157 / 1157 / 1157'          │
+└────────────────────────┴────────────────────────────────────────────────────────────────────┴─────────────────────────────────────────┴────────────────────────────────────────────────────┴───────────────────────────────┘
+
+saved lab/tool-matrix/results/fw-2026-12-15T03-38-46-395Z.json

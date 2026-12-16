@@ -1,0 +1,10 @@
+services:
+  node:
+    build: .
+    container_name: tm-node
+    # Perf-map flags let eBPF profilers (Parca, Coroot) name JS functions. NODE_FLAGS="" tests without them.
+    command: ["sh", "-c", "exec node ${NODE_FLAGS---perf-basic-prof-only-functions --interpreted-frames-native-stack} src/server.ts"]
+    ports: ["9105:8080"]
+    networks: [toolmatrix]
+networks:
+  toolmatrix: { external: true }

@@ -1,0 +1,16 @@
+services:
+  java:
+    build: .
+    container_name: tm-java
+    ports: ["9101:8080"]
+    environment:
+      PYROSCOPE_APPLICATION_NAME: tm-java
+      PYROSCOPE_SERVER_ADDRESS: http://tm-pyroscope:4040
+      PYROSCOPE_UPLOAD_INTERVAL: 10s
+      PYROSCOPE_FORMAT: jfr
+      PYROSCOPE_PROFILER_EVENT: ${JAVA_EVENT:-itimer}
+      PYROSCOPE_PROFILER_ALLOC: 512k
+      PYROSCOPE_PROFILER_LOCK: 1ms
+    networks: [toolmatrix]
+networks:
+  toolmatrix: { external: true }

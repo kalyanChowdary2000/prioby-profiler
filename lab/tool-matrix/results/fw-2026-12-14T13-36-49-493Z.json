@@ -1,0 +1,99 @@
+{
+  "seconds": 25,
+  "kinds": [
+    "db"
+  ],
+  "results": [
+    {
+      "name": "dotnet-plain",
+      "lang": ".NET",
+      "container": "tm-dotnet-plain",
+      "id": "ca44ce1d8aa4afe0113488876ffd9c1a0c4252affe92d323fd629ffb537a0c4f",
+      "window": [
+        1797255340548,
+        1797255388571
+      ],
+      "counts": {
+        "GET /db": 3164,
+        "GET /db-sync": 3064
+      },
+      "errors": {},
+      "stats": {
+        "ScoreOrders": {
+          "calls": 0,
+          "totalMs": 0
+        },
+        "RenderCatalogRows": {
+          "calls": 0,
+          "totalMs": 0
+        },
+        "SaveReceiptSync": {
+          "calls": 0,
+          "totalMs": 0
+        },
+        "ListProducts": {
+          "calls": 3164,
+          "totalMs": 98620.221649
+        },
+        "GetShippingQuote": {
+          "calls": 0,
+          "totalMs": 0
+        },
+        "ListProductsSync": {
+          "calls": 3064,
+          "totalMs": 95424.301648
+        },
+        "GetShippingQuoteSync": {
+          "calls": 0,
+          "totalMs": 0
+        }
+      },
+      "cells": {
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 3164,
+            "totalMs": 98620.221649
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.9937773288709069,
+            "evidence": "99% of the true 98620 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0.00004701071364958761,
+            "evidence": "0% of the true 98620 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.989115390614493,
+            "evidence": "99% of the true 58085 ms (raw: send-to-reply timing) [run dotnet-perfmap]"
+          }
+        },
+        "db-sync": {
+          "fn": "listProductsSync",
+          "truth": {
+            "calls": 3064,
+            "totalMs": 95424.301648
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.9949319735785551,
+            "evidence": "99% of the true 95424 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "y",
+            "ratio": 0.6909609147596201,
+            "evidence": "69% of the true 95424 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9970549425698889,
+            "evidence": "100% of the true 53533 ms (raw: send-to-reply timing) [run dotnet-perfmap]"
+          }
+        }
+      }
+    }
+  ]
+}

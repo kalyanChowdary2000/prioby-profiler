@@ -1,0 +1,90 @@
+restarted the Parca agent and fwcollector; waiting 30 s for them to load
+java-plain: 45 s of load on /db /net /disk… 4939 calls, 0 errors
+dotnet-plain: 45 s of load on /db /db-sync /net /net-sync /disk… 8810 calls, 0 errors
+go-plain: 45 s of load on /db /net /disk… 9900 calls, 0 errors
+python-plain: 45 s of load on /db /db-async /net /net-async /disk… 8379 calls, 0 errors
+node-noflags: 45 s of load on /db /net /disk… 9824 calls, 0 errors
+rust: 45 s of load on /db /db-async /net /net-async /disk… 8839 calls, 0 errors
+ruby-plain: 45 s of load on /db /net /disk… 4661 calls, 0 errors
+bun: 45 s of load on /db /net /disk… 9803 calls, 0 errors
+waiting 30 s for the collector (10 s flush) and the Parca agent to upload…
+
+java-plain (Java)
+┌────────────────────────┬────────────────────────────────────────────────────────────────────┬─────────────────────────────────────────┬────────────────────────────────────────────────────┬───────────────────────────────┐
+│ (index)                │ fwcollector                                                        │ stock Parca                             │ raw eBPF                                           │ fsync calls (fn / app / true) │
+├────────────────────────┼────────────────────────────────────────────────────────────────────┼─────────────────────────────────────────┼────────────────────────────────────────────────────┼───────────────────────────────┤
+│ db (listProducts)      │ '✓ 99% of the true 60281 ms (send-to-reply timing)'                │ '✓ 93% of the true 60281 ms (off-CPU)'  │ '✓ 98% of the true 44790 ms (raw: off-CPU wait) [' │                               │
+│ net (getShippingQuote) │ '! per app only: 1837 calls to port 8080 timed, 111918 ms in all ' │ '✓ 87% of the true 112571 ms (off-CPU)' │ '✓ 99% of the true 86028 ms (raw: off-CPU wait) [' │                               │
+│ disk (saveReceiptSync) │ '✓ 93% of the true 1304 ms (fsync timing)'                         │ '✓ 94% of the true 1304 ms (off-CPU)'   │ '✓ 88% of the true 1163 ms (raw: fsync timing) [r' │ '1178 / 1179 / 1179'          │
+└────────────────────────┴────────────────────────────────────────────────────────────────────┴─────────────────────────────────────────┴────────────────────────────────────────────────────┴───────────────────────────────┘
+
+dotnet-plain (.NET)
+┌─────────────────────────────────┬───────────────────────────────────────────────────────┬─────────────────────────────────────────┬────────────────────────────────────────────────────┬───────────────────────────────┐
+│ (index)                         │ fwcollector                                           │ stock Parca                             │ raw eBPF                                           │ fsync calls (fn / app / true) │
+├─────────────────────────────────┼───────────────────────────────────────────────────────┼─────────────────────────────────────────┼────────────────────────────────────────────────────┼───────────────────────────────┤
+│ db (listProducts)               │ '✓ 100% of the true 60341 ms (send-to-reply timing)'  │ '✕ 0% of the true 60341 ms (off-CPU)'   │ '✓ 99% of the true 58085 ms (raw: send-to-reply t' │                               │
+│ db-sync (listProductsSync)      │ '✓ 100% of the true 61724 ms (send-to-reply timing)'  │ '✓ 88% of the true 61724 ms (off-CPU)'  │ '✓ 100% of the true 53533 ms (raw: send-to-reply ' │                               │
+│ net (getShippingQuote)          │ '✓ 100% of the true 119104 ms (send-to-reply timing)' │ '✕ 0% of the true 119104 ms (off-CPU)'  │ '✓ 99% of the true 107552 ms (raw: send-to-reply ' │                               │
+│ net-sync (getShippingQuoteSync) │ '✓ 100% of the true 112682 ms (send-to-reply timing)' │ '✓ 85% of the true 112682 ms (off-CPU)' │ '✓ 100% of the true 113046 ms (raw: off-CPU wait)' │                               │
+│ disk (saveReceiptSync)          │ '✓ 93% of the true 1655 ms (fsync timing)'            │ '✓ 83% of the true 1655 ms (off-CPU)'   │ '✓ 90% of the true 1689 ms (raw: off-CPU wait) [r' │ '1084 / 1087 / 1087'          │
+└─────────────────────────────────┴───────────────────────────────────────────────────────┴─────────────────────────────────────────┴────────────────────────────────────────────────────┴───────────────────────────────┘
+
+go-plain (Go)
+┌────────────────────────┬────────────────────────────────────────────────────────────────────┬────────────────────────────────────────┬────────────────────────────────────────────────────┬───────────────────────────────┐
+│ (index)                │ fwcollector                                                        │ stock Parca                            │ raw eBPF                                           │ fsync calls (fn / app / true) │
+├────────────────────────┼────────────────────────────────────────────────────────────────────┼────────────────────────────────────────┼────────────────────────────────────────────────────┼───────────────────────────────┤
+│ db (listProducts)      │ '✓ 100% of the true 118698 ms (send-to-reply timing)'              │ '✕ 0% of the true 118698 ms (off-CPU)' │ '✓ 99% of the true 110979 ms (raw: send-to-reply ' │                               │
+│ net (getShippingQuote) │ '! per app only: 3832 calls to port 8080 timed, 233849 ms in all ' │ '✕ 0% of the true 234706 ms (off-CPU)' │ '! per service only: 3565 calls to port 8080 time' │                               │
+│ disk (saveReceiptSync) │ '✓ 94% of the true 2455 ms (fsync timing)'                         │ '✓ 81% of the true 2455 ms (off-CPU)'  │ '✓ 94% of the true 2480 ms (raw: fsync timing) [r' │ '2242 / 2242 / 2244'          │
+└────────────────────────┴────────────────────────────────────────────────────────────────────┴────────────────────────────────────────┴────────────────────────────────────────────────────┴───────────────────────────────┘
+
+python-plain (Python)
+┌───────────────────────────────────┬──────────────────────────────────────────────────────┬─────────────────────────────────────────┬────────────────────────────────────────────────────┬───────────────────────────────┐
+│ (index)                           │ fwcollector                                          │ stock Parca                             │ raw eBPF                                           │ fsync calls (fn / app / true) │
+├───────────────────────────────────┼──────────────────────────────────────────────────────┼─────────────────────────────────────────┼────────────────────────────────────────────────────┼───────────────────────────────┤
+│ db (listProducts)                 │ '✓ 94% of the true 62309 ms (send-to-reply timing)'  │ '✓ 56% of the true 62309 ms (off-CPU)'  │ '✓ 92% of the true 57396 ms (raw: off-CPU wait) [' │                               │
+│ db-async (listProductsAsync)      │ '✓ 89% of the true 67000 ms (send-to-reply timing)'  │ '✕ 0% of the true 67000 ms (off-CPU)'   │ '✓ 70% of the true 70178 ms (raw: send-to-reply t' │                               │
+│ net (getShippingQuote)            │ '✓ 99% of the true 110704 ms (send-to-reply timing)' │ '✓ 56% of the true 110704 ms (off-CPU)' │ '✓ 99% of the true 91790 ms (raw: off-CPU wait) [' │                               │
+│ net-async (getShippingQuoteAsync) │ '✓ 97% of the true 109213 ms (send-to-reply timing)' │ '✕ 0% of the true 109213 ms (off-CPU)'  │ '✓ 88% of the true 96672 ms (raw: send-to-reply t' │                               │
+│ disk (saveReceiptSync)            │ '✓ 87% of the true 1485 ms (fsync timing)'           │ '✓ 52% of the true 1485 ms (off-CPU)'   │ '✓ 89% of the true 2334 ms (raw: off-CPU wait) [r' │ '1146 / 1147 / 1147'          │
+└───────────────────────────────────┴──────────────────────────────────────────────────────┴─────────────────────────────────────────┴────────────────────────────────────────────────────┴───────────────────────────────┘
+
+node-noflags (Node.js)
+┌────────────────────────┬────────────────────────────────────────────────────────────────────┬────────────────────────────────────────┬────────────────────────────────────────────────────┬───────────────────────────────┐
+│ (index)                │ fwcollector                                                        │ stock Parca                            │ raw eBPF                                           │ fsync calls (fn / app / true) │
+├────────────────────────┼────────────────────────────────────────────────────────────────────┼────────────────────────────────────────┼────────────────────────────────────────────────────┼───────────────────────────────┤
+│ db (listProducts)      │ '! per app only: 3866 calls to port 5432 timed, 121257 ms in all ' │ '✕ 0% of the true 121858 ms (off-CPU)' │ '! per service only: 2674 calls to port 5432 time' │                               │
+│ net (getShippingQuote) │ '! per app only: 3776 calls to port 8080 timed, 230522 ms in all ' │ '✕ 0% of the true 231258 ms (off-CPU)' │ '! per service only: 2662 calls to port 8080 time' │                               │
+│ disk (saveReceiptSync) │ '✓ 94% of the true 2111 ms (fsync timing)'                         │ '✓ 83% of the true 2111 ms (off-CPU)'  │ '✓ 91% of the true 1844 ms (raw: fsync timing) [r' │ '2206 / 2206 / 2206'          │
+└────────────────────────┴────────────────────────────────────────────────────────────────────┴────────────────────────────────────────┴────────────────────────────────────────────────────┴───────────────────────────────┘
+
+rust (Rust)
+┌───────────────────────────────────┬────────────────────────────────────────────────────────────────────┬─────────────────────────────────────────┬────────────────────────────────────────────────────┬───────────────────────────────┐
+│ (index)                           │ fwcollector                                                        │ stock Parca                             │ raw eBPF                                           │ fsync calls (fn / app / true) │
+├───────────────────────────────────┼────────────────────────────────────────────────────────────────────┼─────────────────────────────────────────┼────────────────────────────────────────────────────┼───────────────────────────────┤
+│ db (listProducts)                 │ '✓ 99% of the true 59447 ms (send-to-reply timing)'                │ '✓ 84% of the true 59447 ms (off-CPU)'  │ '✓ 99% of the true 56066 ms (raw: off-CPU wait) [' │                               │
+│ db-async (listProductsAsync)      │ '✓ 100% of the true 59379 ms (send-to-reply timing)'               │ '✓ 80% of the true 59379 ms (off-CPU)'  │ '✓ 100% of the true 55566 ms (raw: send-to-reply ' │                               │
+│ net (getShippingQuote)            │ '✓ 99% of the true 117159 ms (send-to-reply timing)'               │ '✓ 85% of the true 117159 ms (off-CPU)' │ '! per service only: 3781 calls to port 8080 time' │                               │
+│ net-async (getShippingQuoteAsync) │ '! per app only: 3843 calls to port 8080 timed, 234430 ms in all ' │ '✓ 83% of the true 118531 ms (off-CPU)' │ '✓ 100% of the true 114792 ms (raw: off-CPU wait)' │                               │
+│ disk (saveReceiptSync)            │ '✓ 93% of the true 1632 ms (fsync timing)'                         │ '✓ 103% of the true 1632 ms (off-CPU)'  │ '✕ 0% of the true 1160 ms (raw: off-CPU wait) [ru' │ '1186 / 1186 / 1186'          │
+└───────────────────────────────────┴────────────────────────────────────────────────────────────────────┴─────────────────────────────────────────┴────────────────────────────────────────────────────┴───────────────────────────────┘
+
+ruby-plain (Ruby)
+┌────────────────────────┬────────────────────────────────────────────────────────────────────┬────────────────────────────────────────┬────────────────────────────────────────────────────┬───────────────────────────────┐
+│ (index)                │ fwcollector                                                        │ stock Parca                            │ raw eBPF                                           │ fsync calls (fn / app / true) │
+├────────────────────────┼────────────────────────────────────────────────────────────────────┼────────────────────────────────────────┼────────────────────────────────────────────────────┼───────────────────────────────┤
+│ db (listProducts)      │ '! per app only: 8855 calls to port 5432 timed, 57577 ms in all (' │ '✕ 0% of the true 68097 ms (off-CPU)'  │ '! per service only: 5704 calls to port 5432 time' │                               │
+│ net (getShippingQuote) │ '! per app only: 1821 calls to port 8080 timed, 110176 ms in all ' │ '✕ 0% of the true 111437 ms (off-CPU)' │ '! per service only: 1148 calls to port 8080 time' │                               │
+│ disk (saveReceiptSync) │ '✕ 0% of the true 1240 ms (fsync timing)'                          │ '✕ 0% of the true 1240 ms (off-CPU)'   │ '✕ 0% of the true 5215 ms (raw: off-CPU wait) [ru' │ '0 / 1068 / 1068'             │
+└────────────────────────┴────────────────────────────────────────────────────────────────────┴────────────────────────────────────────┴────────────────────────────────────────────────────┴───────────────────────────────┘
+
+bun (Bun)
+┌────────────────────────┬────────────────────────────────────────────────────────────────────┬────────────────────────────────────────┬────────────────────────────────────────────────────┬───────────────────────────────┐
+│ (index)                │ fwcollector                                                        │ stock Parca                            │ raw eBPF                                           │ fsync calls (fn / app / true) │
+├────────────────────────┼────────────────────────────────────────────────────────────────────┼────────────────────────────────────────┼────────────────────────────────────────────────────┼───────────────────────────────┤
+│ db (listProducts)      │ '! per app only: 3825 calls to port 5432 timed, 121058 ms in all ' │ '✕ 0% of the true 121659 ms (off-CPU)' │ '! per service only: 2987 calls to port 5432 time' │                               │
+│ net (getShippingQuote) │ '! per app only: 3756 calls to port 8080 timed, 230640 ms in all ' │ '✕ 0% of the true 231330 ms (off-CPU)' │ '! per service only: 2973 calls to port 8080 time' │                               │
+│ disk (saveReceiptSync) │ '✕ 0% of the true 2135 ms (fsync timing)'                          │ '✕ 0% of the true 2135 ms (off-CPU)'   │ '✕ 0% of the true 1932 ms (raw: off-CPU wait) [ru' │ '0 / 2245 / 2246'             │
+└────────────────────────┴────────────────────────────────────────────────────────────────────┴────────────────────────────────────────┴────────────────────────────────────────────────────┴───────────────────────────────┘
+
+saved lab/tool-matrix/results/fw-2026-12-14T13-44-33-815Z.json

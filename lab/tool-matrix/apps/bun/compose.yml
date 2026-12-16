@@ -1,0 +1,9 @@
+services:
+  bun:
+    build: .
+    container_name: tm-bun
+    environment: { TRY_PYROSCOPE: "${TRY_PYROSCOPE:-0}" }
+    ports: ["9108:8080"]
+    networks: [toolmatrix]
+networks:
+  toolmatrix: { external: true }

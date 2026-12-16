@@ -1,0 +1,58 @@
+// Raw eBPF probes for one process. usage: bpftrace -f json probes.bt <host-pid>
+// Each map is one kind of evidence; the judge sums the stacks that contain a planted function.
+config = { max_map_keys = 200000; }
+
+// 1. On-CPU: the user stack of the running thread, 99 times a second (same rate as our Parca agent).
+profile:hz:99 /pid == $1/ { @cpu[ustack(perf, 127)] = count(); }
+
+// 2. Off-CPU: when a thread of the app stops running, keep the time. When it runs again, its user stack is
+// still where it stopped, so add the stopped time to that stack. kstack tells disk, lock and network apart.
+tracepoint:sched:sched_switch /pid == $1/ { @offstart[tid] = nsecs; }
+kprobe:finish_task_switch* /@offstart[tid]/ {
+  @off[ustack(perf, 127), kstack(6)] = sum(nsecs - @offstart[tid]);
+  delete(@offstart[tid]);
+}
+
+// 3. Disk: exact time of every fsync / fdatasync call (not sampled), by user stack.
+tracepoint:syscalls:sys_enter_fsync, tracepoint:syscalls:sys_enter_fdatasync /pid == $1/ { @fs[tid] = nsecs; }
+tracepoint:syscalls:sys_exit_fsync, tracepoint:syscalls:sys_exit_fdatasync /@fs[tid]/ {
+  @disk[ustack(perf, 127)] = sum(nsecs - @fs[tid]);
+  @diskcalls = count();
+  delete(@fs[tid]);
+}
+
+// 4. Memory: every page fault (new memory touched for the first time), by user stack.
+software:page-faults:1 /pid == $1/ { @faults[ustack(perf, 127)] = count(); }
+
+// 5. Outgoing TCP calls (database, other services). One round = the first send after a reply, up to the LAST
+// reply bytes before the next send (drivers can send a short early reply, then the rows ~30 ms later).
+// The round is closed at the next send or at close. Port 8080 locally = incoming requests, skipped.
+kprobe:tcp_sendmsg /pid == $1/ {
+  $sk = (struct sock *)arg0;
+  if ($sk->__sk_common.skc_num != 8080) {
+    if (!@sendt[arg0]) {
+      @sendt[arg0] = nsecs; @sends[arg0] = ustack(perf, 127); @sendport[arg0] = bswap($sk->__sk_common.skc_dport);
+    } else if (@lastr[arg0]) {
+      @call[@sendport[arg0], @sends[arg0]] = sum(@lastr[arg0] - @sendt[arg0]);
+      @calls[@sendport[arg0]] = count();
+      delete(@lastr[arg0]);
+      @sendt[arg0] = nsecs; @sends[arg0] = ustack(perf, 127); @sendport[arg0] = bswap($sk->__sk_common.skc_dport);
+    }
+  }
+}
+kprobe:tcp_recvmsg /@sendt[arg0]/ { @rsk[tid] = arg0; }
+// retval is a 32-bit int: (int64) does not sign-extend it, so -EAGAIN would look like data.
+kretprobe:tcp_recvmsg /@rsk[tid]/ {
+  if ((int32)retval > 0 && @sendt[@rsk[tid]]) { @lastr[@rsk[tid]] = nsecs; }
+  delete(@rsk[tid]);
+}
+// A closed socket's memory is reused by new sockets: close the round and forget the socket.
+kprobe:tcp_close /@sendt[arg0]/ {
+  if (@lastr[arg0]) {
+    @call[@sendport[arg0], @sends[arg0]] = sum(@lastr[arg0] - @sendt[arg0]);
+    @calls[@sendport[arg0]] = count();
+  }
+  delete(@sendt[arg0]); delete(@sends[arg0]); delete(@sendport[arg0]); delete(@lastr[arg0]);
+}
+
+END { clear(@offstart); clear(@fs); clear(@sendt); clear(@sends); clear(@sendport); clear(@rsk); clear(@lastr); }

@@ -1,0 +1,624 @@
+{
+  "seconds": 45,
+  "results": [
+    {
+      "name": "dotnet-plain",
+      "container": "tm-dotnet-plain",
+      "lang": "dotnet",
+      "window": [
+        1797241602860,
+        1797241660917
+      ],
+      "counts": {
+        "POST /disk": 1064,
+        "POST /memory": 953,
+        "GET /db-sync": 1637,
+        "GET /db": 1698,
+        "GET /net-sync": 1672,
+        "GET /net": 1733,
+        "GET /cpu": 969
+      },
+      "errors": {},
+      "stats": {
+        "ScoreOrders": {
+          "calls": 969,
+          "totalMs": 11551.221441
+        },
+        "RenderCatalogRows": {
+          "calls": 953,
+          "totalMs": 7873.095164
+        },
+        "SaveReceiptSync": {
+          "calls": 1064,
+          "totalMs": 2001.066569
+        },
+        "ListProducts": {
+          "calls": 1698,
+          "totalMs": 54906.621165
+        },
+        "GetShippingQuote": {
+          "calls": 1733,
+          "totalMs": 112744.286224
+        },
+        "ListProductsSync": {
+          "calls": 1637,
+          "totalMs": 53718.830407
+        },
+        "GetShippingQuoteSync": {
+          "calls": 1672,
+          "totalMs": 106279.017789
+        }
+      },
+      "types": {
+        "pyroscope": [],
+        "parca": [
+          "parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-dotnet-plain\"}",
+          "parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-dotnet-plain\"}"
+        ],
+        "coroot": [
+          "ebpf:cpu:nanoseconds",
+          "ebpf:io_read:bytes",
+          "ebpf:io_time:nanoseconds",
+          "ebpf:io_write:bytes"
+        ]
+      },
+      "spans": [
+        {
+          "name": "GET",
+          "kind": "SPAN_KIND_CLIENT",
+          "n": "3405",
+          "avgMs": 64.11819823348017,
+          "attrs": {
+            "http.url": "http://192.168.176.4:8080/quote?items=3",
+            "http.method": "GET",
+            "http.status_code": "200",
+            "net.peer.name": "192.168.176.4",
+            "net.peer.port": "8080",
+            "otel.scope.name": "coroot-node-agent",
+            "otel.scope.version": "1.38.3"
+          }
+        },
+        {
+          "name": "query",
+          "kind": "SPAN_KIND_CLIENT",
+          "n": "3328",
+          "avgMs": 0.27412070132211536,
+          "attrs": {
+            "db.system": "postgresql",
+            "db.statement": "DISCARD ALL",
+            "net.peer.name": "192.168.176.2",
+            "net.peer.port": "5432",
+            "otel.scope.name": "coroot-node-agent",
+            "otel.scope.version": "1.38.3"
+          }
+        }
+      ],
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 969,
+            "totalMs": 11551.221441
+          },
+          "pyroscope": {
+            "verdict": "n",
+            "evidence": "no cpu profile"
+          },
+          "parca": {
+            "verdict": "y",
+            "evidence": "30% of the app's CPU (parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-dotnet-plain\"})",
+            "share": 0.2981804678796881
+          },
+          "coroot": {
+            "verdict": "n",
+            "evidence": "0% of the app's CPU (ebpf:cpu:nanoseconds)",
+            "share": 0
+          },
+          "raw": {
+            "verdict": "n",
+            "evidence": "0% of the app's CPU (raw: processor samples)",
+            "share": 0
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "calls": 953,
+            "totalMs": 7873.095164
+          },
+          "pyroscope": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "coroot": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "raw": {
+            "verdict": "n",
+            "evidence": "0% of memory:page faults (raw)",
+            "share": 0
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 1064,
+            "totalMs": 2001.066569
+          },
+          "pyroscope": {
+            "verdict": "n",
+            "evidence": "no wait profile"
+          },
+          "parca": {
+            "verdict": "y",
+            "evidence": "66% of the true 2001 ms (parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-dotnet-plain\"})",
+            "ratio": 0.6562514582692025
+          },
+          "coroot": {
+            "verdict": "n",
+            "evidence": "0% of the true 2001 ms (ebpf:io_read:bytes)",
+            "ratio": 0
+          },
+          "raw": {
+            "verdict": "n",
+            "evidence": "0% of the true 2001 ms (raw: off-CPU wait)",
+            "ratio": 0,
+            "reasons": {}
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 1698,
+            "totalMs": 54906.621165
+          },
+          "pyroscope": {
+            "verdict": "n",
+            "evidence": "no wait profile"
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "0% of the true 54907 ms (parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-dotnet-plain\"})",
+            "ratio": 0.00013758207734726488
+          },
+          "coroot": {
+            "verdict": "p",
+            "evidence": "per service only: 3328 \"query\" calls traced, avg 0.3 ms (no function)",
+            "ratio": 0
+          },
+          "raw": {
+            "verdict": "p",
+            "evidence": "per service only: 3304 calls to port 5432 timed, 106747 ms in all (no function)",
+            "ratio": 0,
+            "reasons": {}
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "calls": 1733,
+            "totalMs": 112744.286224
+          },
+          "pyroscope": {
+            "verdict": "n",
+            "evidence": "no wait profile"
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "0% of the true 112744 ms (parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-dotnet-plain\"})",
+            "ratio": 0.0005410322335875077
+          },
+          "coroot": {
+            "verdict": "p",
+            "evidence": "per service only: 3405 \"GET\" calls traced, avg 64.1 ms (no function)",
+            "ratio": 0
+          },
+          "raw": {
+            "verdict": "p",
+            "evidence": "per service only: 3369 calls to port 8080 timed, 215910 ms in all (no function)",
+            "ratio": 0,
+            "reasons": {}
+          }
+        },
+        "db-sync": {
+          "fn": "listProductsSync",
+          "truth": {
+            "calls": 1637,
+            "totalMs": 53718.830407
+          },
+          "pyroscope": {
+            "verdict": "n",
+            "evidence": "no wait profile"
+          },
+          "parca": {
+            "verdict": "y",
+            "evidence": "71% of the true 53719 ms (parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-dotnet-plain\"})",
+            "ratio": 0.7060174617662166
+          },
+          "coroot": {
+            "verdict": "p",
+            "evidence": "per service only: 3328 \"query\" calls traced, avg 0.3 ms (no function)",
+            "ratio": 0
+          },
+          "raw": {
+            "verdict": "p",
+            "evidence": "per service only: 3304 calls to port 5432 timed, 106747 ms in all (no function)",
+            "ratio": 0,
+            "reasons": {}
+          }
+        },
+        "net-sync": {
+          "fn": "getShippingQuoteSync",
+          "truth": {
+            "calls": 1672,
+            "totalMs": 106279.017789
+          },
+          "pyroscope": {
+            "verdict": "n",
+            "evidence": "no wait profile"
+          },
+          "parca": {
+            "verdict": "y",
+            "evidence": "71% of the true 106279 ms (parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-dotnet-plain\"})",
+            "ratio": 0.7054920912315809
+          },
+          "coroot": {
+            "verdict": "p",
+            "evidence": "per service only: 3405 \"GET\" calls traced, avg 64.1 ms (no function)",
+            "ratio": 0
+          },
+          "raw": {
+            "verdict": "p",
+            "evidence": "per service only: 3369 calls to port 8080 timed, 215910 ms in all (no function)",
+            "ratio": 0,
+            "reasons": {}
+          }
+        }
+      },
+      "raw": {
+        "pyroscope": [],
+        "parca": [
+          {
+            "type": "parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-dotnet-plain\"}",
+            "kind": "cpu",
+            "total": 27202019930,
+            "byTarget": {
+              "scoreorders": 8111111030,
+              "rendercatalogrows": 3787878750,
+              "savereceiptsync": 151515150,
+              "listproducts": 212121210,
+              "getshippingquote": 232323230,
+              "listproductssync": 333333330,
+              "getshippingquotesync": 262626260
+            }
+          },
+          {
+            "type": "parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-dotnet-plain\"}",
+            "kind": "wait",
+            "total": 916025291881,
+            "byTarget": {
+              "scoreorders": 175750256,
+              "rendercatalogrows": 1685405867,
+              "savereceiptsync": 1313202854,
+              "listproducts": 7554167,
+              "getshippingquote": 60998293,
+              "listproductssync": 37926432293,
+              "getshippingquotesync": 74979006514
+            }
+          }
+        ],
+        "coroot": [
+          {
+            "type": "ebpf:cpu:nanoseconds",
+            "kind": "cpu",
+            "total": 26670000000,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0,
+              "listproductssync": 0,
+              "getshippingquotesync": 0
+            },
+            "top": [
+              "fmod <- /memfd:doublemapper (deleted)+ffff5b11f658 <- /memfd:doublemapper (deleted)+ffff5b11ef90",
+              "/usr/lib/aarch64-linux-gnu/libc.so.6+a2e80 <- /usr/share/dotnet/shared/Microsoft.NETCore.App/10.0.16/libcoreclr.so+5 <- /usr/share/dotnet/shared/Microsoft.NETCore.App/10.0.16/libcoreclr.so+5",
+              "fmod <- /memfd:doublemapper (deleted)+ffff5b11ef90 <- /memfd:doublemapper (deleted)+ffff579c03cc"
+            ]
+          },
+          {
+            "type": "ebpf:io_read:bytes",
+            "kind": "wait",
+            "total": 2453504,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0,
+              "listproductssync": 0,
+              "getshippingquotesync": 0
+            },
+            "top": [
+              "fsync <- SystemNative_FSync <- /memfd:doublemapper (deleted)+ffff5b1287a8",
+              "/usr/lib/aarch64-linux-gnu/libc.so.6+a2e80 <- /usr/share/dotnet/shared/Microsoft.NETCore.App/10.0.16/libcoreclr.so+5 <- /usr/share/dotnet/shared/Microsoft.NETCore.App/10.0.16/libcoreclr.so+5",
+              "/usr/lib/aarch64-linux-gnu/libc.so.6+95640 <- __libc_malloc <- _IO_file_doallocate"
+            ]
+          },
+          {
+            "type": "ebpf:io_time:nanoseconds",
+            "kind": "wait",
+            "total": 2357318399,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0,
+              "listproductssync": 0,
+              "getshippingquotesync": 0
+            },
+            "top": [
+              "fsync <- SystemNative_FSync <- /memfd:doublemapper (deleted)+ffff5b1287a8",
+              "/usr/lib/aarch64-linux-gnu/libc.so.6+95640 <- __libc_malloc <- _IO_file_doallocate",
+              "/usr/share/dotnet/shared/Microsoft.NETCore.App/10.0.16/libclrjit.so+1f <- /usr/share/dotnet/shared/Microsoft.NETCore.App/10.0.16/libclrjit.so+a3 <- /usr/share/dotnet/shared/Microsoft.NETCore.App/10.0."
+            ]
+          },
+          {
+            "type": "ebpf:io_write:bytes",
+            "kind": "wait",
+            "total": 7016448,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0,
+              "listproductssync": 0,
+              "getshippingquotesync": 0
+            },
+            "top": [
+              "fsync <- SystemNative_FSync <- /memfd:doublemapper (deleted)+ffff5b1287a8",
+              "__pwrite64 <- SystemNative_PWrite <- /memfd:doublemapper (deleted)+ffff5b12bf28",
+              "/memfd:doublemapper (deleted)+ffff5afaadd8 <- /memfd:doublemapper (deleted)+ffff5afe4d98 <- /memfd:doublemapper (deleted)+ffff59cea058"
+            ]
+          }
+        ]
+      },
+      "rawebpf": {
+        "top": {
+          "cpu": [
+            {
+              "v": 259,
+              "frames": [
+                "0xffff95bf2e80",
+                "0xffff9588b38c",
+                "0xffff9588c264",
+                "0xffff9588c484",
+                "0xffff9588dda0"
+              ]
+            },
+            {
+              "v": 192,
+              "frames": [
+                "0xffff95899dec",
+                "0xffff958918cc",
+                "0xffff9587a8f8",
+                "0xffff95877af8",
+                "0xffff95876c14"
+              ]
+            },
+            {
+              "v": 170,
+              "frames": [
+                "fmod",
+                "0xffff5b11f658",
+                "0xffff5b11ef90",
+                "0xffff579c03cc",
+                "0xffff5afe9bd4"
+              ]
+            },
+            {
+              "v": 151,
+              "frames": [
+                "fmod",
+                "0xffff5b11ef90",
+                "0xffff579c03cc",
+                "0xffff5afe9bd4",
+                "0xffff5afc53e0"
+              ]
+            },
+            {
+              "v": 148,
+              "frames": [
+                "fmod",
+                "0xffff5b11f658",
+                "0xffff5b11ef90",
+                "0xffff579c03cc",
+                "0xffff5afe9bd4"
+              ]
+            },
+            {
+              "v": 139,
+              "frames": [
+                "0xffff959874b4",
+                "0xffff5b11ef90",
+                "0xffff579c03cc",
+                "0xffff5afe9bd4",
+                "0xffff5afc53e0"
+              ]
+            }
+          ],
+          "faults": [
+            {
+              "v": 89189,
+              "frames": [
+                "0xffff95bf2e80",
+                "0xffff9588b38c",
+                "0xffff9588c264",
+                "0xffff9588c484",
+                "0xffff9588dda0"
+              ]
+            },
+            {
+              "v": 17058,
+              "frames": [
+                "0xffff95bf2e90",
+                "0xffff9588b38c",
+                "0xffff9588c264",
+                "0xffff9588c484",
+                "0xffff9588dda0"
+              ]
+            },
+            {
+              "v": 9642,
+              "frames": [
+                "0xffff95bf2e1c",
+                "0xffff9588b38c",
+                "0xffff9588c264",
+                "0xffff9588c484",
+                "0xffff9588dda0"
+              ]
+            },
+            {
+              "v": 8806,
+              "frames": [
+                "0xffff95bf2e64",
+                "0xffff9588b38c",
+                "0xffff9588c264",
+                "0xffff9588c484",
+                "0xffff9588dda0"
+              ]
+            },
+            {
+              "v": 8676,
+              "frames": [
+                "0xffff95bf2e9c",
+                "0xffff9588b38c",
+                "0xffff9588c264",
+                "0xffff9588c484",
+                "0xffff9588dda0"
+              ]
+            },
+            {
+              "v": 8649,
+              "frames": [
+                "0xffff95bf2e98",
+                "0xffff9588b38c",
+                "0xffff9588c264",
+                "0xffff9588c484",
+                "0xffff9588dda0"
+              ]
+            }
+          ],
+          "disk": [
+            {
+              "v": 1643119507,
+              "frames": [
+                "fsync",
+                "SystemNative_FSync",
+                "0xffff5b1287a8",
+                "0xffff5b128618",
+                "0xffff5b12537c"
+              ]
+            }
+          ]
+        },
+        "cpu": {
+          "total": 2856,
+          "by": {
+            "scoreorders": 0,
+            "rendercatalogrows": 0,
+            "savereceiptsync": 0,
+            "listproducts": 0,
+            "getshippingquote": 0,
+            "listproductssync": 0,
+            "getshippingquotesync": 0
+          }
+        },
+        "faults": {
+          "total": 186379,
+          "by": {
+            "scoreorders": 0,
+            "rendercatalogrows": 0,
+            "savereceiptsync": 0,
+            "listproducts": 0,
+            "getshippingquote": 0,
+            "listproductssync": 0,
+            "getshippingquotesync": 0
+          }
+        },
+        "off": {
+          "total": 985169693540,
+          "by": {
+            "scoreorders": 0,
+            "rendercatalogrows": 0,
+            "savereceiptsync": 0,
+            "listproducts": 0,
+            "getshippingquote": 0,
+            "listproductssync": 0,
+            "getshippingquotesync": 0
+          },
+          "reasons": {
+            "scoreorders": {},
+            "rendercatalogrows": {},
+            "savereceiptsync": {},
+            "listproducts": {},
+            "getshippingquote": {},
+            "listproductssync": {},
+            "getshippingquotesync": {}
+          }
+        },
+        "disk": {
+          "total": 1643119507,
+          "by": {
+            "scoreorders": 0,
+            "rendercatalogrows": 0,
+            "savereceiptsync": 0,
+            "listproducts": 0,
+            "getshippingquote": 0,
+            "listproductssync": 0,
+            "getshippingquotesync": 0
+          }
+        },
+        "call": {
+          "5432": {
+            "total": 106746683919,
+            "by": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0,
+              "listproductssync": 0,
+              "getshippingquotesync": 0
+            }
+          },
+          "8080": {
+            "total": 215910364094,
+            "by": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0,
+              "listproductssync": 0,
+              "getshippingquotesync": 0
+            }
+          }
+        },
+        "calls": {
+          "5432": 3304,
+          "8080": 3369
+        },
+        "diskCalls": 1053
+      }
+    }
+  ]
+}

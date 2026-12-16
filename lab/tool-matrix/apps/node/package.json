@@ -1,0 +1,1 @@
+{ "name": "tm-node", "private": true, "type": "module", "dependencies": { "@pyroscope/nodejs": "0.7.2", "pg": "^8.16.0" } }

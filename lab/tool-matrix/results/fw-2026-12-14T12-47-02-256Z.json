@@ -1,0 +1,83 @@
+{
+  "seconds": 20,
+  "kinds": [
+    "db",
+    "disk"
+  ],
+  "results": [
+    {
+      "name": "go-plain",
+      "lang": "Go",
+      "container": "tm-go-plain",
+      "id": "55497facb221ee561581e0ff3be787144cb064f5dd900d1f92cde1931aaff949",
+      "window": [
+        1797252368713,
+        1797252401740
+      ],
+      "counts": {
+        "POST /disk": 2979,
+        "GET /db": 5028
+      },
+      "errors": {},
+      "stats": {
+        "listProducts": {
+          "calls": 5028,
+          "totalMs": 155459.16400000016
+        },
+        "saveReceiptSync": {
+          "calls": 2979,
+          "totalMs": 2336.5760000000078
+        }
+      },
+      "cells": {
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 5028,
+            "totalMs": 155459.16400000016
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.988498751910179,
+            "evidence": "99% of the true 155459 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0.00005603748132853712,
+            "evidence": "0% of the true 155459 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9944104354633471,
+            "evidence": "99% of the true 110979 ms (raw: send-to-reply timing) [run go-plain]"
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 2979,
+            "totalMs": 2336.5760000000078
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.9080841628947626,
+            "evidence": "91% of the true 2337 ms (fsync timing)",
+            "calls": 2954,
+            "appCalls": 2954,
+            "trueCalls": 2979
+          },
+          "parca": {
+            "verdict": "y",
+            "ratio": 0.8419151630419869,
+            "evidence": "84% of the true 2337 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9380850616392477,
+            "evidence": "94% of the true 2480 ms (raw: fsync timing) [run go-plain]"
+          }
+        }
+      }
+    }
+  ]
+}

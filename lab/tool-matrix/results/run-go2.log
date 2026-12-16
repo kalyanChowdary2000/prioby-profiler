@@ -1,0 +1,29 @@
+restarted the Parca agent; waiting 30 s for it to load
+go-plain: 45 s of load… 13677 calls, 0 errors
+go: 45 s of load… 13334 calls, 0 errors
+waiting 80 s: Coroot uploads profiles once a minute, Pyroscope and Parca every ~10 s…
+WARNING go-plain: Pyroscope returned no data at all for tm-go-plain
+
+go-plain  (types: pyroscope 0, parca 2, coroot ebpf:cpu:nanoseconds,ebpf:io_read:bytes,ebpf:io_time:nanoseconds,ebpf:io_write:bytes,go_runtime:heap_alloc_objects:count,go_runtime:heap_alloc_space:bytes,go_runtime:heap_inuse_objects:count,go_runtime:heap_inuse_space:bytes)
+┌────────────────────────────┬───────────────────────┬──────────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────────┐
+│ (index)                    │ Pyroscope             │ Parca                                                                    │ Coroot                                                                   │
+├────────────────────────────┼───────────────────────┼──────────────────────────────────────────────────────────────────────────┼──────────────────────────────────────────────────────────────────────────┤
+│ cpu (scoreOrders)          │ '✕ no cpu profile'    │ "✓ 55% of the app's CPU (parca_agent:samples:count:cpu:nanoseconds:delt" │ "✓ 55% of the app's CPU (ebpf:cpu:nanoseconds)"                          │
+│ memory (renderCatalogRows) │ '✕ no memory profile' │ '✕ no memory profile'                                                    │ '✓ 97% of go_runtime:heap_inuse_objects:count'                           │
+│ disk (saveReceiptSync)     │ '✕ no wait profile'   │ '✓ 69% of the true 2348 ms (parca_agent:wallclock:nanoseconds:samples:c' │ '✓ 85% of the true 2348 ms (ebpf:io_time:nanoseconds)'                   │
+│ db (listProducts)          │ '✕ no wait profile'   │ '✕ 0% of the true 108961 ms (parca_agent:wallclock:nanoseconds:samples:' │ '! per service only: 3537 "query" calls traced, avg 30.6 ms (no functio' │
+│ net (getShippingQuote)     │ '✕ no wait profile'   │ '✕ 0% of the true 220945 ms (parca_agent:wallclock:nanoseconds:samples:' │ '! per service only: 3394 "GET" calls traced, avg 60.5 ms (no function)' │
+└────────────────────────────┴───────────────────────┴──────────────────────────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────────────────┘
+
+go  (types: pyroscope 11, parca 6, coroot ebpf:cpu:nanoseconds,ebpf:io_time:nanoseconds,ebpf:io_write:bytes,go_runtime:heap_alloc_objects:count)
+┌────────────────────────────┬──────────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────────┬──────────────────────────────────────────────────────────────────────────┐
+│ (index)                    │ Pyroscope                                                                │ Parca                                                                    │ Coroot                                                                   │
+├────────────────────────────┼──────────────────────────────────────────────────────────────────────────┼──────────────────────────────────────────────────────────────────────────┼──────────────────────────────────────────────────────────────────────────┤
+│ cpu (scoreOrders)          │ "✓ 62% of the app's CPU (process_cpu:cpu:nanoseconds:cpu:nanoseconds)"   │ "✓ 59% of the app's CPU (parca_agent:samples:count:cpu:nanoseconds:delt" │ "✓ 59% of the app's CPU (ebpf:cpu:nanoseconds)"                          │
+│ memory (renderCatalogRows) │ '✓ 95% of memory:inuse_objects:count:space:bytes'                        │ '✓ 95% of memory:inuse_objects:count:space:bytes{job="tm-go"}'           │ '✕ 0% of go_runtime:heap_alloc_objects:count; top: runtime.mallocgc <- ' │
+│ disk (saveReceiptSync)     │ '✕ 0% of the true 2285 ms (block:contentions:count:contentions:count)'   │ '✓ 66% of the true 2285 ms (parca_agent:wallclock:nanoseconds:samples:c' │ '✓ 241% of the true 2285 ms (ebpf:io_time:nanoseconds)'                  │
+│ db (listProducts)          │ '✕ 0% of the true 107739 ms (mutex:delay:nanoseconds:contentions:count)' │ '✕ 0% of the true 107739 ms (parca_agent:wallclock:nanoseconds:samples:' │ '! per service only: 2047 "query" calls traced, avg 30.6 ms (no functio' │
+│ net (getShippingQuote)     │ '✓ 100% of the true 214877 ms (block:delay:nanoseconds:contentions:coun' │ '✕ 0% of the true 214877 ms (parca_agent:wallclock:nanoseconds:samples:' │ '! per service only: 3332 "GET" calls traced, avg 60.5 ms (no function)' │
+└────────────────────────────┴──────────────────────────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────────────────┘
+
+saved lab/tool-matrix/results/judge-2026-12-14T07-34-49-885Z.json

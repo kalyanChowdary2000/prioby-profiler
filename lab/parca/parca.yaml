@@ -1,0 +1,29 @@
+object_storage:
+  bucket:
+    type: "FILESYSTEM"
+    config:
+      directory: "./data"
+
+# Pull ingestion test: Parca scrapes its own Go pprof endpoints.
+scrape_configs:
+  - job_name: "parca-self"
+    scrape_interval: "10s"
+    static_configs:
+      - targets: ["127.0.0.1:7070"]
+
+  # tool-matrix lab: memory profiles published by the apps themselves (Go's net/http/pprof, Rust's jemalloc_pprof).
+  - job_name: "tm-go"
+    scrape_interval: "10s"
+    static_configs:
+      - targets: ["host.docker.internal:9103"]
+  - job_name: "tm-rust"
+    scrape_interval: "10s"
+    static_configs:
+      - targets: ["host.docker.internal:9106"]
+    profiling_config:
+      pprof_config:
+        memory: { enabled: true, path: /debug/pprof/heap }
+        process_cpu: { enabled: false }
+        block: { enabled: false }
+        goroutine: { enabled: false }
+        mutex: { enabled: false }

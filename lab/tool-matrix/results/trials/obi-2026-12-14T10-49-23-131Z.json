@@ -1,0 +1,69 @@
+{
+ "seconds": 15,
+ "obi": "otel/ebpf-instrument:v1.0.1",
+ "results": [
+  {
+   "name": "go",
+   "window": [
+    1797245335173,
+    1797245350217
+   ],
+   "counts": {
+    "GET /db": 1248,
+    "GET /net": 1273
+   },
+   "errors": {},
+   "stats": {
+    "getShippingQuote": {
+     "calls": 1273,
+     "totalMs": 78706.38100000001
+    },
+    "listProducts": {
+     "calls": 1248,
+     "totalMs": 39066.98900000001
+    }
+   },
+   "servers": 2521,
+   "cells": {
+    "db": {
+     "fn": "listProducts",
+     "path": "/db",
+     "truth": {
+      "calls": 1248,
+      "totalMs": 39066.98900000001
+     },
+     "verdict": "p",
+     "evidence": "per endpoint: 1248 calls linked to /db, 99% of the true 39067 ms",
+     "linked": {
+      "n": 1248,
+      "ms": 38716.17699999998
+     },
+     "all": {
+      "n": 1248,
+      "ms": 38716.17699999998
+     },
+     "statement": "SELECT p.id, p.name, p.price_cents, p.stock, p.description FROM products p, (SEL"
+    },
+    "net": {
+     "fn": "getShippingQuote",
+     "path": "/net",
+     "truth": {
+      "calls": 1273,
+      "totalMs": 78706.38100000001
+     },
+     "verdict": "p",
+     "evidence": "per endpoint: 1273 calls linked to /net, 100% of the true 78706 ms",
+     "linked": {
+      "n": 1273,
+      "ms": 78567.73100000004
+     },
+     "all": {
+      "n": 1273,
+      "ms": 78567.73100000004
+     },
+     "statement": null
+    }
+   }
+  }
+ ]
+}

@@ -1,8 +1,12 @@
-parca
-parca-agent
-opentelemetry-ebpf-profiler
+# Build context is the repo root: send only collector/ (and third_party/ from P4 on).
 **/.git
-companion/fsync_*.go
-companion/fsync_*.o
-companion/net_*.go
-companion/net_*.o
+upstream
+lab
+docs
+deploy
+scripts
+*.md
+collector/fsync_*.go
+collector/fsync_*.o
+collector/net_*.go
+collector/net_*.o

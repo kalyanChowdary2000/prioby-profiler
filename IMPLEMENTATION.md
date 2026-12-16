@@ -24,7 +24,7 @@ Written 2026-12-16 against `prioby-profiler` `3972f88` and `ebpf.git` `308dfa9`.
 **Facts that shape the order (checked 2026-12-16):**
 - Today the collector and docs are in `ebpf.git`; the lab (`OLD/research/tool-matrix-lab`, `OLD/parca-lab`, `OLD/pyroscope-lab`, `OLD/coroot-lab`) is **in no repo**.
 - Both judges borrow `OLD/custom_ui`: its `node_modules` (`@grpc/grpc-js` 1.14.7, `@grpc/proto-loader` 0.7.15) and its `proto/` (Parca query/profilestore/metastore + `google/api`). Parca's own `proto/` has no `google/api`, so the copy is needed.
-- 14 files in `tool-matrix-lab/results/` contain a local home path (`/Users/kalyanchowdary/Desktop/…`). They must be scrubbed or left out before they enter the public repo (D16).
+- 14 files in `tool-matrix-lab/results/` contain a local home path. They must be scrubbed or left out before they enter the public repo (D16).
 - `pyroscope-lab/agent/pyroscope.jar` (5.4 MB third-party binary) should be fetched, not committed. Its version is not recorded: check before writing the fetch script.
 - Upstream checkouts are large (parca 149 MB, profiler 38 MB) and not ours: they are fetched at the pins into `upstream/`, never committed.
 - The eBPF build is **arm64 only**: `bpf2go -target arm64` (`probes.go:23-24`) and one arm64 `bpf/vmlinux.h`. The profiler side ships both arches (`tracer.ebpf.amd64`, `.arm64`).

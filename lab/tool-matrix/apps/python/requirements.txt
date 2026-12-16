@@ -1,0 +1,4 @@
+pyroscope-io==2.0.1
+psycopg[binary]==3.*
+asyncpg==0.*
+aiohttp==3.*

@@ -1,0 +1,10 @@
+relabel_configs:
+  # Promote discovery metadata to queryable labels.
+  - source_labels: [__meta_process_executable_name]
+    target_label: executable
+  - source_labels: [__meta_process_pid]
+    target_label: pid
+  - source_labels: [__meta_docker_container_name]
+    target_label: container
+  - source_labels: [__meta_system_kernel_release]
+    target_label: kernel_version

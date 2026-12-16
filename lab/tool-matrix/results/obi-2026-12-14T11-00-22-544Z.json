@@ -1,0 +1,204 @@
+{
+ "seconds": 45,
+ "obi": "otel/ebpf-instrument:v1.0.1",
+ "results": [
+  {
+   "name": "java",
+   "window": [
+    1797245918800,
+    1797245963846
+   ],
+   "counts": {
+    "GET /db": 2098,
+    "GET /net": 2182
+   },
+   "errors": {},
+   "stats": {
+    "scoreOrders": {
+     "calls": 0,
+     "totalMs": 0
+    },
+    "renderCatalogRows": {
+     "calls": 0,
+     "totalMs": 0
+    },
+    "saveReceiptSync": {
+     "calls": 0,
+     "totalMs": 0
+    },
+    "listProducts": {
+     "calls": 2098,
+     "totalMs": 66334.36731
+    },
+    "getShippingQuote": {
+     "calls": 2182,
+     "totalMs": 135287.802294
+    }
+   },
+   "servers": 4279,
+   "cells": {
+    "db": {
+     "fn": "listProducts",
+     "path": "/db",
+     "truth": {
+      "calls": 2098,
+      "totalMs": 66334.36731
+     },
+     "verdict": "p",
+     "evidence": "per endpoint: 2097 calls linked to /db, 99% of the true 66334 ms",
+     "linked": {
+      "n": 2097,
+      "ms": 65805.85499999991
+     },
+     "all": {
+      "n": 2098,
+      "ms": 65837.50399999991
+     },
+     "statement": "SELECT p.id, p.name, p.price_cents, p.stock, p.description FROM products p, (SEL"
+    },
+    "net": {
+     "fn": "getShippingQuote",
+     "path": "/net",
+     "truth": {
+      "calls": 2182,
+      "totalMs": 135287.802294
+     },
+     "verdict": "p",
+     "evidence": "per endpoint: 2182 calls linked to /net, 99% of the true 135288 ms",
+     "linked": {
+      "n": 2182,
+      "ms": 133659.35300000003
+     },
+     "all": {
+      "n": 2182,
+      "ms": 133659.35300000003
+     },
+     "statement": null
+    }
+   }
+  },
+  {
+   "name": "dotnet",
+   "window": [
+    1797245964140,
+    1797246009194
+   ],
+   "counts": {
+    "GET /db-sync": 1925,
+    "GET /db": 1868,
+    "GET /net": 1922,
+    "GET /net-sync": 1867
+   },
+   "errors": {},
+   "stats": {
+    "ScoreOrders": {
+     "calls": 0,
+     "totalMs": 0
+    },
+    "RenderCatalogRows": {
+     "calls": 0,
+     "totalMs": 0
+    },
+    "SaveReceiptSync": {
+     "calls": 0,
+     "totalMs": 0
+    },
+    "ListProducts": {
+     "calls": 1868,
+     "totalMs": 58619.627681
+    },
+    "GetShippingQuote": {
+     "calls": 1922,
+     "totalMs": 117967.485013
+    },
+    "ListProductsSync": {
+     "calls": 1925,
+     "totalMs": 60377.223458
+    },
+    "GetShippingQuoteSync": {
+     "calls": 1867,
+     "totalMs": 114638.205432
+    }
+   },
+   "servers": 7582,
+   "cells": {
+    "db": {
+     "fn": "listProducts",
+     "path": "/db",
+     "truth": {
+      "calls": 1868,
+      "totalMs": 58619.627681
+     },
+     "verdict": "p",
+     "evidence": "per service only: 3793 calls seen, 1295 ms in all, not linked to /db",
+     "linked": {
+      "n": 863,
+      "ms": 255.05100000000016
+     },
+     "all": {
+      "n": 3793,
+      "ms": 1295.1380000000022
+     },
+     "statement": "SELECT p.id, p.name, p.price_cents, p.stock, p.description FROM products p, (SEL"
+    },
+    "net": {
+     "fn": "getShippingQuote",
+     "path": "/net",
+     "truth": {
+      "calls": 1922,
+      "totalMs": 117967.485013
+     },
+     "verdict": "p",
+     "evidence": "per endpoint: 935 calls linked to /net, 49% of the true 117967 ms",
+     "linked": {
+      "n": 935,
+      "ms": 57249.162999999964
+     },
+     "all": {
+      "n": 3781,
+      "ms": 231699.43999999957
+     },
+     "statement": null
+    },
+    "db-sync": {
+     "fn": "listProductsSync",
+     "path": "/db-sync",
+     "truth": {
+      "calls": 1925,
+      "totalMs": 60377.223458
+     },
+     "verdict": "p",
+     "evidence": "per service only: 3793 calls seen, 1295 ms in all, not linked to /db-sync",
+     "linked": {
+      "n": 940,
+      "ms": 293.56100000000004
+     },
+     "all": {
+      "n": 3793,
+      "ms": 1295.1380000000022
+     },
+     "statement": "SELECT p.id, p.name, p.price_cents, p.stock, p.description FROM products p, (SEL"
+    },
+    "net-sync": {
+     "fn": "getShippingQuoteSync",
+     "path": "/net-sync",
+     "truth": {
+      "calls": 1867,
+      "totalMs": 114638.205432
+     },
+     "verdict": "p",
+     "evidence": "per endpoint: 847 calls linked to /net-sync, 45% of the true 114638 ms",
+     "linked": {
+      "n": 847,
+      "ms": 51957.46100000007
+     },
+     "all": {
+      "n": 3781,
+      "ms": 231699.43999999957
+     },
+     "statement": null
+    }
+   }
+  }
+ ]
+}

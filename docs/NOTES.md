@@ -1,0 +1,298 @@
+# NOTES: companion eBPF collector for stock Parca
+
+Plan (master): [../plan.md](../plan.md). Repo: `prioby-profiler`.
+
+Paths follow the `prioby-profiler` layout (plan.md D17, moved 2026-12-16): `collector/`, `deploy/`, `lab/tool-matrix/`, `lab/parca/`. Entries before that date were written in `Fireweave_ebpf/` and `research/tool-matrix-lab/`; their paths were rewritten, their content was not.
+
+## Phase 0: pinned versions (2026-12-14)
+
+These are the versions that the 8-language lab ran, and the latest releases on 2026-12-14.
+
+| Repo | Pin | Commit |
+|---|---|---|
+| parca-dev/parca (server) | v0.30.1 | d9b8bc4f4304a451c300d9391d5904b110fc5627 |
+| parca-dev/parca-agent | v0.52.1 | 37014a9f9e925b509c8fc86d23ddf04a5c12e956 |
+| parca-dev/opentelemetry-ebpf-profiler (Parca's fork, not upstream OTel) | pseudo-version from go.mod | e145e0e53748f97a18d4692291520a827b10336a |
+
+The `go.mod` lines in parca-agent v0.52.1:
+
+```
+47:	go.opentelemetry.io/ebpf-profiler v0.0.0-20260521154712-1c639f04d7da
+213:replace go.opentelemetry.io/ebpf-profiler => github.com/parca-dev/opentelemetry-ebpf-profiler v0.0.202641-0.20261204014608-e145e0e53748
+16:	github.com/cilium/ebpf v0.22.0
+```
+
+Go version: `go 1.26.0` (both parca and parca-agent).
+
+Note: the agent uses Parca's fork of the OTel eBPF profiler (a `replace` line). If the collector imports the library (Phase 1 question 7), it must import the same fork and commit.
+
+**Done (2026-12-15):** `collector/go.mod` uses this exact `replace` line, so `go.sum` checks the module hash and the build no longer reads the local clone. The module files are the same as the clone at e145e0e5 (`diff -r`; only nested modules and test data, which module zips leave out, differ).
+
+## Who the collector is for
+
+**Decided 2026-12-16: customer-facing — Prioby will be published** (plan.md D16). Distribution obligations in Phase 8 now apply; the publish checklist is plan.md P10.
+
+The cost of either answer is now known: **app settings required: none.** In Phase 6, the collector named Java, .NET and Python functions in apps that were started with no perf-map or profiler settings (`tm-java-plain`, `tm-dotnet-plain`, `tm-python-plain`). So the decision no longer changes the build; it only changes support and licensing (Phase 8).
+
+## Phase 1: data-path map (read from the pinned code, 2026-12-14)
+
+Paths: S = parca/, A = parca-agent/, P = opentelemetry-ebpf-profiler/.
+
+1. **eBPF C.** The unwinders are in P `support/ebpf/` (one file per runtime, plus `off_cpu.ebpf.c` and `generic_probe.ebpf.c`; prebuilt `tracer.ebpf.arm64` / `.amd64`). They are loaded by P `tracer/tracer.go:555-566`. A has one own C file, `probes/bpf/probe.bpf.c` (timing uprobes, no stack).
+2. **Wire format.** arrow-v2 calls `ProfileStoreService.WriteArrow` (A `reporter/parca_reporter.go:1846`). The server handles it at S `pkg/profilestore/profilecolumnstore.go:272`. A's reporter maps only "samples" and "off_cpu" to type names and drops any other type (A `reporter/parca_reporter.go:476`). So a custom type cannot go through A's reporter.
+3. **Type names: no fixed list.** The name is `name:sample_type:sample_unit:period_type:period_unit[:delta]`, built from the data (S `pkg/parcacol/querier.go:805-815`; WriteRaw: S `profilecolumnstore.go:202-208`). WriteRaw requires only the `__name__` label (S `pkg/normalizer/normalizer.go:508-530`). No part may contain ":".
+4. **Names.** The runtime frames (HotSpot, .NET, Python, V8, Ruby, PHP, ...) are named **in the agent** by P `interpreter/*` (for example `interpreter/hotspot/instance.go:922`). Native frames go **unsymbolized** (address + build ID); the server names them at query time from uploaded debuginfo (S `pkg/parcacol/querier.go:1163-1229`, `pkg/symbolizer/symbolizer.go:194-222`). Nothing in S, A or P reads perf maps (grep: no `/tmp/perf`). The server accepts frames that already carry function names.
+5. **Write API for the collector:** `POST /api/profiles/writeraw` (gRPC `parca.profilestore.v1alpha1.ProfileStoreService/WriteRaw`, S `proto/parca/profilestore/v1alpha1/profilestore.proto:14-19`). Payload: pprof (gzip accepted) plus series labels with `__name__`.
+6. **Auth: none.** The gRPC server has only metrics and logging interceptors (S `pkg/server/server.go:105-118`). The bearer-token flags are client-side, for forwarding (S `pkg/parca/parca.go:127-128, 837-853`). Any sender is accepted. Risk for production: anything that can reach the port can write; put a proxy with auth in front.
+7. **Library reuse: yes.**
+   - `tracer.Probe` (P `tracer/probes.go:386-397`) plus `ProbeContext.RegisterCollectTrampoline(meta, ProbeKProbe)` (P `tracer/probes.go:266-370`): our own kprobe writes a u64 into `ext_probe_value` and tail-calls `kprobe__external` (P `support/ebpf/generic_probe.ebpf.c:56-67`), which unwinds the stack with the runtime unwinders.
+   - The kprobe unwinder chain loads unconditionally (P `tracer/tracer.go:560-566`); the doc comment at P `tracer/probes.go:446-449` ("needs off-CPU") is out of date.
+   - Import path: `go.opentelemetry.io/ebpf-profiler`, replaced by Parca's fork at e145e0e5.
+   - What it costs: a second Tracer (with its own process manager) on the host; the API "MAY change at any time" (P `VERSIONING.md`).
+   - Licenses: the Go code is Apache-2.0; the eBPF C is GPL-2.0 (P `support/ebpf/LICENSE`, `SEC("license") = "GPL"`). The collector binary embeds that eBPF C: **flag for Phase 8.**
+   - Kernel: 5.10+ (P `collector/config/config_linux.go:168-172`), BTF, root or CAP_SYS_ADMIN.
+8. **Scrape targets:** HTTP pprof endpoints only, from any language (S `pkg/scrape/scrape.go:602` uses `profile.ParseData`; config S `pkg/config/config.go:148-190`). No JFR or async-profiler formats. So Track B: Java and .NET have no path into Parca unless something serves pprof over HTTP.
+
+**Recommendation:** a collector outside the agent can get Java/.NET/Python/Node names **without app settings** by importing P and using the trampoline. Native frames (Go, Rust) go to the server as address + build ID; the stock agent uploads their debuginfo.
+
+## Phase 2: build shape
+
+**Shape: a companion that imports Parca's fork of the OTel profiler** (P at e145e0e5) and uses `RegisterCollectTrampoline` (P `tracer/probes.go:266`). Reason: it is the only shape that names Java/.NET/Python without app settings, and the server accepts any sender at WriteRaw (S `pkg/server/server.go:105-118`).
+
+- App settings that this shape requires: **none expected** (Phase 6 confirms).
+- The send-side stack: our kprobe on `tcp_sendmsg` tail-calls the trampoline with a round ID as the value. Our own ring buffer carries `{round ID, duration}` when the round closes, and the collector joins the two.
+- No fork. No server change.
+
+## Phase 3: DB / network wait probe design (as built: collector/bpf/net.bpf.c)
+
+- **Hooks:** kprobe `tcp_sendmsg`, kprobe + kretprobe `tcp_recvmsg`, kprobe `tcp_close`. They are kprobes, not fentry, because a tail call into `kprobe__external` needs the same program type (kprobe).
+- **Round logic (ported from rawebpf/probes.bt):**
+  - The first send after a reply starts a round.
+  - The last reply bytes before the next send end it.
+  - The return value is read as `int`, so -EAGAIN is not a reply.
+  - `tcp_close` closes the round and deletes the socket.
+- **Maps and limits:**
+  - `rounds`: LRU hash, socket pointer → round, 65,536 entries. An evicted round is lost, never wrong.
+  - `rsk`: LRU, thread → socket, 16,384 entries.
+  - Ring buffer: 4 MiB. When it is full, the round is lost and shows in the "unjoined" counter.
+- **Client sockets only:** the local port must be in the ephemeral range, read from `/proc/sys/net/ipv4/ip_local_port_range`. This is a shortcut: it misses clients bound to a fixed port.
+- **Stack:** at the start of each round, the probe writes the round ID into `ext_probe_value` and tail-calls the trampoline. The profiler unwinds the **send-side** stack and names the runtime frames (Java, .NET, Python, Node, Ruby, Go from gopclntab). Native frames (Rust) go to the server as address + GNU build ID.
+- **Duration:** the ring buffer carries `{round ID, send-to-last-reply ns, pid, dport}` when the round closes. The collector joins it to the stack by round ID (`join.go`, unit-tested). Either side can arrive first; unmatched halves expire after 30 s.
+- **Sent to Parca** (WriteRaw, every 10 s):
+  - `fireweave_net` with sample types `net_wait/nanoseconds` and `calls/count`;
+  - labels `comm`, `pid`, `container_id`, `dport`.
+- **Failure modes:**
+  - No permission: the probe fails to load, and the collector exits with "probe … failed".
+  - Kernel < 5.10: the tracer refuses to start.
+  - Missing stack or unknown process: the round is lost (unjoined).
+  - Parca unreachable: "write: …" is logged and that flush is dropped.
+- **Per-language prediction:**
+  - Named: Java, .NET (async and blocking), Python (normal and asyncio), Go DB, Rust.
+  - App level only: Node (a library sends later), the Go HTTP client (a separate goroutine), Ruby and Bun (no names).
+
+## Phase 4: build (collector/)
+
+- **Code:**
+  - `bpf/fsync.bpf.c`, `bpf/net.bpf.c`: our eBPF, GPL-2.0;
+  - `probes.go`: `tracer.Probe` + trampoline;
+  - `join.go`: round-ID join;
+  - `profile.go`: pprof;
+  - `writer.go`: WriteRaw;
+  - `main.go`: the tracer runs **without perf sampling**;
+  - `join_test.go`: self-test of the join and the pprof build.
+- **Build:** `docker build -f collector/Dockerfile -t fwcollector .` from the repo root. It runs bpf2go (clang), `go test` and a static Go build. Go 1.26 is pinned; bpf2go is a `tool` in go.mod at cilium/ebpf v0.22.0.
+- **Shortcut:** arm64 only (`bpf/vmlinux.h` is dumped from the lab kernel). For amd64, add a per-arch vmlinux.h.
+- **Smoke test (fsync), passed:** Go app, 20 s. The collector named `saveReceiptSync` at 91% of the true time; stock Parca off-CPU 84%. It counted 2,954 of 2,979 calls.
+- **Failure signatures:**
+  - `load tracer: … check capabilities`: CAP_SYSLOG is missing.
+  - `sched monitor: … neither debugfs nor tracefs are mounted`: mount /sys/kernel/debug.
+  - Traces flow but Java/.NET/Python frames are unnamed: CAP_CHECKPOINT_RESTORE (or SYS_ADMIN) is missing. **This one is silent: no log line.**
+
+## Phase 5: server acceptance (no server change)
+
+- `fwcollector -ping` wrote `fireweave_ping`, and `GET /api/profiles/types` listed it at once.
+- The real types are queryable through the same gRPC QueryService that the UI uses:
+  - `fireweave_net:net_wait:nanoseconds:calls:count:delta` and `fireweave_net:calls:count:calls:count:delta`;
+  - `fireweave_fsync:fsync_wait:nanoseconds:calls:count:delta` and `fireweave_fsync:calls:count:calls:count:delta`.
+- Labels: `comm`, `pid`, `container_id` (the full Docker ID), `dport` (net only).
+
+## Phase 6 + 7: acceptance on the judge (lab/tool-matrix/fw-judge.mjs)
+
+**Run:** `results/fw-2026-12-14T13-44-33-815Z.json`. The collector was deployed with `deploy/compose.lab.yml` (no --privileged), 45 s per app, against each app's own `/stats`. The apps were started **with no profiler or perf-map settings**. Stock Parca (agent v0.52.1, off-CPU on) was scored from the same run. Raw eBPF is the earlier bpftrace run (it needed perf-map settings). A privileged run 25 minutes earlier (`fw-2026-12-14T13-19-25-210Z.json`) gave the same verdicts in every cell.
+
+Threshold: found ≥ 10% of the true time, partly ≥ 1% or per app only (as in judge.mjs).
+
+| Language | DB (collector / stock Parca / raw) | Network (collector / stock Parca / raw) | Disk time (collector / Parca / raw) | fsync calls counted / true |
+|---|---|---|---|---|
+| Java | ✓ 99% / ✓ 93% / ✓ 98% | per app / ✓ 87% / ✓ 99% | ✓ 93% / ✓ 94% / ✓ 88% | 1,179 / 1,179 |
+| .NET async | **✓ 100%** / ✕ 0% / ✓ 99% | **✓ 100%** / ✕ 0% / ✓ 99% | ✓ 93% / ✓ 83% / ✓ 90% | 1,087 / 1,087 |
+| .NET blocking | ✓ 100% / ✓ 88% / ✓ 100% | ✓ 100% / ✓ 85% / ✓ 100% | | |
+| Go | **✓ 100%** / ✕ 0% / ✓ 99% | per app / ✕ / per app | ✓ 94% / ✓ 81% / ✓ 94% | 2,242 / 2,244 |
+| Python | ✓ 94% / ✓ 56% / ✓ 92% | ✓ 99% / ✓ 56% / ✓ 99% | ✓ 87% / ✓ 52% / ✓ 89% | 1,147 / 1,147 |
+| Python asyncio | **✓ 89%** / ✕ 0% / ✓ 70% | **✓ 97%** / ✕ 0% / ✓ 88% | | |
+| Node.js | per app / ✕ / per app | per app / ✕ / per app | ✓ 94% / ✓ 83% / ✓ 91% | 2,206 / 2,206 |
+| Rust blocking | ✓ 99% / ✓ 84% / ✓ 99% | ✓ 99% / ✓ 85% / per app | ✓ 93% / ✓ 103% / ✕ | 1,186 / 1,186 |
+| Rust async | ✓ 100% / ✓ 80% / ✓ 100% | per app / ✓ 83% / ✓ 100% | | |
+| Ruby | per app / ✕ / per app | per app / ✕ / per app | ✕ (per app count only) | 1,068 / 1,068 |
+| Bun | per app / ✕ / per app | per app / ✕ / per app | ✕ (per app count only) | 2,245 / 2,246 |
+
+**Gates:**
+- **Phase 4: passed.** DB-wait names the function in Java, .NET, Python, Go and Rust (blocking and async). It shows only the app for Node, Ruby and Bun.
+- **Phase 6: passed.** The collector beats stock Parca on DB exactly where Phase 3 predicted: Go, .NET async, Python asyncio (0% → 89–100%). It is equal or better everywhere else.
+- **Phase 7: passed with two new limits.** Disk counts are exact per app in all 8 languages (99.9–100%).
+
+**New limits found (not predicted):**
+- **Java network: per app only.** The JDK HttpClient writes the request from its own executor thread (`SequentialScheduler` → `DelegatingExecutor`), so `getShippingQuote` is not on the send-side stack. Stock Parca off-CPU finds it (87%), because the calling thread blocks inside `getShippingQuote`. Raw eBPF named it (99%) the same way: off-CPU wait on the blocked caller thread, not send-side timing.
+- **Rust async network: per app only.** hyper's connection task writes from a tokio worker thread. Stock Parca finds it at 83% and raw eBPF at 100%, both by off-CPU wait: the test app drives it with `block_on`, so the caller thread blocks. A real async server with no blocked thread would not show it this way.
+- **Together:** collector + stock Parca name every DB and network problem except Go HTTP, Node.js, Ruby and Bun (per app only).
+- **These two are not collector results; they need the agent's off-CPU recording.** The stock agent records waits only with `--off-cpu-threshold` > 0, and **the default is 0 (off)** (A `flags/flags.go:178`). The value is a **probability** (0–1) that a thread switch is recorded, not a time limit: the eBPF code drops the event when a random number is above it, with no minimum wait time (P `support/ebpf/off_cpu.ebpf.c:42`). The agent writes the raw wait time with no scaling (A `reporter/profiletypes.go:62`), so at 0.1 Parca shows about 10% of the real wait. Our lab agent ran with 1 (every event) in all runs.
+- **Recommendation (review, 2026-12-15; owner to confirm): use the agent's off-CPU recording; do not add an off-CPU stage to the collector.** A collector stage would duplicate the agent and would still not find real async Rust (see accepted gaps).
+- **Sampling test** (`lab/tool-matrix/results/offcpu-p{1,0.1,0.01}/`: Java + Rust, DB and network, 45 s each, same script; agent CPU from `docker stats` every ~7 s during the run, so idle seconds are included):
+
+  | `--off-cpu-threshold` | agent CPU, % of one core: median (mean, max) | Parca value, % of real wait | × 1/p | function named |
+  |---|---|---|---|---|
+  | 1 | 8.2 (9.4, 26.8) | 80–144% | 80–144% | 6 of 6 |
+  | 0.1 | 2.2 (3.2, 13.0) | 11–14% | 110–140% | 6 of 6 |
+  | 0.01 | 1.1 (2.2, 20.0) | 1–3% | 100–300% | 6 of 6 |
+
+  **Recommended setting: 0.1.** It uses about a quarter of the CPU of 1 and names the same functions; the time estimate (× 10) was within +40%. At 0.01 the names stay correct but the times are noise. Readers must know that the Parca values are 10% of the real wait. The judge's "≥ 10% of the true time" rule does not fit sampled data (at 0.01 it gives "!" although the function is correct). Not measured: other loads, a real node.
+
+**What was wrong in my first runs, and fixed:**
+1. The first full run had a ~3-minute gap in **stock Parca** data (all containers, 12:51–12:53:45, no agent or server log line). That is why .NET and Go showed 0% for stock Parca there. The next 3 runs had no gap. Cause unknown.
+2. The judge window started 1 s before the load, but a flush is stamped with the start of its 10 s interval. Up to 10 s of data fell outside, so the first counts looked lossy (Node 85%). With the window opened one interval earlier, all counts are exact. An in-kernel counter that I added for this was not needed and was removed.
+
+**Rust disk** is named (93%): the server symbolizes Rust's native frames from the debuginfo that the stock agent uploads, inline frames included. So the "needs DWARF" concern from the plan does not apply when the collector runs next to stock Parca.
+
+## Track B: memory by Parca pull mode
+
+- **Go: passed.** `job="tm-go"` scrapes `host.docker.internal:9103/debug/pprof` (`lab/parca/parca.yaml`). After 30 s of `/memory` load, `renderCatalogRows` held:
+  - 97% of `memory:alloc_objects:count:space:bytes`;
+  - 96% of `inuse_objects`;
+  - 75% of `inuse_space`;
+  - 64% of `alloc_space`.
+- Labels: `job`, `instance`. App change: the one import line `_ "net/http/pprof"`.
+- **Java, .NET: no path.** Phase 1 question 8 says that Parca scrapes only HTTP pprof (`pkg/scrape/scrape.go:602`).
+
+## Phase 9: deploy and measured overhead (Docker Desktop VM, kernel 7.0, 15 CPUs; not a production node)
+
+- **Deploy:** `docker compose -f deploy/compose.lab.yml up -d --build`.
+- **Rollback:** `docker compose -f deploy/compose.lab.yml down`. Stock Parca does not depend on the collector.
+- **Health:**
+  - The container healthcheck runs `fwcollector -ping` every 5 min (proves the write path).
+  - Log lines: `probe fsync_wait attached` / `probe net_wait attached` = OK; `probe … failed: …` = the collector exits; `write: …` = a flush was lost; `flushed N series; traces=… unjoined=…` every 10 s.
+- **Minimum privileges (tested):**
+  - capabilities BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE;
+  - `pid: host`, `cgroup: host`, /sys/kernel/debug mounted;
+  - no --privileged, no SYS_ADMIN.
+  - Each missing piece and its symptom are listed under Phase 4. Kernels older than 5.9: use SYS_ADMIN.
+- **Resource use during load on 2 apps** (docker stats, 7 samples, % of one core):
+
+  | | CPU | Memory |
+  |---|---|---|
+  | fwcollector | 3.9–8.6% (about 5%) | 214–228 MiB |
+  | stock parca-agent (off-CPU on, `--off-cpu-threshold=1` = every event; the default is off) | 8–28% | 454–483 MiB |
+
+- **App request rate, collector off vs on** (30 s, 8 workers, 2 rounds each): Go 7,488 → 7,546 (+0.8%), .NET 7,531 → 7,648 (+1.5%). No measurable cost; the difference is noise. The load is wait-heavy (DB, network, fsync); a CPU-bound app with very high send rates was not measured.
+- **Log:** `lab/tool-matrix/results/run-fw-overhead.log`.
+
+## Phase 8: licensing (not legal advice)
+
+**Nothing copied.** None of the 51 significant lines of `collector/bpf/*.bpf.c` occur in `opentelemetry-ebpf-profiler/support/ebpf/*.{c,h}` or `parca-agent/probes/bpf/*.c` (line-by-line comparison, 2026-12-14). The probe logic is ported from our own `rawebpf/probes.bt`.
+
+| Part of the fwcollector binary | License | Source |
+|---|---|---|
+| Our Go code (`collector/*.go`) | ours (none chosen yet) | this repo |
+| Our eBPF C (`collector/bpf/*.bpf.c`, compiled in by bpf2go) | GPL-2.0 (`SPDX` header; `SEC("license") = "GPL"`, which the kernel requires for the GPL-only helpers and for tail-calling the profiler's GPL program) | this folder |
+| OTel eBPF profiler, Parca fork e145e0e5, Go code | Apache-2.0 (`LICENSE`, plus third-party texts in `LICENSES/`) | `opentelemetry-ebpf-profiler/` |
+| Profiler eBPF object `support/ebpf/tracer.ebpf.arm64` (embedded with `go:embed`) | GPL-2.0 (`support/ebpf/LICENSE`) | `opentelemetry-ebpf-profiler/support/ebpf/*.c` |
+| cilium/ebpf v0.22.0 | MIT | Go module |
+| google/pprof | Apache-2.0 | Go module |
+
+**What we owe:**
+- **Internal use only** (we run the binary on our own hosts): GPL-2.0 and Apache-2.0 obligations start on distribution, so nothing is owed. Keep the source and the pinned commits anyway.
+- **If we distribute the binary or image** (for example, to customers):
+  1. Give the complete corresponding source of both GPL-2.0 eBPF parts (our `bpf/*.bpf.c` and the fork's `support/ebpf` at e145e0e5, with the build scripts), or a written offer for it, valid for 3 years. Modified GPL files must say that they were changed.
+  2. Include the Apache-2.0 license text and the third-party license texts from the fork's `LICENSES/` folder. The fork has no NOTICE file. **Correction (2026-12-16):** two modules linked into the binary do ship NOTICE files, `github.com/elastic/go-freelru` and `google.golang.org/grpc` (`GOOS=linux GOARCH=arm64 go list -deps`), so their NOTICE texts are owed.
+  3. Include the MIT notice of cilium/ebpf.
+- **Our Go code:** the profiler and parca-agent treat the Apache-2.0 user-space code as separate from the GPL eBPF programs that it loads into the kernel. We follow the same model, so our Go code can stay under a license that we choose. Ask counsel before relying on this for a commercial release.
+
+## Follow-ups after review (2026-12-15)
+
+- **Pin:** done, see Phase 0. Check run after the change: .NET and Python, all fwcollector cells Found, fsync 1038/1044 and 1075/1077 (`lab/tool-matrix/results/fw-checks/pin-check-2026-12-15.json`; kept out of `results/` so that the page keeps the 8-language run).
+- **Fork bump procedure:** (1) take the `replace` line from the parca-agent release that we pin, or a newer fork commit; (2) put it in `collector/go.mod` and run `go mod tidy` with `GOOS=linux GOARCH=arm64`; (3) `docker compose -f deploy/compose.lab.yml up -d --build` (this runs `go generate`, `go test`, build); (4) run `node fw-judge.mjs` on all 8 targets and compare with the last `fw-*.json`; (5) record the new pin here. The parts of the fork that we use: `tracer.Probe`, `RegisterCollectTrampoline`, `NewTracer`, `StartMapMonitors`, `HandleTrace`, the `reporter` interfaces.
+- **Silent failures, what shows them:**
+  - a probe that does not attach: the process exits, and compose restarts it (restart loop);
+  - full ring buffer: lost rounds show in the `unjoined` count of the flush log line;
+  - missing CHECKPOINT_RESTORE (Java/.NET/Python names silently missing): **new start-up check**, the process exits with a message (tested: exit 1 without the capability);
+  - broken naming for one runtime (for example after a runtime upgrade): **new frame counter**. Every 60 s the log gives `type=total/unnamed` for each frame type, for example `jvm=24488/0 dotnet=183574/0 cpython=453938/0 native=314734/314734`. A runtime whose count goes to 0 while its apps run, or whose frames become unnamed, has a broken unwinder. Native frames are always unnamed here: the server names them by build ID. In the final run, all runtime types had 0 unnamed frames, except 10–20 `v8js` frames per minute;
+  - still shown only in the log line: lost profiles after a write error.
+- **Probe attach failure: the process exits, by design.** We have two probes. A kernel without `tcp_sendmsg` or `vfs_fsync_range` is not a supported kernel, and a crash loop is visible; a half-working collector is not. No `--allow-partial` flag.
+- **Kernel minimum: 5.10.** The profiler's own collector refuses older kernels (P `collector/config/config_linux.go:168-170`; README: "may require 5.10"). Our collector calls `NewTracer` directly, which does not check this, so 5.10 is a documented requirement, not a check. All capabilities in `compose.yml` exist from 5.9. Before 5.9, `/proc/<pid>/map_files` needed CAP_SYS_ADMIN (not CAP_SYS_PTRACE). Our start-up check accepts CHECKPOINT_RESTORE or SYS_ADMIN.
+- **Stock agent permissions:** the lab agent runs `privileged: true`, as in Parca's own manifests. Its minimum capability set was not tested. It uses the same library, so it needs CHECKPOINT_RESTORE for the same reason.
+- **No second CPU profiler:** the collector never calls `AttachTracer` or `EnableProfiling` (no perf sampling). The 220 MiB is the tracer's own maps and process data.
+- **Provenance of the page:** the fwcollector table on the page comes from the final build (image `sha256:b58e3112…`, pin + start-up check + frame counter): `results/fw-2026-12-15T03-37-05-549Z.json` (8 languages) and `results/fw-2026-12-15T03-45-00-000Z-java-rerun.json` (Java). The page takes the newest run for each app. Verdicts are the same as in the earlier run in every cell.
+- **Judge warm-up limit:** in the full run, Java was first, 30 s after the judge restarted both tools. Java fell to 46% (fwcollector DB) and 33% (stock Parca DB), with no unnamed jvm frames. The rerun without restart gave 99% and 94% again. Thus 30 s after a restart is sometimes too short for Java in both tools. The other 7 apps were within a few points of the earlier run.
+- **Still open:** x86_64 and a second kernel (eBPF must run on a kernel of that architecture; this Mac cannot do it); overhead on a real node; a CI job and `git init` (this folder is not a git repo; the 3 bump commands above are the check).
+
+## Bun track, B1 and B2 (2026-12-15; owner decision: no fork, Bun first)
+
+**Headline: the `bun` binary has no unwind tables, so the profiler library cannot walk Bun stacks.** (1) **Root cause:** no `.eh_frame` or `.debug_frame` in `bun` → the library makes no unwind rules for it → every stack stops at the first `bun` frame, before any JavaScript. This explains the Bun results of the library-based tools (fwcollector, stock Parca). It does not explain bpftrace, which walked past that frame by frame pointers but had no names, or the Pyroscope Node library stopping Bun, which is a different problem. (2) **What already works:** JITDUMP output with 2 env vars, frame pointers in `bun`, and a frame-pointer walk that reaches JIT addresses. (3) **Cost of a fix:** a fork of the profiler library with two unwinder changes (a frame-pointer rule for ELF files without unwind tables, and frame-pointer unwinding through anonymous JIT memory), plus a **new** JITDUMP reader (none exists in the agent or the library), plus the 2 env vars in each Bun app. That is larger than the agent fork that we did not do. (4) **What a fix would not close:** Bun async DB and HTTP function names. That gap is independent: at wait time no stack holds the function, the same as Node.js. Thus Bun has two gaps, symbol names (fixable with the library fork) and async attribution (not fixable by sampling or by these probes). (5) **Version caveat:** tested with Bun 1.4.5 on arm64 only; a build with unwind tables changes the verdict. Re-check with `readelf -S bun | grep eh_frame` after each Bun upgrade.
+
+Details:
+
+- **B1 passed.** Bun 1.4.5 (lab image `bun-bun`) writes a JITDUMP file with two environment variables: `BUN_JSC_useJITDump=1` and `BUN_JSC_jitDumpDirectory=/tmp`. Result: `/tmp/jit-8-7.dump`, magic `DTiJ`, machine 0xb7 (aarch64), `hotLoop` records. JSC source: `OptionsList.h:149-152`, `PerfLog.cpp:165`. It is an app setting.
+- **B2 failed: the library does not unwind Bun.** Every Bun stack from fwcollector and from the stock agent stops at the **first frame in the `bun` binary**. fsync: kernel → libc `fsync` → `bun+0x2c187a3` → end (`results/fw-checks/bun-b2-2026-12-15.json`, pprof from Parca). CPU: the deep stacks are kernel frames; the user part also ends at one `bun` frame. No stack has a JIT (anonymous) mapping.
+- **Cause:** the `bun` binary has **no unwind tables**: no `.eh_frame`, `.eh_frame_hdr` or `.debug_frame` in 84 MB of `.text`; `.symtab` is 27 KB. The library makes unwind rules only from `.gopclntab`, `.eh_frame`, `.debug_frame` or a debug-link file (P `nativeunwind/elfunwindinfo/stackdeltaextraction.go:183-197`). Thus it has no rule for `bun` and stops.
+- **Bun keeps frame pointers.** Raw eBPF (bpftrace walks frame pointers) went past that frame: disk `fsync → 0x2c187a4 → 0x2aba21c → …`, CPU `0x252b940 → 0xffff68f6bc5c → …` (JIT-like addresses) (`results/raw-2026-12-14T09-46-22-707Z.json`).
+- **What a fix would need (not planned):** changes in the profiler library, which is a larger fork than the agent fork: (1) a frame-pointer rule for ELF files without unwind tables (the library already does this for Go, P `elfgopclntab.go:857`); (2) frame-pointer unwinding through anonymous JIT memory; (3) a JITDUMP reader that names those addresses; (4) the 2 env vars in each Bun app. Async DB and HTTP names stay missing after all of it (no stack at wait time).
+- **Result: Bun stays an accepted gap.** fwcollector gives Bun per app: DB and network count and time per port, and exact fsync counts. No JITDUMP code was written.
+
+## Ruby track (2026-12-16): why Ruby is not named on arm64
+
+**Headline: a wrong offset in the profiler library makes every Ruby 3.3 stack on arm64 look like garbage collection.** This is a library bug, not a limit of eBPF. It affects fwcollector and the stock agent, because both use the same library.
+
+- **What the stacks show:** every Ruby fsync stack ended in two placeholder frames, `(garbage collection)` → `(running)`, on 99.94% of the fsync time (tm-ruby-plain, Ruby 3.3.14, 30 s of `/disk`). The frame log counts these as named (`ruby=…/0`), so the counter did not show the problem.
+- **Cause:** before it walks a Ruby stack, the eBPF code reads the `during_gc` bit from `rb_vm_t.gc.objspace` (P `support/ebpf/ruby_tracer.ebpf.c:87-118`). If the bit is set, it pushes only the GC placeholder. For Ruby 3.3 on arm64, the library uses offset **1320** (P `interpreter/ruby/ruby.go:1682`). The real offset is **1328**.
+- **Evidence:**
+  - Offset found from Ruby's own memory (pointer to a struct that starts with `GC.stat(:malloc_increase_bytes_limit)`): 1328 in the official `ruby:3.3.0`, `3.3.6`, `3.3.9`, `3.3.11` and `3.3.14` arm64 images; 1304 in `ruby:3.3.14` amd64, which is what the library uses there.
+  - In the running app, the `during_gc` bit was set in 200 of 200 reads at 1320, and in 0 of 200 at 1328.
+  - Every other Ruby version in the table has arm64 = amd64 + 24; only 3.3 has + 16.
+  - Not fixed upstream: OTel main `ea51163f` and Parca fork main `e47674df` (2026-12-16) still have 1320.
+- **Fix 1 tested (throwaway image):** the pinned library with only 1320 → 1328. The GC placeholders went away, but the stacks then ended at native `libruby` frames, with no Ruby frames and no error frame.
+
+**Second problem: C-function frame on top of the Ruby stack (found with the library's eBPF debug output, `tracer.Config.VerboseMode` → `trace_pipe`).**
+
+- **What the debug output shows** (one WEBrick thread, `server.rb:288-<tid>`): the native unwinder walks kernel → libc `fsync` → `libruby` frames 0–8, then reaches `rb_vm_exec` at frame 9 (`interpreter_offsets match 6`, `ruby: EC from TLS`). The Ruby unwinder reads the top control frame, which is the C function `IO#fsync`, and goes straight back to native (`unwind_native 9`). Native unwinding goes on to the thread start (libruby frames 10–12, libc 13–14) and ends. It never enters the interpreter again.
+- **Cause:** for a C-function frame, `read_ruby_frame` saves the frame and switches to native unwinding (P `support/ebpf/ruby_tracer.ebpf.c:266-290`, "native resume"). The saved frame is pushed, and the Ruby walk continues, only when native unwinding reaches `rb_vm_exec` again. That is correct for a C function in the middle of the Ruby stack (for example `each` that yields to a block), because its native frames lie between two `rb_vm_exec` calls. It is wrong for the **top** frame: its native frames (`rb_io_fsync`, …) were already unwound before the Ruby unwinder started. So for every wait in a C method (`IO#fsync`, `PG::Connection#exec`, socket writes), the C frame and all Ruby frames are lost. The logic does not depend on the CPU type, so amd64 is probably affected too (not tested). Upstream OTel main `ea51163f` has the same code.
+- **Workaround in the library, no code change:** `interp.Ruby.SkipNativeResume = true` (P `interpreter/ruby/config.go:13-16`). It pushes C-function frames inline and stops at the end of the Ruby stack. Cost: native frames below a C function in the middle of the stack are lost. Our probes do not use them. parca-agent v0.52.1 has no flag for this option.
+- **Result with both fixes** (throwaway image: offset 1328 + `SkipNativeResume`; tm-ruby-plain, Ruby 3.3.14, 30 s per test, `loadgen.mjs` from a separate container; query window opened one flush interval early):
+
+  | Ruby | Through the function | App's /stats | Calls |
+  |---|---|---|---|
+  | Disk `save_receipt_sync` | 4.71 s | 6.76 s (70%; /stats also times open, write, close) | 5,903 of 5,983 fsync calls (app counted 6,029) |
+  | DB `list_products` (5432) | 46.4 s | 55.6 s (83%) | 7,222 of 7,225 rounds |
+  | Network `get_shipping_quote` (8080) | 81.2 s | 81.8 s (99%) | 1,341 of 1,341 |
+
+  Stack: `WEBrick … → Object#timed → Object#list_products → PG::Connection#exec → kernel`. The remaining ~1% are samples taken during real garbage collection (`(marking)`, `(sweeping)`).
+- **What this changes:**
+  - **Ruby is not a structural gap.** It needs two changes: (1) the arm64 offset in the library (upstream PR or fork), and (2) `SkipNativeResume` in our `collector/main.go` (one line, our code). On amd64 only (2) is probably needed (not tested). **(2) is done (2026-12-16, deployed image `sha256:e8cabfc7…`).** On this arm64 lab the deployed collector still shows the GC placeholders (15 s check, 2,976 calls) until (1) is fixed. **Regression check:** full 8-language judge on this image (`results/fw-2026-12-16T08-53-55-742Z.json`, agent `--off-cpu-threshold=1`, 0 load errors): all 60 verdicts (30 cells × fwcollector and stock Parca) are the same as in the previous build's runs, and no fwcollector percentage moved by more than 5 points. fsync counts stay exact (for example Go 2,258 / 2,260, Node.js 2,286 / 2,286).
+  - **Stock Parca** cannot set `SkipNativeResume`, so it stays without Ruby names for waits until upstream changes the native-resume logic (push a top C-function frame inline on the first Ruby entry).
+  - The SDK plan's Ruby phase (S4) is not needed.
+  - The frame counter should count the GC placeholder frames separately, or the next failure of this kind stays silent.
+  - The test image `fwcollector:ruby-skipresume-test` is kept; the build recipe is a scratch Dockerfile (pinned clone + `sed` on the two lines), not in this repo.
+
+## Accepted gaps, scope, overhead
+
+- **Network calls that come from another thread or from async code, with no blocked thread:** the function is not named by the collector or by the agent. This applies to real async Rust (hyper/tokio with no `block_on`), Go HTTP, Node.js, Ruby and Bun: per app only (port, count, time). Java network and the lab's async Rust are named only by the agent's off-CPU recording (see Phase 6 + 7).
+
+See "Stated up front" in plan.md.
+
+## Consolidation into prioby-profiler (2026-12-16; plan.md D17, IMPLEMENTATION.md Step 1)
+
+- **Moved:** `companion/` → `collector/` with its git history (`git subtree`, from `ebpf.git` `308dfa9`); NOTES and `architecture.html` → `docs/`; `research/tool-matrix-lab` → `lab/tool-matrix/`; the results page → `lab/tools-by-language.html`; the Parca server + agent services of `parca-lab` → `lab/parca/` (project name `parca-lab` kept; the Medusa services belong to another experiment and stayed out); `coroot-lab` → `lab/coroot/`. `pyroscope-lab` was not moved: the judge uses its own `tm-pyroscope`, and the Java app downloads the Pyroscope agent at build time.
+- **Judges:** the gRPC client and Parca protos now come from `lab/package.json` (`@grpc/grpc-js` 1.14.7, `@grpc/proto-loader` 0.7.15, the versions `custom_ui` used) and `lab/proto/`, not `custom_ui`.
+- **Collector:** module path `github.com/kalyanChowdary2000/prioby-profiler/collector`; Docker build context is the repo root (`docker build -f collector/Dockerfile .`); deploy file `deploy/compose.lab.yml`.
+- **Upstream checkouts:** `scripts/fetch-upstream.sh` checks out parca `d9b8bc4f`, parca-agent `37014a9`, profiler `e145e0e5` into the git-ignored `upstream/`.
+- **Scrub:** local home paths in 14 result files were rewritten to `lab/tool-matrix/…` / `<old-lab>/…`.
+- **Checks:** `npm ci` in `lab/` and the query proto load; `docker compose config` on all three compose files; collector image built from the repo root (runs `go generate`, `go test`); `fw-judge.mjs --no-restart --targets go-plain,python-plain` from `lab/tool-matrix/` against the running lab: all 24 tool verdicts (8 cells × fwcollector, stock Parca, raw eBPF) equal `fw-2026-12-16T08-53-55-742Z.json`; fsync 2,320 / 2,320 (Go), 1,066 / 1,066 (Python). Run file: `lab/tool-matrix/results/fw-checks/consolidation-check-2026-12-16.json`.
+- **Not yet done:** the running lab containers were started from the old folders; they have not been recreated from `lab/parca`, `lab/tool-matrix` and `deploy/compose.lab.yml`. `ebpf.git` is not archived yet.

@@ -1,12 +1,12 @@
-# fwcollector next to a stock Parca server + agent (here: the parca-lab compose project).
-#   docker compose -f companion/compose.yml up -d --build     # deploy
-#   docker compose -f companion/compose.yml down              # rollback: stock Parca keeps running
+# fwcollector next to a stock Parca server + agent (here: the lab/parca compose project, parca-lab).
+#   docker compose -f deploy/compose.lab.yml up -d --build     # deploy
+#   docker compose -f deploy/compose.lab.yml down              # rollback: stock Parca keeps running
 # Minimum privileges, tested on kernel 7.0 (Docker Desktop): no --privileged and no CAP_SYS_ADMIN.
 # Needs kernel 5.10 or newer (the profiler's own minimum); all these capabilities exist there.
 name: fwcollector
 services:
   fwcollector:
-    build: { context: .., dockerfile: companion/Dockerfile }
+    build: { context: .., dockerfile: collector/Dockerfile }
     image: fwcollector
     container_name: fwcollector
     command: ["-server", "http://parca:7070", "-fsync", "-net"]

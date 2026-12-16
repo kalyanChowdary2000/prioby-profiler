@@ -1,4 +1,4 @@
-module fireweave.local/companion
+module github.com/kalyanChowdary2000/prioby-profiler/collector
 
 go 1.26.0
 

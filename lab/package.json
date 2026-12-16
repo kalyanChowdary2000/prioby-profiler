@@ -1,0 +1,10 @@
+{
+  "name": "prioby-lab",
+  "private": true,
+  "type": "module",
+  "description": "gRPC client for the judges (fw-judge.mjs, judge.mjs) to query the Parca server",
+  "dependencies": {
+    "@grpc/grpc-js": "1.14.7",
+    "@grpc/proto-loader": "0.7.15"
+  }
+}

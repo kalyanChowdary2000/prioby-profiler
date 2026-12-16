@@ -1,0 +1,112 @@
+{
+  "seconds": 45,
+  "kinds": [
+    "db",
+    "net",
+    "disk"
+  ],
+  "results": [
+    {
+      "name": "bun",
+      "lang": "Bun",
+      "container": "tm-bun",
+      "id": "858d90e230f50b61759f2bbd3fbc9480577018ad0cf4d736b9c5881e4d842ff8",
+      "window": [
+        1797311432407,
+        1797311500447
+      ],
+      "counts": {
+        "GET /db": 3846,
+        "GET /net": 3763,
+        "POST /disk": 2265
+      },
+      "errors": {},
+      "stats": {
+        "listProducts": {
+          "calls": 3846,
+          "totalMs": 121844.25465701148
+        },
+        "getShippingQuote": {
+          "calls": 3763,
+          "totalMs": 230150.04618200287
+        },
+        "saveReceiptSync": {
+          "calls": 2265,
+          "totalMs": 1962.1636220514774
+        },
+        "_pyroscope": "not tried"
+      },
+      "cells": {
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 3846,
+            "totalMs": 121844.25465701148
+          },
+          "fw": {
+            "verdict": "p",
+            "ratio": 0,
+            "evidence": "per app only: 3870 calls to port 5432 timed, 121099 ms in all (no function)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 121844 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "p",
+            "ratio": 0,
+            "evidence": "per service only: 2987 calls to port 5432 timed, 101518 ms in all (no function) [run bun]"
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "calls": 3763,
+            "totalMs": 230150.04618200287
+          },
+          "fw": {
+            "verdict": "p",
+            "ratio": 0,
+            "evidence": "per app only: 3763 calls to port 8080 timed, 229442 ms in all (no function)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 230150 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "p",
+            "ratio": 0,
+            "evidence": "per service only: 2973 calls to port 8080 timed, 179828 ms in all (no function) [run bun]"
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 2265,
+            "totalMs": 1962.1636220514774
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1962 ms (fsync timing)",
+            "calls": 0,
+            "appCalls": 2265,
+            "trueCalls": 2265
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1962 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1932 ms (raw: off-CPU wait) [run bun]"
+          }
+        }
+      }
+    }
+  ]
+}

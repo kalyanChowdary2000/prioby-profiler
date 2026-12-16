@@ -1,0 +1,14 @@
+ 95 |             visit: visitor => (0, profile_normalizer_1.visitHeapProfile)(profile, visitor, normalizerOptions),
+ 96 |         };
+ 97 |     });
+ 98 | }
+ 99 | function collectProfile(processProfile) {
+100 |     const root = v8Profile();
+                       ^
+error: Heap profiler is not enabled.
+      at collectProfile (/app/node_modules/@datadog/pprof/out/src/heap-profiler.js:100:18)
+      at profile (/app/node_modules/@pyroscope/nodejs/dist/esm/profilers/heap-profiler.js:18:30)
+      at profilingRound (/app/node_modules/@pyroscope/nodejs/dist/esm/profilers/continuous-profiler.js:56:45)
+      at <anonymous> (/app/node_modules/@pyroscope/nodejs/dist/esm/profilers/continuous-profiler.js:50:27)
+
+Bun v1.4.5 (Linux arm64)

@@ -1,0 +1,119 @@
+{
+  "seconds": 45,
+  "kinds": [
+    "db",
+    "net",
+    "disk"
+  ],
+  "results": [
+    {
+      "name": "java-plain",
+      "lang": "Java",
+      "container": "tm-java-plain",
+      "id": "a68ab5a06c0a4019bc1d03808b0d7b9fd5d4812014657f1c8af24e496e0dfed6",
+      "window": [
+        1797305837511,
+        1797305905614
+      ],
+      "counts": {
+        "GET /db": 1856,
+        "POST /disk": 1157,
+        "GET /net": 1869
+      },
+      "errors": {},
+      "stats": {
+        "scoreOrders": {
+          "totalMs": 0,
+          "calls": 0
+        },
+        "renderCatalogRows": {
+          "totalMs": 0,
+          "calls": 0
+        },
+        "saveReceiptSync": {
+          "totalMs": 1270.109296,
+          "calls": 1157
+        },
+        "listProducts": {
+          "totalMs": 58229.283445,
+          "calls": 1856
+        },
+        "getShippingQuote": {
+          "totalMs": 114463.858028,
+          "calls": 1869
+        }
+      },
+      "cells": {
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "totalMs": 58229.283445,
+            "calls": 1856
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.9902666082859265,
+            "evidence": "99% of the true 58229 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "y",
+            "ratio": 0.938246558531045,
+            "evidence": "94% of the true 58229 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9829955098329588,
+            "evidence": "98% of the true 44790 ms (raw: off-CPU wait) [run java-fp]"
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "totalMs": 114463.858028,
+            "calls": 1869
+          },
+          "fw": {
+            "verdict": "p",
+            "ratio": 0.0031857417728380186,
+            "evidence": "per app only: 1869 calls to port 8080 timed, 113890 ms in all (no function)"
+          },
+          "parca": {
+            "verdict": "y",
+            "ratio": 0.8706979455613008,
+            "evidence": "87% of the true 114464 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9937213835845764,
+            "evidence": "99% of the true 86028 ms (raw: off-CPU wait) [run java-fp]"
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "totalMs": 1270.109296,
+            "calls": 1157
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.9408681581683345,
+            "evidence": "94% of the true 1270 ms (fsync timing)",
+            "calls": 1157,
+            "appCalls": 1157,
+            "trueCalls": 1157
+          },
+          "parca": {
+            "verdict": "y",
+            "ratio": 0.9913116729129112,
+            "evidence": "99% of the true 1270 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.8789318550928166,
+            "evidence": "88% of the true 1163 ms (raw: fsync timing) [run java-fp]"
+          }
+        }
+      }
+    }
+  ]
+}

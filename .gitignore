@@ -1,0 +1,8 @@
+# Upstream reference checkouts at the pins (scripts/fetch-upstream.sh); never committed (D17)
+/upstream/
+# Judge dependencies (npm ci in lab/)
+/lab/node_modules/
+# bpf2go output (made by go generate in the Docker build)
+/collector/*_bpfel.go
+/collector/*_bpfel.o
+.DS_Store

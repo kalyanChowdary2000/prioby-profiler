@@ -1,0 +1,200 @@
+{
+  "seconds": 30,
+  "kinds": [
+    "disk"
+  ],
+  "results": [
+    {
+      "name": "node-noflags",
+      "lang": "Node.js",
+      "container": "tm-node-noflags",
+      "id": "644111e8e144bf38053def9b4435f1343b40c89f9ff653e7da69de58c5f1fa40",
+      "window": [
+        1797253687795,
+        1797253740798
+      ],
+      "counts": {
+        "POST /disk": 61306
+      },
+      "errors": {},
+      "stats": {
+        "saveReceiptSync": {
+          "calls": 61306,
+          "totalMs": 28591.69700199063
+        }
+      },
+      "cells": {
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 61306,
+            "totalMs": 28591.69700199063
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.9621715699870725,
+            "evidence": "96% of the true 28592 ms (fsync timing)",
+            "calls": 61306,
+            "appCalls": 61306,
+            "exactCalls": 61306,
+            "trueCalls": 61306
+          },
+          "parca": {
+            "verdict": "y",
+            "ratio": 0.3830378330897083,
+            "evidence": "38% of the true 28592 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9142828261708397,
+            "evidence": "91% of the true 1844 ms (raw: fsync timing) [run node]"
+          }
+        }
+      }
+    },
+    {
+      "name": "python-plain",
+      "lang": "Python",
+      "container": "tm-python-plain",
+      "id": "9a9f92734d8f7693f1f0900ce358df25181cff487f0a5c2131978639b69e2674",
+      "window": [
+        1797253720232,
+        1797253773655
+      ],
+      "counts": {
+        "POST /disk": 75305
+      },
+      "errors": {},
+      "stats": {
+        "save_receipt_sync": {
+          "calls": 75305,
+          "totalMs": 135919.84056907377
+        }
+      },
+      "cells": {
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 75305,
+            "totalMs": 135919.84056907377
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.657602882572371,
+            "evidence": "66% of the true 135920 ms (fsync timing)",
+            "calls": 75243,
+            "appCalls": 75303,
+            "exactCalls": 75304,
+            "trueCalls": 75305
+          },
+          "parca": {
+            "verdict": "y",
+            "ratio": 0.15551843137468777,
+            "evidence": "16% of the true 135920 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.8924989151693927,
+            "evidence": "89% of the true 2334 ms (raw: off-CPU wait) [run python-perf]"
+          }
+        }
+      }
+    },
+    {
+      "name": "ruby-plain",
+      "lang": "Ruby",
+      "container": "tm-ruby-plain",
+      "id": "7cafdcbd58eb61cd2e1f19e358e66db44896b51348b05bdeff0c1cc41839be22",
+      "window": [
+        1797253753218,
+        1797253806249
+      ],
+      "counts": {
+        "POST /disk": 5959
+      },
+      "errors": {},
+      "stats": {
+        "save_receipt_sync": {
+          "calls": 5959,
+          "totalMs": 5242.5091410004825
+        }
+      },
+      "cells": {
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 5959,
+            "totalMs": 5242.5091410004825
+          },
+          "fw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 5243 ms (fsync timing)",
+            "calls": 0,
+            "appCalls": 5957,
+            "exactCalls": 5958,
+            "trueCalls": 5959
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 5243 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 5215 ms (raw: off-CPU wait) [run ruby-plain]"
+          }
+        }
+      }
+    },
+    {
+      "name": "go-plain",
+      "lang": "Go",
+      "container": "tm-go-plain",
+      "id": "55497facb221ee561581e0ff3be787144cb064f5dd900d1f92cde1931aaff949",
+      "window": [
+        1797253785669,
+        1797253838669
+      ],
+      "counts": {
+        "POST /disk": 158729
+      },
+      "errors": {},
+      "stats": {
+        "saveReceiptSync": {
+          "calls": 158729,
+          "totalMs": 203797.48999999708
+        }
+      },
+      "cells": {
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 158729,
+            "totalMs": 203797.48999999708
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.8036915639441995,
+            "evidence": "80% of the true 203797 ms (fsync timing)",
+            "calls": 158726,
+            "appCalls": 158726,
+            "exactCalls": 158726,
+            "trueCalls": 158729
+          },
+          "parca": {
+            "verdict": "y",
+            "ratio": 0.2358463266794929,
+            "evidence": "24% of the true 203797 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9380850616392477,
+            "evidence": "94% of the true 2480 ms (raw: fsync timing) [run go-plain]"
+          }
+        }
+      }
+    }
+  ]
+}

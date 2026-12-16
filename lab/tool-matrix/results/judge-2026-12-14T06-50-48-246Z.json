@@ -1,0 +1,2490 @@
+{
+  "seconds": 45,
+  "results": [
+    {
+      "name": "java",
+      "container": "tm-java",
+      "lang": "java",
+      "window": [
+        1797230677412,
+        1797230735496
+      ],
+      "counts": {
+        "POST /disk": 830,
+        "POST /memory": 851,
+        "GET /cpu": 822,
+        "GET /db": 1404,
+        "GET /net": 1495
+      },
+      "errors": {},
+      "stats": {
+        "scoreOrders": {
+          "calls": 822,
+          "totalMs": 9464.19971
+        },
+        "renderCatalogRows": {
+          "calls": 851,
+          "totalMs": 1193.723045
+        },
+        "saveReceiptSync": {
+          "calls": 830,
+          "totalMs": 1028.481583
+        },
+        "listProducts": {
+          "calls": 1404,
+          "totalMs": 43532.926921
+        },
+        "getShippingQuote": {
+          "calls": 1495,
+          "totalMs": 91751.892131
+        }
+      },
+      "types": {
+        "pyroscope": [
+          "block:contentions:count:block:count",
+          "block:delay:nanoseconds:block:count",
+          "memory:alloc_in_new_tlab_bytes:bytes:space:bytes",
+          "memory:alloc_in_new_tlab_objects:count:space:bytes",
+          "mutex:contentions:count:mutex:count",
+          "mutex:delay:nanoseconds:mutex:count",
+          "process_cpu:cpu:nanoseconds:cpu:nanoseconds"
+        ],
+        "parca": [
+          "parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-java\"}",
+          "parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-java\"}"
+        ],
+        "coroot": [
+          "ebpf:cpu:nanoseconds",
+          "ebpf:io_read:bytes",
+          "ebpf:io_time:nanoseconds",
+          "ebpf:io_write:bytes"
+        ]
+      },
+      "spans": [
+        {
+          "name": "GET",
+          "kind": "SPAN_KIND_CLIENT",
+          "n": "1495",
+          "avgMs": 60.643087194648835,
+          "attrs": {
+            "http.url": "http://192.168.176.4:8080/quote?items=3",
+            "http.method": "GET",
+            "http.status_code": "200",
+            "net.peer.name": "192.168.176.4",
+            "net.peer.port": "8080",
+            "otel.scope.name": "coroot-node-agent",
+            "otel.scope.version": "1.38.3"
+          }
+        },
+        {
+          "name": "POST",
+          "kind": "SPAN_KIND_CLIENT",
+          "n": "5",
+          "avgMs": 480.7831918,
+          "attrs": {
+            "http.url": "http://192.168.176.3:4040/ingest?name=tm-java%7Botel.scope.name%3Dcom.grafana.pyroscope%2Fjava%2Cotel.scope.version%3D2.9.2%2Cprocess.runtime.name%3DOpenJDK%20Runtime%20Environment%2Cprocess.runtime.version%3D21.0.13.1%2B2-LTS%7D&units=samples&aggregationType=sum&from=1797230677&until=1797230687&spyName=javaspy&sampleRate=100&format=jfr",
+            "http.method": "POST",
+            "http.status_code": "200",
+            "net.peer.name": "192.168.176.3",
+            "net.peer.port": "4040",
+            "otel.scope.name": "coroot-node-agent",
+            "otel.scope.version": "1.38.3"
+          }
+        }
+      ],
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 822,
+            "totalMs": 9464.19971
+          },
+          "pyroscope": {
+            "verdict": "y",
+            "evidence": "40% of the app's CPU (process_cpu:cpu:nanoseconds:cpu:nanoseconds)",
+            "share": 0.4029957203994294
+          },
+          "parca": {
+            "verdict": "y",
+            "evidence": "43% of the app's CPU (parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-java\"})",
+            "share": 0.42935079105291873
+          },
+          "coroot": {
+            "verdict": "n",
+            "evidence": "0% of the app's CPU (ebpf:cpu:nanoseconds)",
+            "share": 0
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "calls": 851,
+            "totalMs": 1193.723045
+          },
+          "pyroscope": {
+            "verdict": "y",
+            "evidence": "71% of memory:alloc_in_new_tlab_bytes:bytes:space:bytes",
+            "share": 0.7112561174551386
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "coroot": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 830,
+            "totalMs": 1028.481583
+          },
+          "pyroscope": {
+            "verdict": "n",
+            "evidence": "0% of the true 1028 ms (block:contentions:count:block:count)",
+            "ratio": 0
+          },
+          "parca": {
+            "verdict": "y",
+            "evidence": "109% of the true 1028 ms (parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-java\"})",
+            "ratio": 1.0853585707815245
+          },
+          "coroot": {
+            "verdict": "n",
+            "evidence": "0% of the true 1028 ms (ebpf:io_read:bytes)",
+            "ratio": 0
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 1404,
+            "totalMs": 43532.926921
+          },
+          "pyroscope": {
+            "verdict": "n",
+            "evidence": "0% of the true 43533 ms (block:contentions:count:block:count)",
+            "ratio": 0
+          },
+          "parca": {
+            "verdict": "y",
+            "evidence": "91% of the true 43533 ms (parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-java\"})",
+            "ratio": 0.9141400634792388
+          },
+          "coroot": {
+            "verdict": "n",
+            "evidence": "0% of the true 43533 ms (ebpf:io_read:bytes)",
+            "ratio": 0
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "calls": 1495,
+            "totalMs": 91751.892131
+          },
+          "pyroscope": {
+            "verdict": "n",
+            "evidence": "0% of the true 91752 ms (block:delay:nanoseconds:block:count)",
+            "ratio": 0.000002291059019250211
+          },
+          "parca": {
+            "verdict": "y",
+            "evidence": "86% of the true 91752 ms (parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-java\"})",
+            "ratio": 0.8609947604155094
+          },
+          "coroot": {
+            "verdict": "p",
+            "evidence": "per service only: 1495 \"GET\" calls traced, avg 60.6 ms (no function)",
+            "ratio": 0
+          }
+        }
+      },
+      "raw": {
+        "pyroscope": [
+          {
+            "type": "block:contentions:count:block:count",
+            "kind": "wait",
+            "total": 3,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 1
+            },
+            "top": [
+              "java/util/concurrent/locks/AbstractQueuedSynchronizer.acquire",
+              "java/util/concurrent/locks/ReentrantLock.lock",
+              "java/util/concurrent/locks/ReentrantLock$Sync.lock"
+            ]
+          },
+          {
+            "type": "block:delay:nanoseconds:block:count",
+            "kind": "wait",
+            "total": 483834,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 210209
+            },
+            "top": [
+              "java/util/concurrent/locks/AbstractQueuedSynchronizer.acquire",
+              "com/sun/net/httpserver/Filter$Chain.doFilter",
+              "java/util/concurrent/locks/ReentrantLock.lock"
+            ]
+          },
+          {
+            "type": "memory:alloc_in_new_tlab_bytes:bytes:space:bytes",
+            "kind": "memory",
+            "total": 964165632,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 685768704,
+              "savereceiptsync": 0,
+              "listproducts": 83361792,
+              "getshippingquote": 18350080
+            },
+            "top": [
+              "com/sun/net/httpserver/Filter$Chain.doFilter",
+              "App$$Lambda_.handle",
+              "java/lang/Thread.run"
+            ]
+          },
+          {
+            "type": "memory:alloc_in_new_tlab_objects:count:space:bytes",
+            "kind": "memory",
+            "total": 1839,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 1308,
+              "savereceiptsync": 0,
+              "listproducts": 159,
+              "getshippingquote": 35
+            },
+            "top": [
+              "com/sun/net/httpserver/Filter$Chain.doFilter",
+              "App$$Lambda_.handle",
+              "java/lang/Thread.run"
+            ]
+          },
+          {
+            "type": "mutex:contentions:count:mutex:count",
+            "kind": "wait",
+            "total": 7,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0
+            },
+            "top": [
+              "sun/nio/ch/SelectorImpl.select",
+              "sun/nio/ch/SelectorImpl.lockAndDoSelect",
+              "sun/nio/ch/EPollSelectorImpl.doSelect"
+            ]
+          },
+          {
+            "type": "mutex:delay:nanoseconds:mutex:count",
+            "kind": "wait",
+            "total": 1830623,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0
+            },
+            "top": [
+              "sun/nio/ch/SelectorImpl.select",
+              "sun/nio/ch/SelectorImpl.lockAndDoSelect",
+              "sun/nio/ch/EPollSelectorImpl.doSelect"
+            ]
+          },
+          {
+            "type": "process_cpu:cpu:nanoseconds:cpu:nanoseconds",
+            "kind": "cpu",
+            "total": 14020000000,
+            "byTarget": {
+              "scoreorders": 5650000000,
+              "rendercatalogrows": 450000000,
+              "savereceiptsync": 10000000,
+              "listproducts": 220000000,
+              "getshippingquote": 160000000
+            },
+            "top": [
+              "com/sun/net/httpserver/Filter$Chain.doFilter",
+              "App$$Lambda_.handle",
+              "./usr/lib/aarch64-linux-gnu/libc.so.6"
+            ]
+          }
+        ],
+        "parca": [
+          {
+            "type": "parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-java\"}",
+            "kind": "cpu",
+            "total": 18515151330,
+            "byTarget": {
+              "scoreorders": 7949494870,
+              "rendercatalogrows": 1010101000,
+              "savereceiptsync": 101010100,
+              "listproducts": 242424240,
+              "getshippingquote": 363636360
+            }
+          },
+          {
+            "type": "parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-java\"}",
+            "kind": "wait",
+            "total": 1861248597233,
+            "byTarget": {
+              "scoreorders": 189622293,
+              "rendercatalogrows": 158231454,
+              "savereceiptsync": 1116271301,
+              "listproducts": 39795192579,
+              "getshippingquote": 78997898383
+            }
+          }
+        ],
+        "coroot": [
+          {
+            "type": "ebpf:cpu:nanoseconds",
+            "kind": "cpu",
+            "total": 17150000000,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0
+            },
+            "top": [
+              "fmod <- [unknown] <- java",
+              "[unknown] <- [unknown] <- java",
+              "[unknown] <- java"
+            ]
+          },
+          {
+            "type": "ebpf:io_read:bytes",
+            "kind": "wait",
+            "total": 77824,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0
+            },
+            "top": [
+              "/usr/lib/aarch64-linux-gnu/libc.so.6+95aac <- /usr/lib/aarch64-linux-gnu/libc.so.6+88450 <- fsync",
+              "/usr/lib/aarch64-linux-gnu/libc.so.6+95aac <- /usr/lib/aarch64-linux-gnu/libc.so.6+88450 <- Java_sun_nio_ch_UnixFileDisp",
+              "/usr/lib/aarch64-linux-gnu/libc.so.6+95aac <- /usr/lib/aarch64-linux-gnu/libc.so.6+88450 <- handleWrite"
+            ]
+          },
+          {
+            "type": "ebpf:io_time:nanoseconds",
+            "kind": "wait",
+            "total": 2070065205,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0
+            },
+            "top": [
+              "/usr/lib/aarch64-linux-gnu/libc.so.6+95aac <- /usr/lib/aarch64-linux-gnu/libc.so.6+88450 <- fsync",
+              "posix_fadvise <- Recording::finishChunk() <- FlightRecorder::stop()",
+              "/usr/lib/aarch64-linux-gnu/libc.so.6+95aac <- /usr/lib/aarch64-linux-gnu/libc.so.6+88450 <- handleWrite"
+            ]
+          },
+          {
+            "type": "ebpf:io_write:bytes",
+            "kind": "wait",
+            "total": 5779456,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0
+            },
+            "top": [
+              "/usr/lib/aarch64-linux-gnu/libc.so.6+95aac <- /usr/lib/aarch64-linux-gnu/libc.so.6+88450 <- fsync",
+              "posix_fadvise <- Recording::finishChunk() <- FlightRecorder::stop()",
+              "/usr/lib/aarch64-linux-gnu/libc.so.6+95aac <- /usr/lib/aarch64-linux-gnu/libc.so.6+88450 <- Java_sun_nio_ch_UnixFileDisp"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "java-wall",
+      "container": "tm-java-wall",
+      "lang": "java",
+      "window": [
+        1797230725618,
+        1797230783681
+      ],
+      "counts": {
+        "POST /memory": 855,
+        "GET /db": 1382,
+        "POST /disk": 826,
+        "GET /net": 1425,
+        "GET /cpu": 840
+      },
+      "errors": {},
+      "stats": {
+        "scoreOrders": {
+          "totalMs": 10029.659228,
+          "calls": 840
+        },
+        "renderCatalogRows": {
+          "totalMs": 1097.53469,
+          "calls": 855
+        },
+        "saveReceiptSync": {
+          "totalMs": 1126.390048,
+          "calls": 826
+        },
+        "listProducts": {
+          "totalMs": 45595.955945,
+          "calls": 1382
+        },
+        "getShippingQuote": {
+          "totalMs": 89072.458836,
+          "calls": 1425
+        }
+      },
+      "types": {
+        "pyroscope": [
+          "block:contentions:count:block:count",
+          "block:delay:nanoseconds:block:count",
+          "memory:alloc_in_new_tlab_bytes:bytes:space:bytes",
+          "memory:alloc_in_new_tlab_objects:count:space:bytes",
+          "mutex:contentions:count:mutex:count",
+          "mutex:delay:nanoseconds:mutex:count",
+          "process_cpu:cpu:nanoseconds:cpu:nanoseconds",
+          "wall:wall:nanoseconds:wall:nanoseconds"
+        ],
+        "parca": [
+          "parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-java-wall\"}",
+          "parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-java-wall\"}"
+        ],
+        "coroot": [
+          "ebpf:cpu:nanoseconds",
+          "ebpf:io_read:bytes",
+          "ebpf:io_time:nanoseconds",
+          "ebpf:io_write:bytes"
+        ]
+      },
+      "spans": [
+        {
+          "name": "GET",
+          "kind": "SPAN_KIND_CLIENT",
+          "n": "1425",
+          "avgMs": 60.68259192,
+          "attrs": {
+            "http.url": "http://192.168.176.4:8080/quote?items=3",
+            "http.method": "GET",
+            "http.status_code": "200",
+            "net.peer.name": "192.168.176.4",
+            "net.peer.port": "8080",
+            "otel.scope.name": "coroot-node-agent",
+            "otel.scope.version": "1.38.3"
+          }
+        },
+        {
+          "name": "query",
+          "kind": "SPAN_KIND_CLIENT",
+          "n": "16",
+          "avgMs": 0.1934166875,
+          "attrs": {
+            "db.system": "postgresql",
+            "db.statement": "SET application_name = 'PostgreSQL JDBC Driver'",
+            "net.peer.name": "192.168.176.2",
+            "net.peer.port": "5432",
+            "otel.scope.name": "coroot-node-agent",
+            "otel.scope.version": "1.38.3"
+          }
+        },
+        {
+          "name": "POST",
+          "kind": "SPAN_KIND_CLIENT",
+          "n": "6",
+          "avgMs": 323.5594723333333,
+          "attrs": {
+            "http.url": "http://192.168.176.3:4040/ingest?name=tm-java-wall%7Botel.scope.name%3Dcom.grafana.pyroscope%2Fjava%2Cotel.scope.version%3D2.9.2%2Cprocess.runtime.name%3DOpenJDK%20Runtime%20Environment%2Cprocess.runtime.version%3D21.0.13.1%2B2-LTS%7D&units=samples&aggregationType=sum&from=1797230722&until=1797230732&spyName=javaspy&sampleRate=100&format=jfr",
+            "http.method": "POST",
+            "http.status_code": "200",
+            "net.peer.name": "192.168.176.3",
+            "net.peer.port": "4040",
+            "otel.scope.name": "coroot-node-agent",
+            "otel.scope.version": "1.38.3"
+          }
+        }
+      ],
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "totalMs": 10029.659228,
+            "calls": 840
+          },
+          "pyroscope": {
+            "verdict": "y",
+            "evidence": "29% of the app's CPU (process_cpu:cpu:nanoseconds:cpu:nanoseconds)",
+            "share": 0.2887552059231837
+          },
+          "parca": {
+            "verdict": "y",
+            "evidence": "37% of the app's CPU (parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-java-wall\"})",
+            "share": 0.3653444676409186
+          },
+          "coroot": {
+            "verdict": "n",
+            "evidence": "0% of the app's CPU (ebpf:cpu:nanoseconds)",
+            "share": 0
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "totalMs": 1097.53469,
+            "calls": 855
+          },
+          "pyroscope": {
+            "verdict": "y",
+            "evidence": "71% of memory:alloc_in_new_tlab_bytes:bytes:space:bytes",
+            "share": 0.708936595107339
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "coroot": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "totalMs": 1126.390048,
+            "calls": 826
+          },
+          "pyroscope": {
+            "verdict": "y",
+            "evidence": "80% of the true 1126 ms (wall:wall:nanoseconds:wall:nanoseconds)",
+            "ratio": 0.7990127412773448
+          },
+          "parca": {
+            "verdict": "y",
+            "evidence": "112% of the true 1126 ms (parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-java-wall\"})",
+            "ratio": 1.1181035470228162
+          },
+          "coroot": {
+            "verdict": "n",
+            "evidence": "0% of the true 1126 ms (ebpf:io_read:bytes)",
+            "ratio": 0
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "totalMs": 45595.955945,
+            "calls": 1382
+          },
+          "pyroscope": {
+            "verdict": "y",
+            "evidence": "82% of the true 45596 ms (wall:wall:nanoseconds:wall:nanoseconds)",
+            "ratio": 0.8220027242155017
+          },
+          "parca": {
+            "verdict": "y",
+            "evidence": "72% of the true 45596 ms (parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-java-wall\"})",
+            "ratio": 0.7240566367074991
+          },
+          "coroot": {
+            "verdict": "p",
+            "evidence": "per service only: 16 \"query\" calls traced, avg 0.2 ms (no function)",
+            "ratio": 0
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "totalMs": 89072.458836,
+            "calls": 1425
+          },
+          "pyroscope": {
+            "verdict": "y",
+            "evidence": "87% of the true 89072 ms (wall:wall:nanoseconds:wall:nanoseconds)",
+            "ratio": 0.8661487625714744
+          },
+          "parca": {
+            "verdict": "y",
+            "evidence": "64% of the true 89072 ms (parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-java-wall\"})",
+            "ratio": 0.6373889755141012
+          },
+          "coroot": {
+            "verdict": "p",
+            "evidence": "per service only: 1425 \"GET\" calls traced, avg 60.7 ms (no function)",
+            "ratio": 0
+          }
+        }
+      },
+      "raw": {
+        "pyroscope": [
+          {
+            "type": "block:contentions:count:block:count",
+            "kind": "wait",
+            "total": 1,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 1
+            },
+            "top": [
+              "com/sun/net/httpserver/Filter$Chain.doFilter",
+              "App$$Lambda_.handle",
+              "java/util/concurrent/locks/AbstractQueuedSynchronizer.acquire"
+            ]
+          },
+          {
+            "type": "block:delay:nanoseconds:block:count",
+            "kind": "wait",
+            "total": 1228125,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 1228125
+            },
+            "top": [
+              "com/sun/net/httpserver/Filter$Chain.doFilter",
+              "App$$Lambda_.handle",
+              "java/util/concurrent/locks/AbstractQueuedSynchronizer.acquire"
+            ]
+          },
+          {
+            "type": "memory:alloc_in_new_tlab_bytes:bytes:space:bytes",
+            "kind": "memory",
+            "total": 1050148864,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 744488960,
+              "savereceiptsync": 0,
+              "listproducts": 75497472,
+              "getshippingquote": 22544384
+            },
+            "top": [
+              "com/sun/net/httpserver/Filter$Chain.doFilter",
+              "App$$Lambda_.handle",
+              "java/lang/Thread.run"
+            ]
+          },
+          {
+            "type": "memory:alloc_in_new_tlab_objects:count:space:bytes",
+            "kind": "memory",
+            "total": 2151,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 1434,
+              "savereceiptsync": 0,
+              "listproducts": 151,
+              "getshippingquote": 43
+            },
+            "top": [
+              "com/sun/net/httpserver/Filter$Chain.doFilter",
+              "App$$Lambda_.handle",
+              "java/lang/Thread.run"
+            ]
+          },
+          {
+            "type": "mutex:contentions:count:mutex:count",
+            "kind": "wait",
+            "total": 10,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 1
+            },
+            "top": [
+              "java/lang/Thread.run",
+              "java/lang/Thread.runWith",
+              "sun/net/httpserver/ServerImpl$Dispatcher.run"
+            ]
+          },
+          {
+            "type": "mutex:delay:nanoseconds:mutex:count",
+            "kind": "wait",
+            "total": 6409583,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 3368916
+            },
+            "top": [
+              "com/sun/net/httpserver/Filter$Chain.doFilter",
+              "App$$Lambda_.handle",
+              "jdk/internal/net/http/Exchange$$Lambda_.apply"
+            ]
+          },
+          {
+            "type": "process_cpu:cpu:nanoseconds:cpu:nanoseconds",
+            "kind": "cpu",
+            "total": 21610000000,
+            "byTarget": {
+              "scoreorders": 6240000000,
+              "rendercatalogrows": 630000000,
+              "savereceiptsync": 900000000,
+              "listproducts": 310000000,
+              "getshippingquote": 340000000
+            },
+            "top": [
+              "com/sun/net/httpserver/Filter$Chain.doFilter",
+              "./usr/lib/aarch64-linux-gnu/libc.so.6",
+              "App$$Lambda_.handle"
+            ]
+          },
+          {
+            "type": "wall:wall:nanoseconds:wall:nanoseconds",
+            "kind": "wait",
+            "total": 3704990000000,
+            "byTarget": {
+              "scoreorders": 6300000000,
+              "rendercatalogrows": 900000000,
+              "savereceiptsync": 900000000,
+              "listproducts": 37480000000,
+              "getshippingquote": 77150000000
+            },
+            "top": [
+              "./usr/lib/aarch64-linux-gnu/libc.so.6",
+              "java/lang/Thread.run",
+              "java/lang/Thread.runWith"
+            ]
+          }
+        ],
+        "parca": [
+          {
+            "type": "parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-java-wall\"}",
+            "kind": "cpu",
+            "total": 19353535160,
+            "byTarget": {
+              "scoreorders": 7070707000,
+              "rendercatalogrows": 454545450,
+              "savereceiptsync": 121212120,
+              "listproducts": 535353530,
+              "getshippingquote": 383838380
+            }
+          },
+          {
+            "type": "parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-java-wall\"}",
+            "kind": "wait",
+            "total": 2258728330496,
+            "byTarget": {
+              "scoreorders": 133365207,
+              "rendercatalogrows": 243966001,
+              "savereceiptsync": 1259420708,
+              "listproducts": 33014054509,
+              "getshippingquote": 56773803284
+            }
+          }
+        ],
+        "coroot": [
+          {
+            "type": "ebpf:cpu:nanoseconds",
+            "kind": "cpu",
+            "total": 24230000000,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0
+            },
+            "top": [
+              "fmod <- [unknown] <- java",
+              "G1ParScanThreadState::trim_queue_to_threshold(unsigned <- G1ParScanThreadState::steal_and_trim_queue(GenericTaskQueueSet",
+              "fmod <- java"
+            ]
+          },
+          {
+            "type": "ebpf:io_read:bytes",
+            "kind": "wait",
+            "total": 446464,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0
+            },
+            "top": [
+              "/usr/lib/aarch64-linux-gnu/libc.so.6+95aac <- /usr/lib/aarch64-linux-gnu/libc.so.6+88450 <- handleRead",
+              "/usr/lib/aarch64-linux-gnu/libc.so.6+95aac <- /usr/lib/aarch64-linux-gnu/libc.so.6+88450 <- handleRead",
+              "/usr/lib/aarch64-linux-gnu/libc.so.6+95aac <- /usr/lib/aarch64-linux-gnu/libc.so.6+88450 <- handleRead"
+            ]
+          },
+          {
+            "type": "ebpf:io_time:nanoseconds",
+            "kind": "wait",
+            "total": 12261871810,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0
+            },
+            "top": [
+              "/usr/lib/aarch64-linux-gnu/libc.so.6+95aac <- /usr/lib/aarch64-linux-gnu/libc.so.6+88450 <- fsync",
+              "/usr/lib/aarch64-linux-gnu/libc.so.6+95aac <- /usr/lib/aarch64-linux-gnu/libc.so.6+88450 <- fsync",
+              "/usr/lib/aarch64-linux-gnu/libc.so.6+95aac <- /usr/lib/aarch64-linux-gnu/libc.so.6+88450 <- handleRead"
+            ]
+          },
+          {
+            "type": "ebpf:io_write:bytes",
+            "kind": "wait",
+            "total": 7397376,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0
+            },
+            "top": [
+              "/usr/lib/aarch64-linux-gnu/libc.so.6+95aac <- /usr/lib/aarch64-linux-gnu/libc.so.6+88450 <- fsync",
+              "/usr/lib/aarch64-linux-gnu/libc.so.6+95aac <- /usr/lib/aarch64-linux-gnu/libc.so.6+88450 <- fsync",
+              "posix_fadvise <- Recording::finishChunk() <- FlightRecorder::stop()"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "dotnet",
+      "container": "tm-dotnet",
+      "lang": "dotnet",
+      "window": [
+        1797230773526,
+        1797230831579
+      ],
+      "counts": {
+        "POST /memory": 1122,
+        "GET /db-sync": 1844,
+        "GET /db": 1753,
+        "GET /net-sync": 1856,
+        "GET /cpu": 1104,
+        "GET /net": 1800,
+        "POST /disk": 1080
+      },
+      "errors": {},
+      "stats": {
+        "ScoreOrders": {
+          "calls": 1104,
+          "totalMs": 11936.08797
+        },
+        "RenderCatalogRows": {
+          "calls": 1122,
+          "totalMs": 3322.307459
+        },
+        "SaveReceiptSync": {
+          "calls": 1080,
+          "totalMs": 1284.774216
+        },
+        "ListProducts": {
+          "calls": 1753,
+          "totalMs": 54887.178309
+        },
+        "GetShippingQuote": {
+          "calls": 1800,
+          "totalMs": 110026.060762
+        },
+        "ListProductsSync": {
+          "calls": 1844,
+          "totalMs": 57323.905427
+        },
+        "GetShippingQuoteSync": {
+          "calls": 1856,
+          "totalMs": 113870.605779
+        }
+      },
+      "types": {
+        "pyroscope": [
+          "exception:exception:count:cpu:nanoseconds",
+          "gc:cpu:nanoseconds:cpu:nanoseconds",
+          "gc:cpu_samples:count:cpu:nanoseconds",
+          "lock:lock_count:count:cpu:nanoseconds",
+          "lock:lock_time:nanoseconds:cpu:nanoseconds",
+          "memory:alloc_samples:count:space:bytes",
+          "memory:alloc_size:bytes:space:bytes",
+          "memory:inuse_objects:count:space:bytes",
+          "memory:inuse_space:bytes:space:bytes",
+          "process_cpu:cpu:nanoseconds:cpu:nanoseconds",
+          "process_cpu:cpu_samples:count:cpu:nanoseconds",
+          "wall:wall:nanoseconds:cpu:nanoseconds"
+        ],
+        "parca": [
+          "parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-dotnet\"}",
+          "parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-dotnet\"}"
+        ],
+        "coroot": [
+          "ebpf:cpu:nanoseconds",
+          "ebpf:io_read:bytes",
+          "ebpf:io_time:nanoseconds",
+          "ebpf:io_write:bytes"
+        ]
+      },
+      "spans": [
+        {
+          "name": "GET",
+          "kind": "SPAN_KIND_CLIENT",
+          "n": "3656",
+          "avgMs": 61.16347076340263,
+          "attrs": {
+            "http.url": "http://192.168.176.4:8080/quote?items=3",
+            "http.method": "GET",
+            "http.status_code": "200",
+            "net.peer.name": "192.168.176.4",
+            "net.peer.port": "8080",
+            "otel.scope.name": "coroot-node-agent",
+            "otel.scope.version": "1.38.3"
+          }
+        },
+        {
+          "name": "query",
+          "kind": "SPAN_KIND_CLIENT",
+          "n": "3589",
+          "avgMs": 0.24204816689885764,
+          "attrs": {
+            "db.system": "postgresql",
+            "db.statement": "DISCARD ALL",
+            "net.peer.name": "192.168.176.2",
+            "net.peer.port": "5432",
+            "otel.scope.name": "coroot-node-agent",
+            "otel.scope.version": "1.38.3"
+          }
+        },
+        {
+          "name": "POST",
+          "kind": "SPAN_KIND_CLIENT",
+          "n": "12",
+          "avgMs": 497.5348095,
+          "attrs": {
+            "http.url": "http://192.168.176.3:4040/push.v1.PusherService/Push",
+            "http.method": "POST",
+            "http.status_code": "200",
+            "net.peer.name": "192.168.176.3",
+            "net.peer.port": "4040",
+            "otel.scope.name": "coroot-node-agent",
+            "otel.scope.version": "1.38.3"
+          }
+        }
+      ],
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 1104,
+            "totalMs": 11936.08797
+          },
+          "pyroscope": {
+            "verdict": "y",
+            "evidence": "58% of the app's CPU (process_cpu:cpu:nanoseconds:cpu:nanoseconds)",
+            "share": 0.5841772151898734
+          },
+          "parca": {
+            "verdict": "y",
+            "evidence": "39% of the app's CPU (parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-dotnet\"})",
+            "share": 0.39195757843570483
+          },
+          "coroot": {
+            "verdict": "n",
+            "evidence": "0% of the app's CPU (ebpf:cpu:nanoseconds)",
+            "share": 0
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "calls": 1122,
+            "totalMs": 3322.307459
+          },
+          "pyroscope": {
+            "verdict": "y",
+            "evidence": "97% of memory:alloc_size:bytes:space:bytes",
+            "share": 0.9746733558851141
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "coroot": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 1080,
+            "totalMs": 1284.774216
+          },
+          "pyroscope": {
+            "verdict": "y",
+            "evidence": "82% of the true 1285 ms (wall:wall:nanoseconds:cpu:nanoseconds)",
+            "ratio": 0.8211792102154081
+          },
+          "parca": {
+            "verdict": "y",
+            "evidence": "73% of the true 1285 ms (parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-dotnet\"})",
+            "ratio": 0.7256266785167177
+          },
+          "coroot": {
+            "verdict": "n",
+            "evidence": "0% of the true 1285 ms (ebpf:io_read:bytes)",
+            "ratio": 0
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 1753,
+            "totalMs": 54887.178309
+          },
+          "pyroscope": {
+            "verdict": "n",
+            "evidence": "0% of the true 54887 ms (wall:wall:nanoseconds:cpu:nanoseconds)",
+            "ratio": 0.0007193172106194089
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "0% of the true 54887 ms (parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-dotnet\"})",
+            "ratio": 0.00008462736003388888
+          },
+          "coroot": {
+            "verdict": "p",
+            "evidence": "per service only: 3589 \"query\" calls traced, avg 0.2 ms (no function)",
+            "ratio": 0
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "calls": 1800,
+            "totalMs": 110026.060762
+          },
+          "pyroscope": {
+            "verdict": "n",
+            "evidence": "0% of the true 110026 ms (wall:wall:nanoseconds:cpu:nanoseconds)",
+            "ratio": 0.0003469420493256794
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "0% of the true 110026 ms (parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-dotnet\"})",
+            "ratio": 0.000021943673919423457
+          },
+          "coroot": {
+            "verdict": "p",
+            "evidence": "per service only: 3656 \"GET\" calls traced, avg 61.2 ms (no function)",
+            "ratio": 0
+          }
+        },
+        "db-sync": {
+          "fn": "listProductsSync",
+          "truth": {
+            "calls": 1844,
+            "totalMs": 57323.905427
+          },
+          "pyroscope": {
+            "verdict": "y",
+            "evidence": "88% of the true 57324 ms (wall:wall:nanoseconds:cpu:nanoseconds)",
+            "ratio": 0.8782992349869785
+          },
+          "parca": {
+            "verdict": "y",
+            "evidence": "82% of the true 57324 ms (parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-dotnet\"})",
+            "ratio": 0.8191651511741302
+          },
+          "coroot": {
+            "verdict": "p",
+            "evidence": "per service only: 3589 \"query\" calls traced, avg 0.2 ms (no function)",
+            "ratio": 0
+          }
+        },
+        "net-sync": {
+          "fn": "getShippingQuoteSync",
+          "truth": {
+            "calls": 1856,
+            "totalMs": 113870.605779
+          },
+          "pyroscope": {
+            "verdict": "y",
+            "evidence": "89% of the true 113871 ms (wall:wall:nanoseconds:cpu:nanoseconds)",
+            "ratio": 0.8901648694547778
+          },
+          "parca": {
+            "verdict": "y",
+            "evidence": "84% of the true 113871 ms (parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-dotnet\"})",
+            "ratio": 0.8419247580281198
+          },
+          "coroot": {
+            "verdict": "p",
+            "evidence": "per service only: 3656 \"GET\" calls traced, avg 61.2 ms (no function)",
+            "ratio": 0
+          }
+        }
+      },
+      "raw": {
+        "pyroscope": [
+          {
+            "type": "exception:exception:count:cpu:nanoseconds",
+            "kind": "wait",
+            "total": 2,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0,
+              "listproductssync": 2,
+              "getshippingquotesync": 0
+            },
+            "top": [
+              "System.Threading!Thread.StartCallback",
+              "System.Threading!PortableThreadPool.WorkerThread.WorkerThreadStart",
+              "System.Threading!ThreadPoolWorkQueue.Dispatch"
+            ]
+          },
+          {
+            "type": "gc:cpu:nanoseconds:cpu:nanoseconds",
+            "kind": "cpu",
+            "total": 2760000000,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0,
+              "listproductssync": 0,
+              "getshippingquotesync": 0
+            },
+            "top": [
+              ".NET",
+              "Garbage Collector"
+            ]
+          },
+          {
+            "type": "gc:cpu_samples:count:cpu:nanoseconds",
+            "kind": "cpu",
+            "total": 4,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0,
+              "listproductssync": 0,
+              "getshippingquotesync": 0
+            },
+            "top": [
+              ".NET",
+              "Garbage Collector"
+            ]
+          },
+          {
+            "type": "lock:lock_count:count:cpu:nanoseconds",
+            "kind": "wait",
+            "total": 6,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0,
+              "listproductssync": 2,
+              "getshippingquotesync": 0
+            },
+            "top": [
+              "System.Threading!Thread.StartCallback",
+              "System.Threading!PortableThreadPool.WorkerThread.WorkerThreadStart",
+              "System.Threading!ThreadPoolWorkQueue.Dispatch"
+            ]
+          },
+          {
+            "type": "lock:lock_time:nanoseconds:cpu:nanoseconds",
+            "kind": "wait",
+            "total": 481539,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0,
+              "listproductssync": 284499,
+              "getshippingquotesync": 0
+            },
+            "top": [
+              "System.Threading!Thread.StartCallback",
+              "System.Threading!PortableThreadPool.WorkerThread.WorkerThreadStart",
+              "System.Threading!ThreadPoolWorkQueue.Dispatch"
+            ]
+          },
+          {
+            "type": "memory:alloc_samples:count:space:bytes",
+            "kind": "memory",
+            "total": 5466577,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 5218462,
+              "savereceiptsync": 3499,
+              "listproducts": 25324,
+              "getshippingquote": 32337,
+              "listproductssync": 16100,
+              "getshippingquotesync": 57176
+            },
+            "top": [
+              "System.Threading!Thread.StartCallback",
+              "System.Threading!PortableThreadPool.WorkerThread.WorkerThreadStart",
+              "System.Threading!ThreadPoolWorkQueue.Dispatch"
+            ]
+          },
+          {
+            "type": "memory:alloc_size:bytes:space:bytes",
+            "kind": "memory",
+            "total": 766473399,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 747061200,
+              "savereceiptsync": 2189874,
+              "listproducts": 2049412,
+              "getshippingquote": 3484036,
+              "listproductssync": 1127008,
+              "getshippingquotesync": 3901143
+            },
+            "top": [
+              "System.Threading!Thread.StartCallback",
+              "System.Threading!PortableThreadPool.WorkerThread.WorkerThreadStart",
+              "System.Threading!ThreadPoolWorkQueue.Dispatch"
+            ]
+          },
+          {
+            "type": "memory:inuse_objects:count:space:bytes",
+            "kind": "memory",
+            "total": 5680201,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 5252660,
+              "savereceiptsync": 143,
+              "listproducts": 76400,
+              "getshippingquote": 3009,
+              "listproductssync": 20422,
+              "getshippingquotesync": 42534
+            },
+            "top": [
+              "System.Threading!Thread.StartCallback",
+              "System.Threading!PortableThreadPool.WorkerThread.WorkerThreadStart",
+              "System.Threading!ThreadPoolWorkQueue.Dispatch"
+            ]
+          },
+          {
+            "type": "memory:inuse_space:bytes:space:bytes",
+            "kind": "memory",
+            "total": 766143678,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 739873578,
+              "savereceiptsync": 588842,
+              "listproducts": 2309200,
+              "getshippingquote": 577695,
+              "listproductssync": 4758415,
+              "getshippingquotesync": 5913017
+            },
+            "top": [
+              "System.Threading!Thread.StartCallback",
+              "System.Threading!PortableThreadPool.WorkerThread.WorkerThreadStart",
+              "System.Threading!ThreadPoolWorkQueue.Dispatch"
+            ]
+          },
+          {
+            "type": "process_cpu:cpu:nanoseconds:cpu:nanoseconds",
+            "kind": "cpu",
+            "total": 14220000000,
+            "byTarget": {
+              "scoreorders": 8307000000,
+              "rendercatalogrows": 1557000000,
+              "savereceiptsync": 162000000,
+              "listproducts": 108000000,
+              "getshippingquote": 126000000,
+              "listproductssync": 288000000,
+              "getshippingquotesync": 135000000
+            },
+            "top": [
+              "System.Threading!Thread.StartCallback",
+              "System.Threading!PortableThreadPool.WorkerThread.WorkerThreadStart",
+              "System.Threading!ThreadPoolWorkQueue.Dispatch"
+            ]
+          },
+          {
+            "type": "process_cpu:cpu_samples:count:cpu:nanoseconds",
+            "kind": "cpu",
+            "total": 1580,
+            "byTarget": {
+              "scoreorders": 923,
+              "rendercatalogrows": 173,
+              "savereceiptsync": 18,
+              "listproducts": 12,
+              "getshippingquote": 14,
+              "listproductssync": 32,
+              "getshippingquotesync": 15
+            },
+            "top": [
+              "System.Threading!Thread.StartCallback",
+              "System.Threading!PortableThreadPool.WorkerThread.WorkerThreadStart",
+              "System.Threading!ThreadPoolWorkQueue.Dispatch"
+            ]
+          },
+          {
+            "type": "wall:wall:nanoseconds:cpu:nanoseconds",
+            "kind": "wait",
+            "total": 1134927674991,
+            "byTarget": {
+              "scoreorders": 8964691869,
+              "rendercatalogrows": 2466395170,
+              "savereceiptsync": 1055029876,
+              "listproducts": 39481292,
+              "getshippingquote": 38172667,
+              "listproductssync": 50347542283,
+              "getshippingquotesync": 101363612928
+            },
+            "top": [
+              "System.Threading!Thread.StartCallback",
+              "System.Threading!PortableThreadPool.WorkerThread.WorkerThreadStart",
+              "System.Threading!LowLevelLifoSemaphore.Wait"
+            ]
+          }
+        ],
+        "parca": [
+          {
+            "type": "parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-dotnet\"}",
+            "kind": "cpu",
+            "total": 22858585630,
+            "byTarget": {
+              "scoreorders": 8959595870,
+              "rendercatalogrows": 1959595940,
+              "savereceiptsync": 131313130,
+              "listproducts": 131313130,
+              "getshippingquote": 131313130,
+              "listproductssync": 282828280,
+              "getshippingquotesync": 333333330
+            }
+          },
+          {
+            "type": "parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-dotnet\"}",
+            "kind": "wait",
+            "total": 1645677100982,
+            "byTarget": {
+              "scoreorders": 80958621,
+              "rendercatalogrows": 651099499,
+              "savereceiptsync": 932266447,
+              "listproducts": 4644957,
+              "getshippingquote": 2414376,
+              "listproductssync": 46957745655,
+              "getshippingquotesync": 95870482217
+            }
+          }
+        ],
+        "coroot": [
+          {
+            "type": "ebpf:cpu:nanoseconds",
+            "kind": "cpu",
+            "total": 25200000000,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0,
+              "listproductssync": 0,
+              "getshippingquotesync": 0
+            },
+            "top": [
+              "fmod <- /memfd:doublemapper <- /memfd:doublemapper",
+              "fmod <- /memfd:doublemapper <- /memfd:doublemapper",
+              "/usr/share/dotnet/shared/Microsoft.NETCore.App/10.0.16/libcoreclr.so+559dec <- /usr/share/dotnet/shared/Microsoft.NETCor"
+            ]
+          },
+          {
+            "type": "ebpf:io_read:bytes",
+            "kind": "wait",
+            "total": 40960,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0,
+              "listproductssync": 0,
+              "getshippingquotesync": 0
+            },
+            "top": [
+              "fsync <- SystemNative_FSync <- /memfd:doublemapper",
+              "__pwrite64 <- pwrite64 <- SystemNative_PWrite"
+            ]
+          },
+          {
+            "type": "ebpf:io_time:nanoseconds",
+            "kind": "wait",
+            "total": 12369572491,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0,
+              "listproductssync": 0,
+              "getshippingquotesync": 0
+            },
+            "top": [
+              "fsync <- SystemNative_FSync <- /memfd:doublemapper",
+              "fsync <- SystemNative_FSync <- /memfd:doublemapper",
+              "fsync <- SystemNative_FSync <- /memfd:doublemapper"
+            ]
+          },
+          {
+            "type": "ebpf:io_write:bytes",
+            "kind": "wait",
+            "total": 6356992,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0,
+              "listproductssync": 0,
+              "getshippingquotesync": 0
+            },
+            "top": [
+              "fsync <- SystemNative_FSync <- /memfd:doublemapper",
+              "fsync <- SystemNative_FSync <- /memfd:doublemapper",
+              "fsync <- SystemNative_FSync <- /memfd:doublemapper"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "go",
+      "container": "tm-go",
+      "lang": "go",
+      "window": [
+        1797230821364,
+        1797230879413
+      ],
+      "counts": {
+        "POST /disk": 2148,
+        "POST /memory": 2246,
+        "GET /cpu": 2128,
+        "GET /db": 3625,
+        "GET /net": 3570
+      },
+      "errors": {},
+      "stats": {
+        "getShippingQuote": {
+          "calls": 3570,
+          "totalMs": 216933.2159999994
+        },
+        "listProducts": {
+          "calls": 3625,
+          "totalMs": 111503.34400000017
+        },
+        "renderCatalogRows": {
+          "calls": 2246,
+          "totalMs": 4311.27199999999
+        },
+        "saveReceiptSync": {
+          "calls": 2148,
+          "totalMs": 2211.358
+        },
+        "scoreOrders": {
+          "calls": 2128,
+          "totalMs": 18409.169999999947
+        }
+      },
+      "types": {
+        "pyroscope": [
+          "block:contentions:count:contentions:count",
+          "block:delay:nanoseconds:contentions:count",
+          "goroutine:goroutine:count:goroutine:count",
+          "memory:alloc_objects:count:space:bytes",
+          "memory:alloc_space:bytes:space:bytes",
+          "memory:inuse_objects:count:space:bytes",
+          "memory:inuse_space:bytes:space:bytes",
+          "mutex:contentions:count:contentions:count",
+          "mutex:delay:nanoseconds:contentions:count",
+          "process_cpu:cpu:nanoseconds:cpu:nanoseconds",
+          "process_cpu:samples:count:cpu:nanoseconds"
+        ],
+        "parca": [
+          "parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-go\"}",
+          "parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-go\"}",
+          "memory:inuse_space:bytes:space:bytes{job=\"tm-go\"}",
+          "memory:alloc_objects:count:space:bytes{job=\"tm-go\"}",
+          "memory:alloc_space:bytes:space:bytes{job=\"tm-go\"}",
+          "memory:inuse_objects:count:space:bytes{job=\"tm-go\"}"
+        ],
+        "coroot": [
+          "ebpf:cpu:nanoseconds",
+          "ebpf:io_time:nanoseconds",
+          "ebpf:io_write:bytes",
+          "go_runtime:heap_alloc_objects:count",
+          "go_runtime:heap_inuse_objects:count",
+          "ebpf:io_read:bytes",
+          "go_runtime:heap_alloc_space:bytes",
+          "go_runtime:heap_inuse_space:bytes"
+        ]
+      },
+      "spans": [
+        {
+          "name": "GET",
+          "kind": "SPAN_KIND_CLIENT",
+          "n": "3342",
+          "avgMs": 60.547918926092166,
+          "attrs": {
+            "http.url": "http://192.168.176.4:8080/quote?items=3",
+            "http.method": "GET",
+            "http.status_code": "200",
+            "net.peer.name": "192.168.176.4",
+            "net.peer.port": "8080",
+            "otel.scope.name": "coroot-node-agent",
+            "otel.scope.version": "1.38.3"
+          }
+        },
+        {
+          "name": "query",
+          "kind": "SPAN_KIND_CLIENT",
+          "n": "2446",
+          "avgMs": 30.527797624284545,
+          "attrs": {
+            "db.system": "postgresql",
+            "db.statement": "SELECT p.id, p.name, p.price_cents, p.stock, p.description FROM products p, (SELECT pg_sleep(0.03)) s ORDER BY p.id LIMIT 200",
+            "net.peer.name": "192.168.176.2",
+            "net.peer.port": "5432",
+            "otel.scope.name": "coroot-node-agent",
+            "otel.scope.version": "1.38.3"
+          }
+        },
+        {
+          "name": "POST",
+          "kind": "SPAN_KIND_CLIENT",
+          "n": "24",
+          "avgMs": 95.18001045833333,
+          "attrs": {
+            "http.url": "http://192.168.176.3:4040/ingest?aggregationType=average&from=1797230815115434870&name=tm-go%7B__session_id__%3D1082cd8226dc8771%2Cotel.scope.name%3Dcom.grafana.pyroscope%2Fgo%2Cotel.scope.version%3Dv1.5.0%2Cprocess.runtime.name%3Dgo%2Cprocess.runtime.version%3Dgo1.27.5%7D&sampleRate=0&spyName=gospy&units=goroutines&until=1797230825115510314",
+            "http.method": "POST",
+            "http.status_code": "200",
+            "net.peer.name": "192.168.176.3",
+            "net.peer.port": "4040",
+            "otel.scope.name": "coroot-node-agent",
+            "otel.scope.version": "1.38.3"
+          }
+        }
+      ],
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 2128,
+            "totalMs": 18409.169999999947
+          },
+          "pyroscope": {
+            "verdict": "y",
+            "evidence": "67% of the app's CPU (process_cpu:cpu:nanoseconds:cpu:nanoseconds)",
+            "share": 0.6664148092179826
+          },
+          "parca": {
+            "verdict": "y",
+            "evidence": "64% of the app's CPU (parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-go\"})",
+            "share": 0.6397565922920893
+          },
+          "coroot": {
+            "verdict": "y",
+            "evidence": "59% of the app's CPU (ebpf:cpu:nanoseconds)",
+            "share": 0.5886524822695035
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "calls": 2246,
+            "totalMs": 4311.27199999999
+          },
+          "pyroscope": {
+            "verdict": "y",
+            "evidence": "96% of memory:inuse_objects:count:space:bytes",
+            "share": 0.9585427646239708
+          },
+          "parca": {
+            "verdict": "y",
+            "evidence": "96% of memory:inuse_objects:count:space:bytes{job=\"tm-go\"}",
+            "share": 0.9619946315531773
+          },
+          "coroot": {
+            "verdict": "y",
+            "evidence": "92% of go_runtime:heap_inuse_objects:count",
+            "share": 0.9169675090252708
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 2148,
+            "totalMs": 2211.358
+          },
+          "pyroscope": {
+            "verdict": "n",
+            "evidence": "0% of the true 2211 ms (block:contentions:count:contentions:count)",
+            "ratio": 0
+          },
+          "parca": {
+            "verdict": "y",
+            "evidence": "65% of the true 2211 ms (parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-go\"})",
+            "ratio": 0.6520447308848228
+          },
+          "coroot": {
+            "verdict": "y",
+            "evidence": "22% of the true 2211 ms (ebpf:io_time:nanoseconds)",
+            "ratio": 0.21974378684952864
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 3625,
+            "totalMs": 111503.34400000017
+          },
+          "pyroscope": {
+            "verdict": "n",
+            "evidence": "0% of the true 111503 ms (mutex:delay:nanoseconds:contentions:count)",
+            "ratio": 1.6815639179395345e-8
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "0% of the true 111503 ms (parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-go\"})",
+            "ratio": 0.00003434685331051591
+          },
+          "coroot": {
+            "verdict": "p",
+            "evidence": "per service only: 2446 \"query\" calls traced, avg 30.5 ms (no function)",
+            "ratio": 0
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "calls": 3570,
+            "totalMs": 216933.2159999994
+          },
+          "pyroscope": {
+            "verdict": "y",
+            "evidence": "100% of the true 216933 ms (block:delay:nanoseconds:contentions:count)",
+            "ratio": 0.999011721381573
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "0% of the true 216933 ms (parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-go\"})",
+            "ratio": 0.0000035450541608160276
+          },
+          "coroot": {
+            "verdict": "p",
+            "evidence": "per service only: 3342 \"GET\" calls traced, avg 60.5 ms (no function)",
+            "ratio": 0
+          }
+        }
+      },
+      "raw": {
+        "pyroscope": [
+          {
+            "type": "block:contentions:count:contentions:count",
+            "kind": "wait",
+            "total": 34855,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 11510
+            },
+            "top": [
+              "net/http.(*Server).Serve.gowrap3",
+              "net/http.(*conn).serve",
+              "runtime.selectgo"
+            ]
+          },
+          {
+            "type": "block:delay:nanoseconds:contentions:count",
+            "kind": "wait",
+            "total": 1021867971887,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 216718825541
+            },
+            "top": [
+              "runtime.selectgo",
+              "net/http.(*Transport).dialConn.gowrap3",
+              "net/http.(*persistConn).writeLoop"
+            ]
+          },
+          {
+            "type": "goroutine:goroutine:count:goroutine:count",
+            "kind": "other",
+            "total": 243,
+            "byTarget": {
+              "scoreorders": 1,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 1,
+              "listproducts": 9,
+              "getshippingquote": 29
+            },
+            "top": [
+              "runtime.gopark",
+              "internal/poll.(*pollDesc).waitRead",
+              "internal/poll.(*pollDesc).wait"
+            ]
+          },
+          {
+            "type": "memory:alloc_objects:count:space:bytes",
+            "kind": "memory",
+            "total": 59763183,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 53055252,
+              "savereceiptsync": 5461,
+              "listproducts": 6132552,
+              "getshippingquote": 160622
+            },
+            "top": [
+              "net/http.(*conn).serve",
+              "net/http.serverHandler.ServeHTTP",
+              "net/http.(*ServeMux).ServeHTTP"
+            ]
+          },
+          {
+            "type": "memory:alloc_space:bytes:space:bytes",
+            "kind": "memory",
+            "total": 2495110676,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 2237177193,
+              "savereceiptsync": 524336,
+              "listproducts": 157294312,
+              "getshippingquote": 15209515
+            },
+            "top": [
+              "net/http.(*conn).serve",
+              "net/http.serverHandler.ServeHTTP",
+              "net/http.(*ServeMux).ServeHTTP"
+            ]
+          },
+          {
+            "type": "memory:inuse_objects:count:space:bytes",
+            "kind": "memory",
+            "total": 5880807,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 5637005,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0
+            },
+            "top": [
+              "net/http.(*conn).serve",
+              "net/http.serverHandler.ServeHTTP",
+              "net/http.(*ServeMux).ServeHTTP"
+            ]
+          },
+          {
+            "type": "memory:inuse_space:bytes:space:bytes",
+            "kind": "memory",
+            "total": 497630301,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 454133720,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0
+            },
+            "top": [
+              "net/http.(*conn).serve",
+              "net/http.serverHandler.ServeHTTP",
+              "net/http.(*ServeMux).ServeHTTP"
+            ]
+          },
+          {
+            "type": "mutex:contentions:count:contentions:count",
+            "kind": "wait",
+            "total": 620,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 60,
+              "savereceiptsync": 0,
+              "listproducts": 5,
+              "getshippingquote": 5
+            },
+            "top": [
+              "runtime.unlock",
+              "runtime.systemstack",
+              "runtime.schedule"
+            ]
+          },
+          {
+            "type": "mutex:delay:nanoseconds:contentions:count",
+            "kind": "wait",
+            "total": 34620765,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 1757710,
+              "savereceiptsync": 0,
+              "listproducts": 1875,
+              "getshippingquote": 290210
+            },
+            "top": [
+              "runtime.unlock",
+              "runtime.schedule",
+              "runtime.findRunnable"
+            ]
+          },
+          {
+            "type": "process_cpu:cpu:nanoseconds:cpu:nanoseconds",
+            "kind": "cpu",
+            "total": 26470000000,
+            "byTarget": {
+              "scoreorders": 17640000000,
+              "rendercatalogrows": 4270000000,
+              "savereceiptsync": 130000000,
+              "listproducts": 490000000,
+              "getshippingquote": 70000000
+            },
+            "top": [
+              "net/http.(*conn).serve",
+              "net/http.serverHandler.ServeHTTP",
+              "net/http.(*ServeMux).ServeHTTP"
+            ]
+          },
+          {
+            "type": "process_cpu:samples:count:cpu:nanoseconds",
+            "kind": "cpu",
+            "total": 2647,
+            "byTarget": {
+              "scoreorders": 1764,
+              "rendercatalogrows": 427,
+              "savereceiptsync": 13,
+              "listproducts": 49,
+              "getshippingquote": 7
+            },
+            "top": [
+              "net/http.(*conn).serve",
+              "net/http.serverHandler.ServeHTTP",
+              "net/http.(*ServeMux).ServeHTTP"
+            ]
+          }
+        ],
+        "parca": [
+          {
+            "type": "parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-go\"}",
+            "kind": "cpu",
+            "total": 24898989650,
+            "byTarget": {
+              "scoreorders": 15929292770,
+              "rendercatalogrows": 3535353500,
+              "savereceiptsync": 181818180,
+              "listproducts": 616161610,
+              "getshippingquote": 131313130
+            }
+          },
+          {
+            "type": "parca_agent:wallclock:nanoseconds:samples:count:delta{container=\"tm-go\"}",
+            "kind": "wait",
+            "total": 668432069738,
+            "byTarget": {
+              "scoreorders": 235773049,
+              "rendercatalogrows": 40349747,
+              "savereceiptsync": 1441904332,
+              "listproducts": 3829789,
+              "getshippingquote": 769040
+            }
+          },
+          {
+            "type": "memory:inuse_space:bytes:space:bytes{job=\"tm-go\"}",
+            "kind": "memory",
+            "total": 543823841,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 501378910,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0
+            }
+          },
+          {
+            "type": "memory:alloc_objects:count:space:bytes{job=\"tm-go\"}",
+            "kind": "memory",
+            "total": 744871803,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 702615294,
+              "savereceiptsync": 16383,
+              "listproducts": 32076924,
+              "getshippingquote": 829959
+            }
+          },
+          {
+            "type": "memory:alloc_space:bytes:space:bytes{job=\"tm-go\"}",
+            "kind": "memory",
+            "total": 36626080674,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 30116247161,
+              "savereceiptsync": 1573008,
+              "listproducts": 826319568,
+              "getshippingquote": 70823834
+            }
+          },
+          {
+            "type": "memory:inuse_objects:count:space:bytes{job=\"tm-go\"}",
+            "kind": "memory",
+            "total": 6404832,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 6161414,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0
+            }
+          }
+        ],
+        "coroot": [
+          {
+            "type": "ebpf:cpu:nanoseconds",
+            "kind": "cpu",
+            "total": 25380000000,
+            "byTarget": {
+              "scoreorders": 14940000000,
+              "rendercatalogrows": 3510000000,
+              "savereceiptsync": 100000000,
+              "listproducts": 590000000,
+              "getshippingquote": 150000000
+            },
+            "top": [
+              "math.ldexp <- main.scoreOrders <- main.main.func1",
+              "math.mod <- main.scoreOrders <- main.main.func1",
+              "math.frexp <- main.scoreOrders <- main.main.func1"
+            ]
+          },
+          {
+            "type": "ebpf:io_time:nanoseconds",
+            "kind": "wait",
+            "total": 485932181,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 485932181,
+              "listproducts": 0,
+              "getshippingquote": 0
+            },
+            "top": [
+              "internal/runtime/syscall/linux.Syscall6 <- syscall.Syscall <- syscall.Fsync"
+            ]
+          },
+          {
+            "type": "ebpf:io_write:bytes",
+            "kind": "wait",
+            "total": 12091392,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 12091392,
+              "listproducts": 0,
+              "getshippingquote": 0
+            },
+            "top": [
+              "internal/runtime/syscall/linux.Syscall6 <- syscall.Syscall <- syscall.Fsync"
+            ]
+          },
+          {
+            "type": "go_runtime:heap_alloc_objects:count",
+            "kind": "memory",
+            "total": 13710,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 11608,
+              "savereceiptsync": 0,
+              "listproducts": 325,
+              "getshippingquote": 1
+            },
+            "top": [
+              "runtime.mallocgc <- runtime.slicebytetostring <- fmt.Sprintf",
+              "runtime.mallocgc <- runtime.convT64 <- main.renderCatalogRows",
+              "runtime.mallocgc <- runtime.makeslice <- main.renderCatalogRows"
+            ]
+          },
+          {
+            "type": "go_runtime:heap_inuse_objects:count",
+            "kind": "memory",
+            "total": 277,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 254,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0
+            },
+            "top": [
+              "runtime.mallocgc <- runtime.slicebytetostring <- fmt.Sprintf",
+              "runtime.mallocgc <- runtime.makeslice <- main.renderCatalogRows",
+              "runtime.mallocgcSmallNoScanSC6 <- runtime.mallocgc <- runtime.slicebytetostring"
+            ]
+          },
+          {
+            "type": "ebpf:io_read:bytes",
+            "kind": "wait",
+            "total": 4096,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 4096,
+              "listproducts": 0,
+              "getshippingquote": 0
+            },
+            "top": [
+              "internal/runtime/syscall/linux.Syscall6 <- syscall.Syscall <- syscall.Fsync"
+            ]
+          },
+          {
+            "type": "go_runtime:heap_alloc_space:bytes",
+            "kind": "memory",
+            "total": 46,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 40,
+              "savereceiptsync": 0,
+              "listproducts": 4,
+              "getshippingquote": 0
+            },
+            "top": [
+              "runtime.mallocgc <- runtime.slicebytetostring <- fmt.Sprintf",
+              "runtime.mallocgc <- runtime.makeslice <- main.renderCatalogRows",
+              "runtime.mallocgc <- runtime.convT64 <- main.renderCatalogRows"
+            ]
+          },
+          {
+            "type": "go_runtime:heap_inuse_space:bytes",
+            "kind": "memory",
+            "total": 46,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 40,
+              "savereceiptsync": 0,
+              "listproducts": 4,
+              "getshippingquote": 0
+            },
+            "top": [
+              "runtime.mallocgc <- runtime.slicebytetostring <- fmt.Sprintf",
+              "runtime.mallocgc <- runtime.makeslice <- main.renderCatalogRows",
+              "runtime.mallocgc <- runtime.convT64 <- main.renderCatalogRows"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "rust",
+      "container": "tm-rust",
+      "lang": "rust",
+      "window": [
+        1797230869169,
+        1797230927228
+      ],
+      "counts": {
+        "POST /disk": 1017,
+        "POST /memory": 1019,
+        "GET /db": 1820,
+        "GET /db-async": 1710,
+        "GET /cpu": 1052,
+        "GET /net": 1786,
+        "GET /net-async": 1813
+      },
+      "errors": {},
+      "stats": {
+        "get_shipping_quote": {
+          "calls": 1786,
+          "totalMs": 109277.86085599998
+        },
+        "get_shipping_quote_async": {
+          "calls": 1813,
+          "totalMs": 110485.54532999967
+        },
+        "list_products": {
+          "calls": 1820,
+          "totalMs": 56933.68085199994
+        },
+        "list_products_async": {
+          "calls": 1710,
+          "totalMs": 53649.01979200004
+        },
+        "render_catalog_rows": {
+          "calls": 1019,
+          "totalMs": 3464.549516000004
+        },
+        "save_receipt_sync": {
+          "calls": 1017,
+          "totalMs": 1329.1845250000008
+        },
+        "score_orders": {
+          "calls": 1052,
+          "totalMs": 7560.154581000002
+        }
+      },
+      "types": {
+        "pyroscope": [
+          "memory:inuse_space:bytes:space:bytes",
+          "process_cpu:cpu:nanoseconds:cpu:nanoseconds"
+        ],
+        "parca": [],
+        "coroot": [
+          "ebpf:cpu:nanoseconds",
+          "ebpf:io_read:bytes",
+          "ebpf:io_time:nanoseconds",
+          "ebpf:io_write:bytes"
+        ]
+      },
+      "spans": [
+        {
+          "name": "query",
+          "kind": "SPAN_KIND_CLIENT",
+          "n": "5264",
+          "avgMs": 20.657884219224922,
+          "attrs": {
+            "db.system": "postgresql",
+            "db.statement": "PREPARE s1788 AS SELECT p.id, p.name, p.price_cents, p.stock, p.description FROM products p, (SELECT pg_sleep(0.03)) s ORDER BY p.id LIMIT 200",
+            "net.peer.name": "192.168.176.2",
+            "net.peer.port": "5432",
+            "otel.scope.name": "coroot-node-agent",
+            "otel.scope.version": "1.38.3"
+          }
+        },
+        {
+          "name": "GET",
+          "kind": "SPAN_KIND_CLIENT",
+          "n": "3594",
+          "avgMs": 60.59947464023372,
+          "attrs": {
+            "http.url": "http://192.168.176.4:8080/quote?items=3",
+            "http.method": "GET",
+            "http.status_code": "200",
+            "net.peer.name": "192.168.176.4",
+            "net.peer.port": "8080",
+            "otel.scope.name": "coroot-node-agent",
+            "otel.scope.version": "1.38.3"
+          }
+        },
+        {
+          "name": "POST",
+          "kind": "SPAN_KIND_CLIENT",
+          "n": "12",
+          "avgMs": 85.34799316666667,
+          "attrs": {
+            "http.url": "http://192.168.176.3:4040/push.v1.PusherService/Push",
+            "http.method": "POST",
+            "http.status_code": "200",
+            "net.peer.name": "192.168.176.3",
+            "net.peer.port": "4040",
+            "otel.scope.name": "coroot-node-agent",
+            "otel.scope.version": "1.38.3"
+          }
+        }
+      ],
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 1052,
+            "totalMs": 7560.154581000002
+          },
+          "pyroscope": {
+            "verdict": "y",
+            "evidence": "51% of the app's CPU (process_cpu:cpu:nanoseconds:cpu:nanoseconds)",
+            "share": 0.5136425648021828
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no cpu profile"
+          },
+          "coroot": {
+            "verdict": "n",
+            "evidence": "0% of the app's CPU (ebpf:cpu:nanoseconds)",
+            "share": 0
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "calls": 1019,
+            "totalMs": 3464.549516000004
+          },
+          "pyroscope": {
+            "verdict": "y",
+            "evidence": "34% of memory:inuse_space:bytes:space:bytes",
+            "share": 0.344519362603369
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "coroot": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 1017,
+            "totalMs": 1329.1845250000008
+          },
+          "pyroscope": {
+            "verdict": "n",
+            "evidence": "no wait profile"
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no wait profile"
+          },
+          "coroot": {
+            "verdict": "n",
+            "evidence": "0% of the true 1329 ms (ebpf:io_read:bytes)",
+            "ratio": 0
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 1820,
+            "totalMs": 56933.68085199994
+          },
+          "pyroscope": {
+            "verdict": "n",
+            "evidence": "no wait profile"
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no wait profile"
+          },
+          "coroot": {
+            "verdict": "p",
+            "evidence": "per service only: 5264 \"query\" calls traced, avg 20.7 ms (no function)",
+            "ratio": 0.000006476834001978053
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "calls": 1786,
+            "totalMs": 109277.86085599998
+          },
+          "pyroscope": {
+            "verdict": "n",
+            "evidence": "no wait profile"
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no wait profile"
+          },
+          "coroot": {
+            "verdict": "p",
+            "evidence": "per service only: 3594 \"GET\" calls traced, avg 60.6 ms (no function)",
+            "ratio": 0
+          }
+        },
+        "db-async": {
+          "fn": "listProductsAsync",
+          "truth": {
+            "calls": 1710,
+            "totalMs": 53649.01979200004
+          },
+          "pyroscope": {
+            "verdict": "n",
+            "evidence": "no wait profile"
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no wait profile"
+          },
+          "coroot": {
+            "verdict": "p",
+            "evidence": "per service only: 5264 \"query\" calls traced, avg 20.7 ms (no function)",
+            "ratio": 0.000009190139948717584
+          }
+        },
+        "net-async": {
+          "fn": "getShippingQuoteAsync",
+          "truth": {
+            "calls": 1813,
+            "totalMs": 110485.54532999967
+          },
+          "pyroscope": {
+            "verdict": "n",
+            "evidence": "no wait profile"
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no wait profile"
+          },
+          "coroot": {
+            "verdict": "p",
+            "evidence": "per service only: 3594 \"GET\" calls traced, avg 60.6 ms (no function)",
+            "ratio": 0
+          }
+        }
+      },
+      "raw": {
+        "pyroscope": [
+          {
+            "type": "memory:inuse_space:bytes:space:bytes",
+            "kind": "memory",
+            "total": 1265645535,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 436039393,
+              "savereceiptsync": 0,
+              "listproducts": 7447064,
+              "getshippingquote": 4742722,
+              "listproductsasync": 1057814,
+              "getshippingquoteasync": 0
+            },
+            "top": [
+              "prof_alloc_prep",
+              "_rjem_je_prof_tctx_create",
+              "_rjem_je_prof_backtrace"
+            ]
+          },
+          {
+            "type": "process_cpu:cpu:nanoseconds:cpu:nanoseconds",
+            "kind": "cpu",
+            "total": 14660000000,
+            "byTarget": {
+              "scoreorders": 7530000000,
+              "rendercatalogrows": 3000000000,
+              "savereceiptsync": 140000000,
+              "listproducts": 510000000,
+              "getshippingquote": 550000000,
+              "listproductsasync": 550000000,
+              "getshippingquoteasync": 280000000
+            },
+            "top": [
+              "fmod",
+              "compiler_builtins::math::full_availability::fmod",
+              "<std::sys::thread::unix::Thread>::new::thread_start"
+            ]
+          }
+        ],
+        "parca": [],
+        "coroot": [
+          {
+            "type": "ebpf:cpu:nanoseconds",
+            "kind": "cpu",
+            "total": 14810000000,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 770000000,
+              "getshippingquote": 0,
+              "listproductsasync": 670000000,
+              "getshippingquoteasync": 110000000
+            },
+            "top": [
+              "compiler_builtins::math::libm_math::fmod::fmod <- fmod <- tm_rust::handle",
+              "/usr/lib/aarch64-linux-gnu/libc.so.6+9d15c <- <i32 <- core::fmt::write",
+              "tm_rust::handle <- tm_rust::main::{closure#4}::{closure#0} <- std::thread::lifecycle::spawn_unchecked::<tm_rust::main::{"
+            ]
+          },
+          {
+            "type": "ebpf:io_read:bytes",
+            "kind": "wait",
+            "total": 7180288,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 8192,
+              "getshippingquote": 0,
+              "listproductsasync": 8192,
+              "getshippingquoteasync": 0
+            },
+            "top": [
+              "fsync <- <std::fs::File>::sync_all <- tm_rust::handle",
+              "gimli::leb128::read::unsigned::<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>> <- <addr2line::f",
+              "<gimli::read::dwarf::Dwarf<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>>::attr_string <- addr"
+            ]
+          },
+          {
+            "type": "ebpf:io_time:nanoseconds",
+            "kind": "wait",
+            "total": 2158694624,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 368750,
+              "getshippingquote": 0,
+              "listproductsasync": 493042,
+              "getshippingquoteasync": 0
+            },
+            "top": [
+              "fsync <- <std::fs::File>::sync_all <- tm_rust::handle",
+              "close <- prof_dump <- _rjem_je_prof_mdump_impl",
+              "close <- prof_dump <- _rjem_je_prof_mdump_impl"
+            ]
+          },
+          {
+            "type": "ebpf:io_write:bytes",
+            "kind": "wait",
+            "total": 8359936,
+            "byTarget": {
+              "scoreorders": 0,
+              "rendercatalogrows": 0,
+              "savereceiptsync": 0,
+              "listproducts": 0,
+              "getshippingquote": 0,
+              "listproductsasync": 0,
+              "getshippingquoteasync": 0
+            },
+            "top": [
+              "fsync <- <std::fs::File>::sync_all <- tm_rust::handle",
+              "close <- prof_dump <- _rjem_je_prof_mdump_impl",
+              "close <- prof_dump <- _rjem_je_prof_mdump_impl"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

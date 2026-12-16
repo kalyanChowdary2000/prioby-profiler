@@ -1,0 +1,13 @@
+bun: 45 s of load on /db /net /disk… 9874 calls, 0 errors
+waiting 30 s for the collector (10 s flush) and the Parca agent to upload…
+
+bun (Bun)
+┌────────────────────────┬────────────────────────────────────────────────────────────────────┬────────────────────────────────────────┬────────────────────────────────────────────────────┬───────────────────────────────┐
+│ (index)                │ fwcollector                                                        │ stock Parca                            │ raw eBPF                                           │ fsync calls (fn / app / true) │
+├────────────────────────┼────────────────────────────────────────────────────────────────────┼────────────────────────────────────────┼────────────────────────────────────────────────────┼───────────────────────────────┤
+│ db (listProducts)      │ '! per app only: 3870 calls to port 5432 timed, 121099 ms in all ' │ '✕ 0% of the true 121844 ms (off-CPU)' │ '! per service only: 2987 calls to port 5432 time' │                               │
+│ net (getShippingQuote) │ '! per app only: 3763 calls to port 8080 timed, 229442 ms in all ' │ '✕ 0% of the true 230150 ms (off-CPU)' │ '! per service only: 2973 calls to port 8080 time' │                               │
+│ disk (saveReceiptSync) │ '✕ 0% of the true 1962 ms (fsync timing)'                          │ '✕ 0% of the true 1962 ms (off-CPU)'   │ '✕ 0% of the true 1932 ms (raw: off-CPU wait) [ru' │ '0 / 2265 / 2265'             │
+└────────────────────────┴────────────────────────────────────────────────────────────────────┴────────────────────────────────────────┴────────────────────────────────────────────────────┴───────────────────────────────┘
+
+saved lab/tool-matrix/results/fw-2026-12-15T05-12-02-140Z.json

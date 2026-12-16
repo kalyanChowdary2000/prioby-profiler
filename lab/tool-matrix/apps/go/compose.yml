@@ -1,0 +1,8 @@
+services:
+  app:
+    build: .
+    container_name: tm-go
+    ports: ["9103:8080"]
+    networks: [toolmatrix]
+networks:
+  toolmatrix: { external: true }

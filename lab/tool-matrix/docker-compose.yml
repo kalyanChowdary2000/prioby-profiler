@@ -1,0 +1,24 @@
+# Shared base for the tool-matrix lab: database, shipping service, Pyroscope server, one network.
+# Each language app lives in apps/<lang>/ with its own compose file that joins the "toolmatrix" network.
+name: toolmatrix
+services:
+  db:
+    image: postgres:16
+    container_name: tm-db
+    environment: { POSTGRES_PASSWORD: shop, POSTGRES_DB: shop }
+    volumes: ["./base/init.sql:/docker-entrypoint-initdb.d/init.sql:ro"]
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "postgres"], interval: 2s, retries: 30 }
+    networks: [toolmatrix]
+  shipping:
+    image: node:24-slim
+    container_name: tm-shipping
+    command: ["node", "/srv/shipping.mjs"]
+    volumes: ["./base:/srv:ro"]
+    networks: [toolmatrix]
+  pyroscope:
+    image: grafana/pyroscope:latest
+    container_name: tm-pyroscope
+    ports: ["4040:4040"]
+    networks: [toolmatrix]
+networks:
+  toolmatrix: { name: toolmatrix }

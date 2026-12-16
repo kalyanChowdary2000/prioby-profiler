@@ -1,0 +1,24 @@
+== resource use during 45 s of load on tm-go-plain + tm-dotnet-plain (docker stats every ~5 s)
+fwcollector 5.74% 214.2MiB / 23.43GiB
+parca-lab-parca-agent-1 28.27% 454.4MiB / 23.43GiB
+fwcollector 4.35% 215.2MiB / 23.43GiB
+parca-lab-parca-agent-1 22.67% 477.7MiB / 23.43GiB
+fwcollector 3.92% 226.1MiB / 23.43GiB
+parca-lab-parca-agent-1 15.29% 482.2MiB / 23.43GiB
+fwcollector 8.56% 227.7MiB / 23.43GiB
+parca-lab-parca-agent-1 8.41% 482.1MiB / 23.43GiB
+fwcollector 4.79% 225MiB / 23.43GiB
+parca-lab-parca-agent-1 13.90% 481.9MiB / 23.43GiB
+fwcollector 4.77% 225.5MiB / 23.43GiB
+parca-lab-parca-agent-1 11.63% 482MiB / 23.43GiB
+fwcollector 4.97% 224.8MiB / 23.43GiB
+parca-lab-parca-agent-1 11.93% 482.5MiB / 23.43GiB
+== request rate, collector off/on (30 s each, 8 workers)
+round=1 collector=off app=tm-go-plain calls=7451
+round=1 collector=off app=tm-dotnet-plain calls=7596
+round=1 collector=on app=tm-go-plain calls=7506
+round=1 collector=on app=tm-dotnet-plain calls=7628
+round=2 collector=off app=tm-go-plain calls=7524
+round=2 collector=off app=tm-dotnet-plain calls=7466
+round=2 collector=on app=tm-go-plain calls=7585
+round=2 collector=on app=tm-dotnet-plain calls=7667

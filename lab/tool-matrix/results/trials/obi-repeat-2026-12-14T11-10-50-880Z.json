@@ -1,0 +1,307 @@
+{
+ "seconds": 45,
+ "obi": "otel/ebpf-instrument:v1.0.1",
+ "results": [
+  {
+   "name": "node",
+   "window": [
+    1797246455936,
+    1797246500983
+   ],
+   "counts": {
+    "GET /db": 3790,
+    "GET /net": 3741
+   },
+   "errors": {},
+   "stats": {
+    "listProducts": {
+     "calls": 3790,
+     "totalMs": 121368.34314099536
+    },
+    "getShippingQuote": {
+     "calls": 3741,
+     "totalMs": 232403.79994600825
+    }
+   },
+   "servers": 7531,
+   "cells": {
+    "db": {
+     "fn": "listProducts",
+     "path": "/db",
+     "truth": {
+      "calls": 3790,
+      "totalMs": 121368.34314099536
+     },
+     "verdict": "p",
+     "evidence": "per endpoint: 3790 calls linked to /db, 99% of the true 121368 ms",
+     "linked": {
+      "n": 3790,
+      "ms": 119709.90900000004
+     },
+     "all": {
+      "n": 3790,
+      "ms": 119709.90900000004
+     },
+     "statement": "SELECT p.id, p.name, p.price_cents, p.stock, p.description FROM products p, (SEL"
+    },
+    "net": {
+     "fn": "getShippingQuote",
+     "path": "/net",
+     "truth": {
+      "calls": 3741,
+      "totalMs": 232403.79994600825
+     },
+     "verdict": "p",
+     "evidence": "per endpoint: 3741 calls linked to /net, 99% of the true 232404 ms",
+     "linked": {
+      "n": 3741,
+      "ms": 230700.5709999997
+     },
+     "all": {
+      "n": 3741,
+      "ms": 230700.5709999997
+     },
+     "statement": null
+    }
+   }
+  },
+  {
+   "name": "python",
+   "window": [
+    1797246501288,
+    1797246546339
+   ],
+   "counts": {
+    "GET /db": 1865,
+    "GET /db-async": 1763,
+    "GET /net": 1833,
+    "GET /net-async": 1889
+   },
+   "errors": {},
+   "stats": {
+    "list_products": {
+     "calls": 1865,
+     "totalMs": 63896.43862100086
+    },
+    "list_products_async": {
+     "calls": 1763,
+     "totalMs": 61557.90795500231
+    },
+    "get_shipping_quote": {
+     "calls": 1833,
+     "totalMs": 111668.55258499742
+    },
+    "get_shipping_quote_async": {
+     "calls": 1889,
+     "totalMs": 116720.24733100098
+    }
+   },
+   "servers": 7350,
+   "cells": {
+    "db": {
+     "fn": "listProducts",
+     "path": "/db",
+     "truth": {
+      "calls": 1865,
+      "totalMs": 63896.43862100086
+     },
+     "verdict": "p",
+     "evidence": "per endpoint: 1865 calls linked to /db, 90% of the true 63896 ms",
+     "linked": {
+      "n": 1865,
+      "ms": 57353.262000000155
+     },
+     "all": {
+      "n": 3628,
+      "ms": 111459.01399999994
+     },
+     "statement": "SELECT p.id, p.name, p.price_cents, p.stock, p.description FROM products p, (SEL"
+    },
+    "net": {
+     "fn": "getShippingQuote",
+     "path": "/net",
+     "truth": {
+      "calls": 1833,
+      "totalMs": 111668.55258499742
+     },
+     "verdict": "p",
+     "evidence": "per endpoint: 1833 calls linked to /net, 99% of the true 111669 ms",
+     "linked": {
+      "n": 1833,
+      "ms": 110953.80699999991
+     },
+     "all": {
+      "n": 3722,
+      "ms": 225426.67500000028
+     },
+     "statement": null
+    },
+    "db-async": {
+     "fn": "listProductsAsync",
+     "path": "/db-async",
+     "truth": {
+      "calls": 1763,
+      "totalMs": 61557.90795500231
+     },
+     "verdict": "p",
+     "evidence": "per endpoint: 1744 calls linked to /db-async, 87% of the true 61558 ms",
+     "linked": {
+      "n": 1744,
+      "ms": 53521.50400000004
+     },
+     "all": {
+      "n": 3628,
+      "ms": 111459.01399999994
+     },
+     "statement": "SELECT p.id, p.name, p.price_cents, p.stock, p.description FROM products p, (SEL"
+    },
+    "net-async": {
+     "fn": "getShippingQuoteAsync",
+     "path": "/net-async",
+     "truth": {
+      "calls": 1889,
+      "totalMs": 116720.24733100098
+     },
+     "verdict": "p",
+     "evidence": "per endpoint: 1855 calls linked to /net-async, 96% of the true 116720 ms",
+     "linked": {
+      "n": 1855,
+      "ms": 112405.84900000002
+     },
+     "all": {
+      "n": 3722,
+      "ms": 225426.67500000028
+     },
+     "statement": null
+    }
+   }
+  },
+  {
+   "name": "ruby",
+   "window": [
+    1797246546678,
+    1797246591759
+   ],
+   "counts": {
+    "GET /db": 2012,
+    "GET /net": 2109
+   },
+   "errors": {},
+   "stats": {
+    "list_products": {
+     "calls": 2012,
+     "totalMs": 76955.74195100168
+    },
+    "get_shipping_quote": {
+     "calls": 2109,
+     "totalMs": 128623.63731700188
+    }
+   },
+   "servers": 4121,
+   "cells": {
+    "db": {
+     "fn": "listProducts",
+     "path": "/db",
+     "truth": {
+      "calls": 2012,
+      "totalMs": 76955.74195100168
+     },
+     "verdict": "p",
+     "evidence": "per endpoint: 2012 calls linked to /db, 81% of the true 76956 ms",
+     "linked": {
+      "n": 2012,
+      "ms": 62027.5489999999
+     },
+     "all": {
+      "n": 2012,
+      "ms": 62027.5489999999
+     },
+     "statement": "SELECT p.id, p.name, p.price_cents, p.stock, p.description FROM products p, (SEL"
+    },
+    "net": {
+     "fn": "getShippingQuote",
+     "path": "/net",
+     "truth": {
+      "calls": 2109,
+      "totalMs": 128623.63731700188
+     },
+     "verdict": "p",
+     "evidence": "per endpoint: 2109 calls linked to /net, 99% of the true 128624 ms",
+     "linked": {
+      "n": 2109,
+      "ms": 127678.16699999996
+     },
+     "all": {
+      "n": 2109,
+      "ms": 127678.16699999996
+     },
+     "statement": null
+    }
+   }
+  },
+  {
+   "name": "bun",
+   "window": [
+    1797246592145,
+    1797246637187
+   ],
+   "counts": {
+    "GET /db": 3838,
+    "GET /net": 3756
+   },
+   "errors": {},
+   "stats": {
+    "listProducts": {
+     "calls": 3838,
+     "totalMs": 122468.27864200645
+    },
+    "getShippingQuote": {
+     "calls": 3756,
+     "totalMs": 231067.0469300053
+    },
+    "_pyroscope": "not tried"
+   },
+   "servers": 7594,
+   "cells": {
+    "db": {
+     "fn": "listProducts",
+     "path": "/db",
+     "truth": {
+      "calls": 3838,
+      "totalMs": 122468.27864200645
+     },
+     "verdict": "p",
+     "evidence": "per endpoint: 1884 calls linked to /db, 48% of the true 122468 ms",
+     "linked": {
+      "n": 1884,
+      "ms": 59223.29899999987
+     },
+     "all": {
+      "n": 3838,
+      "ms": 120787.86400000028
+     },
+     "statement": "SELECT p.id, p.name, p.price_cents, p.stock, p.description FROM products p, (SEL"
+    },
+    "net": {
+     "fn": "getShippingQuote",
+     "path": "/net",
+     "truth": {
+      "calls": 3756,
+      "totalMs": 231067.0469300053
+     },
+     "verdict": "p",
+     "evidence": "per service only: 3756 calls seen, 230074 ms in all, not linked to /net",
+     "linked": {
+      "n": 0,
+      "ms": 0
+     },
+     "all": {
+      "n": 3756,
+      "ms": 230074.15199999954
+     },
+     "statement": null
+    }
+   }
+  }
+ ]
+}
