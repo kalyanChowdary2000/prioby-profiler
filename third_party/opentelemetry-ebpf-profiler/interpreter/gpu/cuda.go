@@ -1,0 +1,1210 @@
+package gpu // import "go.opentelemetry.io/ebpf-profiler/interpreter/gpu"
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unique"
+
+	"go.opentelemetry.io/ebpf-profiler/internal/log"
+	"go.opentelemetry.io/ebpf-profiler/interpreter"
+	"go.opentelemetry.io/ebpf-profiler/libpf"
+	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
+	"go.opentelemetry.io/ebpf-profiler/metrics"
+	"go.opentelemetry.io/ebpf-profiler/process"
+	"go.opentelemetry.io/ebpf-profiler/remotememory"
+	"go.opentelemetry.io/ebpf-profiler/reporter"
+	"go.opentelemetry.io/ebpf-profiler/reporter/samples"
+	"go.opentelemetry.io/ebpf-profiler/util"
+)
+
+const (
+	// eBPF program names for USDT probes
+	// These correspond to the function names in cuda.ebpf.c, not the SEC() paths
+	USDTProgCudaCorrelation       = "cuda_correlation"
+	USDTProgCudaKernel            = "cuda_kernel_exec"
+	USDTProgCudaActivityBatch     = "cuda_activity_batch"
+	USDTProgCudaActivityBatchTail = "cuda_activity_batch_tail"
+	USDTProgCudaCubinLoaded       = "cuda_cubin_loaded"
+	USDTProgCudaCubinLoadedFile   = "cuda_cubin_loaded_file"
+	USDTProgCudaPCSampleBatch     = "cuda_pc_sample_batch"
+	USDTProgCudaPCSampleBatchTail = "cuda_pc_sample_batch_tail"
+	USDTProgCudaStallReasonMap    = "cuda_stall_reason_map"
+	USDTProgCudaError             = "cuda_error"
+	USDTProgCudaGpuConfig         = "cuda_gpu_config"
+	USDTProgCudaNvtxEventBatch    = "cuda_nvtx_event_batch"
+	USDTProgCudaNvtxBatchTail     = "cuda_nvtx_batch_tail"
+	USDTProgCudaNvtxResourceName  = "cuda_nvtx_resource_name"
+	USDTProgCudaKernelStats       = "cuda_kernel_stats"
+	USDTProgCudaKernelStatsTail   = "cuda_kernel_stats_tail"
+	USDTProgCudaDeviceInfo        = "cuda_device_info"
+	USDTProgCudaCubinUnloaded     = "cuda_cubin_unloaded"
+	USDTProgCudaBlockingCall      = "cuda_blocking_call"
+	USDTProgCudaLog               = "cuda_log"
+	USDTProgCudaProbe             = "cuda_probe"
+
+	// BPF attach cookie values - must match CUDA_PROG_* in cuda.ebpf.c.
+	// Used in the low 32 bits of the BPF attach cookie so cuda_probe can
+	// distinguish probes.  Batch probes tail-call through the cuda_progs prog
+	// array (slots in probeTable); everything else is inlined directly in
+	// cuda_probe.  A batch program may tail-chain into its own slot to process
+	// batches larger than one chunk while keeping each program under the
+	// 1M-insn verifier complexity cap.
+	CudaProgCorrelation     = 0
+	CudaProgKernelExec      = 1
+	CudaProgActivityBatch   = 2
+	CudaProgCubinLoaded     = 3
+	CudaProgPCSampleBatch   = 4
+	CudaProgStallReasonMap  = 5
+	CudaProgError           = 6
+	CudaProgGpuConfig       = 7
+	CudaProgNvtxEventBatch  = 8
+	CudaProgNvtxResource    = 9
+	CudaProgCubinLoadedFile = 10
+	CudaProgKernelStats     = 11
+	CudaProgDeviceInfo      = 12
+	CudaProgCubinUnloaded   = 13
+	CudaProgBlockingCall    = 14
+	CudaProgLog             = 15
+)
+
+const cudaProgsMap = "cuda_progs"
+
+// Event type discriminators for the cupti_events ringbuf. Must match the
+// EVENT_TYPE_* constants in support/ebpf/cuda.ebpf.c.
+const (
+	EventTypeKernel          uint32 = 1
+	EventTypeCubinLoaded     uint32 = 2
+	EventTypePCSample        uint32 = 3
+	EventTypeStallReasonMap  uint32 = 4
+	EventTypeError           uint32 = 5
+	EventTypeGpuConfig       uint32 = 6
+	EventTypeNvtx            uint32 = 7
+	EventTypeNvtxName        uint32 = 8
+	EventTypeCubinLoadedFile uint32 = 9
+	EventTypeKernelStats     uint32 = 10
+	EventTypeDeviceInfo      uint32 = 11
+	EventTypeCubinUnloaded   uint32 = 12
+	EventTypeLog             uint32 = 13
+)
+
+// CuptiKernelStatsEvent matches the fixed part of struct kernel_stats_event
+// in cuda.ebpf.c: one (device, stream, kernel) delta from a parcagpu
+// kernel_stats firing, counted before parcagpu's launch rate limiter.
+// Records are variable-length: a NUL-terminated kernel name (at most
+// MAX_KERNEL_NAME_LEN bytes) follows and the record ends with it. Shims that
+// pass CUPTI's own name pointer send it in NamePtr instead (resolve it with
+// ResolveKernelName) and the trailing name is empty; KernelStatsName does both.
+type CuptiKernelStatsEvent struct {
+	EventType  uint32
+	Pid        uint32
+	StartNs    uint64 // earliest kernel start in the firing's interval (CUPTI clock)
+	EndNs      uint64 // latest kernel end in the firing's interval (CUPTI clock)
+	Seq        uint32 // per-process firing counter; a gap means a lost firing
+	DeviceID   uint32 // CUDA ordinal
+	StreamID   uint32
+	_pad       uint32
+	Executions uint64 // kernel executions, graph kernel nodes included
+	TotalNs    uint64 // summed kernel duration
+	NamePtr    uint64 // user-space address of the name, or 0 if the name follows
+}
+
+// KernelStatsName returns a kernel_stats record's kernel name: resolved from
+// ev.NamePtr when set, else the NUL-terminated name in tail (the record bytes
+// after CuptiKernelStatsEvent).
+func KernelStatsName(ev *CuptiKernelStatsEvent, tail []byte) libpf.String {
+	if ev.NamePtr != 0 {
+		return ResolveKernelName(libpf.PID(ev.Pid), ev.NamePtr)
+	}
+	return libpf.Intern(string(nullTerm(tail)))
+}
+
+// MaxNvtxNameLen mirrors MAX_NVTX_NAME_LEN from support/ebpf/cuda.ebpf.c.
+const MaxNvtxNameLen = 128
+
+// CuptiNvtxEventRecord mirrors struct cupti_nvtx_event in parcagpu/ebpf/cupti_bpf.h.
+// 56 bytes, all fields naturally aligned.
+type CuptiNvtxEventRecord struct {
+	TimestampNs   uint64
+	TID           uint32
+	CorrelationID uint32
+	DomainID      uint32
+	Kind          uint16
+	Flags         uint16
+	Color         uint32
+	DeviceID      uint32
+	Payload       uint64
+	RangeID       uint64
+	MessagePtr    uint64
+}
+
+// CuptiNvtxEvent matches the fixed part of struct nvtx_event in cuda.ebpf.c.
+// The leading EventType discriminator is shared with the rest of
+// cupti_events. Records are variable-length: the NUL-terminated message
+// (at most NVTX_MAX_MSG_LEN bytes from parcagpu/ebpf/cupti_bpf.h) follows
+// and the record ends with it.
+type CuptiNvtxEvent struct {
+	EventType uint32
+	Pid       uint32
+	Data      CuptiNvtxEventRecord
+}
+
+// CuptiNvtxNameEvent matches struct nvtx_name_event in cuda.ebpf.c.
+type CuptiNvtxNameEvent struct {
+	EventType uint32
+	Pid       uint32
+	Kind      uint32
+	_pad      uint32
+	ID        uint64
+	Name      [MaxNvtxNameLen]byte
+}
+
+// CuptiCubinEvent matches struct cubin_event in cuda.ebpf.c.
+// TODO: get rid of these definitions and generate them from C.
+type CuptiCubinEvent struct {
+	EventType uint32
+	Pid       uint32
+	CubinCRC  uint64
+	CubinPtr  uint64
+	CubinSize uint64
+}
+
+// CuptiCubinFileEvent is optional provenance. The legacy event and probe remain
+// unchanged. Path is a NUL-terminated absolute path in the target namespace.
+type CuptiCubinFileEvent struct {
+	CuptiCubinEvent
+	Path [4096]byte
+}
+
+// CuptiCubinUnloadedEvent matches struct cubin_unloaded_event in cuda.ebpf.c:
+// the process unloaded its last module with this CRC.
+type CuptiCubinUnloadedEvent struct {
+	EventType uint32
+	Pid       uint32
+	CubinCRC  uint64
+}
+
+// CuptiPCData mirrors struct cupti_pc_data in cupti_bpf.h (parcagpu).  It is
+// 56 bytes, packed but with all fields naturally aligned so a plain Go struct
+// matches the C byte layout.  Only CubinCRC, PCOffset, FunctionIndex and
+// StallReasonCount are consumed on the Go side; the rest are anonymous padding
+// placeholders so the single-shot bpf_probe_read_user lands the consumed fields
+// at the right offsets.  The stall-reason pointer is used by BPF in-kernel
+// before the event is submitted; the function-name pointer is resolved here.
+type CuptiPCData struct {
+	_                uint64 // size
+	CubinCRC         uint64
+	PCOffset         uint64
+	FunctionIndex    uint32 // CUPTI's per-module function id; logged for correlation
+	_                uint32 // _pc_pad
+	FunctionNamePtr  uint64 // user-space address; see ResolveKernelName
+	StallReasonCount uint64
+	_                uint64 // stall_reason_ptr (used by BPF only)
+}
+
+// CuptiPCSampleEvent matches struct pc_sample_event in cuda.ebpf.c.  Data +
+// CorrelationID receive the producer's 60-byte CUDA 12.4+ pc-sampling record
+// via a single bpf_probe_read_user.
+type CuptiPCSampleEvent struct {
+	EventType     uint32
+	Pid           uint32
+	Data          CuptiPCData
+	CorrelationID uint32
+	DeviceID      uint32
+	StallReasons  [64]CuptiStallReason
+}
+
+// CuptiStallReason matches struct cupti_stall_reason in cupti_bpf.h.
+type CuptiStallReason struct {
+	Index   uint32
+	Samples uint32
+}
+
+// CuptiStallReasonMapEvent matches struct stall_reason_map_event in cuda.ebpf.c.
+type CuptiStallReasonMapEvent struct {
+	EventType uint32
+	Count     uint32
+	Pid       uint32
+	_pad      uint32
+	Names     [64][64]byte
+}
+
+// CuptiErrorEvent matches struct error_event in cuda.ebpf.c.
+type CuptiErrorEvent struct {
+	EventType uint32
+	Code      int32
+	Pid       uint32
+	_pad      uint32
+	Message   [256]byte
+	Component [64]byte
+}
+
+// parcagpu log levels: the level field of CuptiLogEvent.
+const (
+	LogLevelDebug uint32 = 1
+	LogLevelInfo  uint32 = 2
+	LogLevelWarn  uint32 = 3
+	LogLevelError uint32 = 4
+)
+
+// CuptiLogEvent matches struct log_event in cuda.ebpf.c: one record from
+// parcagpu's log channel. parcagpu replays the records it logged before a
+// consumer attached, keeping their TimeNs, so a record can arrive twice (an
+// agent restart, or a second consumer attaching); (Pid, TimeNs) identifies it.
+type CuptiLogEvent struct {
+	EventType uint32
+	Level     uint32
+	Code      int32
+	Pid       uint32
+	TimeNs    uint64 // CLOCK_REALTIME when parcagpu logged the record
+	Component [32]byte
+	Message   [256]byte
+}
+
+// CuptiGpuConfigEvent matches struct gpu_config_event in cuda.ebpf.c.
+type CuptiGpuConfigEvent struct {
+	EventType      uint32
+	Pid            uint32
+	DeviceID       uint32
+	SamplingFactor uint32
+	ClockKHz       uint32
+	SMCount        uint32
+}
+
+var (
+	// gpuFixers maps PID to gpuTraceFixer
+	gpuFixers sync.Map
+)
+
+// SymbolizedCudaTrace holds a symbolized trace awaiting GPU timing information.
+// The CPU frames are already symbolized; only the CUDA kernel frame
+// needs the kernel name from the timing event.
+type SymbolizedCudaTrace struct {
+	Trace         *libpf.Trace
+	Meta          *samples.TraceEventMeta
+	CUDAFrameIdx  int // index of CUDAKernelFrame in Trace.Frames
+	CorrelationID uint32
+	CBID          int32
+	// StoredAtNs is time.Now().UnixNano() at the moment this trace first entered
+	// pcTraces/tracesAwaitingTimes. Used to measure wait time when the timing
+	// event arrives, or age at eviction. Unset when StoredAtNs is 0.
+	StoredAtNs int64
+}
+
+// CudaTraceOutput is a fully completed CUDA trace ready for reporting.
+// For non-graph launches the pointers alias the SymbolizedCudaTrace directly.
+// For graph launches they point to copies since the original is reused.
+type CudaTraceOutput struct {
+	Trace *libpf.Trace
+	Meta  *samples.TraceEventMeta
+}
+
+// gpuTraceFixer matches traces with timing information for a specific PID.
+// We use a single fixer per PID because CUDA correlation IDs are unique per process
+// across all devices and streams.
+// See: https://docs.nvidia.com/cupti/api/structCUpti__ActivityKernel.html
+// The correlationId field: "Each function invocation is assigned a unique correlation ID
+// that is identical to the correlation ID in the driver or runtime API activity record
+// that launched the kernel."
+type gpuTraceFixer struct {
+	mu                  sync.Mutex
+	timesAwaitingTraces map[uint32][]CuptiKernelEvent   // keyed by correlation ID
+	tracesAwaitingTimes map[uint32]*SymbolizedCudaTrace // keyed by correlation ID
+	maxCorrelationId    uint32                          // track highest ID for threshold-based clearing
+
+	// timesStoredAtNs holds the UnixNano timestamp when the FIRST entry for
+	// each correlation ID landed in timesAwaitingTraces. Parallel map, same key.
+	// Used to measure how long the timing event waited for its trace.
+	timesStoredAtNs map[uint32]int64
+
+	// pcTraces keeps recently received traces available for PC sample correlation.
+	// Unlike tracesAwaitingTimes, entries here are not consumed when timing arrives.
+	// Cleaned up by the same threshold-based logic in maybeClear.
+	pcTraces map[uint32]*SymbolizedCudaTrace
+
+	// pendingPCSamples stores PC samples that arrived before their correlation
+	// trace. Resolved when addSingleTrace/addGraphTrace stores the trace.
+	pendingPCSamples map[uint32][]pendingPCSample
+
+	// pcSampleHasDevice is whether this pid's pc_sample_batch probe carries the
+	// deviceId argument (resolved once at Attach).
+	pcSampleHasDevice bool
+}
+
+type pendingPCSample struct {
+	ev        CuptiPCSampleEvent
+	rep       reporter.TraceReporter
+	arrivalNs int64 // time.Now().UnixNano() when this sample was buffered
+}
+
+func newGpuTraceFixer(pcSampleHasDevice bool) *gpuTraceFixer {
+	return &gpuTraceFixer{
+		timesAwaitingTraces: make(map[uint32][]CuptiKernelEvent),
+		tracesAwaitingTimes: make(map[uint32]*SymbolizedCudaTrace),
+		timesStoredAtNs:     make(map[uint32]int64),
+		pcTraces:            make(map[uint32]*SymbolizedCudaTrace),
+		pendingPCSamples:    make(map[uint32][]pendingPCSample),
+		pcSampleHasDevice:   pcSampleHasDevice,
+	}
+}
+
+type linkEntry struct {
+	link interpreter.LinkCloser
+	refs int
+}
+
+type data struct {
+	// path is the library's path in the first process it was loaded for;
+	// only the Attach fallback uses it (see AttachMapping).
+	path   string
+	probes []pfelf.USDTProbe
+	// pcSampleHasDevice: pc_sample_batch passes the CUDA device (parcagpu
+	// from before it didn't).
+	pcSampleHasDevice bool
+	// version is the library's parcagpu version from its build note, or "".
+	version string
+
+	links map[util.OnDiskFileIdentifier]*linkEntry // uprobe attachments keyed by inode
+}
+
+// Instance is the CUDA interpreter instance
+type Instance struct {
+	interpreter.InstanceStubs
+	d    *data
+	path string
+	pid  libpf.PID
+	odfi util.OnDiskFileIdentifier
+}
+
+// CuptiKernelEvent is the kernel-timing event received from eBPF via the
+// cupti_events ringbuf. The first field is the EVENT_TYPE_KERNEL discriminator
+// shared by every event submitted on cupti_events. Layout must match
+// struct kernel_event in support/ebpf/cuda.ebpf.c.
+type CuptiKernelEvent struct {
+	EventType               uint32
+	Pid                     uint32
+	Start, End, GraphNodeId uint64
+	Id                      uint32
+	Dev, Stream, Graph      uint32
+	NamePtr                 uint64 // user-space address; see ResolveKernelName
+}
+
+// mmapMonitorWarnOnce makes sure a failed MMAP monitor start is only logged
+// once. The tracer keeps returning the same error on every Loader call.
+var mmapMonitorWarnOnce sync.Once
+
+func Loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpreter.Data, error) {
+	// Start the MMAP event monitor so that if the parcagpu library is loaded
+	// after the process was synced, Attach is called for it.
+	if err := ebpf.EnsureMmapEventMonitor(); err != nil {
+		mmapMonitorWarnOnce.Do(func() {
+			log.Warnf("parcagpu: MMAP event monitor unavailable, libraries loaded "+
+				"after process discovery may be missed: %v", err)
+		})
+	}
+
+	ef, err := info.GetELF()
+	if err != nil {
+		return nil, err
+	}
+
+	// We use the existence of the .note.stapsdt section to determine if this is a
+	// process that has libparcagpucupti.so loaded.
+	probes, err := ef.ParseUSDTProbes()
+	if err != nil {
+		return nil, err
+	}
+	selected := selectProbes(info.FileName(), probes)
+	if selected == nil {
+		return nil, nil
+	}
+	selected, err = setupTailCalls(ebpf, selected)
+	if err != nil {
+		return nil, err
+	}
+	log.Debugf("Found parcagpu USDT probes in %s: %v", info.FileName(), selected)
+	buildInfo := parcagpuBuildInfo(ef)
+	if buildInfo != "" {
+		log.Infof("parcagpu build in %s: %s", info.FileName(), buildInfo)
+	}
+	return &data{
+		path:              info.FileName(),
+		probes:            selected,
+		pcSampleHasDevice: pcSampleHasDevice(info.FileName(), selected),
+		version:           parseParcagpuVersion(buildInfo),
+	}, nil
+}
+
+// AttachMapping implements interpreter.MappingAttacher. Data is shared by
+// every process mapping a file with this content (FileID), and those
+// processes may have the library at different paths or as different copies
+// (e.g. containers that mount the shim elsewhere). So open the file this
+// process actually maps, via /proc/<pid>/map_files, rather than a path.
+func (d *data) AttachMapping(ebpf interpreter.EbpfHandler, pr process.Process,
+	mapping *process.RawMapping, _ libpf.Address,
+	_ remotememory.RemoteMemory) (interpreter.Instance, error) {
+	f, err := pr.OpenMappingFile(mapping)
+	if err != nil {
+		return nil, fmt.Errorf("[cuda] open mapping %s: %w", mapping.Path, err)
+	}
+	defer f.Close()
+	osf, ok := f.(*os.File)
+	if !ok {
+		return nil, fmt.Errorf("[cuda] mapping %s has no file descriptor", mapping.Path)
+	}
+	// OpenMappingFile verified the file matches the mapping's device and
+	// inode. The fd stays open until the probes are attached; uprobes are
+	// keyed by inode, so they outlive it.
+	return d.attach(ebpf, pr.PID(), strings.Clone(mapping.Path), mapping.GetOnDiskFileIdentifier(),
+		fmt.Sprintf("/proc/self/fd/%d", osf.Fd()))
+}
+
+// Attach is the fallback when the mapping isn't available: it can only use
+// the path of the first process that loaded this file.
+func (d *data) Attach(ebpf interpreter.EbpfHandler, pid libpf.PID, _ libpf.Address,
+	_ remotememory.RemoteMemory) (interpreter.Instance, error) {
+	// Stat the path via /proc/<pid>/root so this works when parca-agent runs
+	// in a container that doesn't share the target's mount namespace.
+	containerPath := "/proc/" + strconv.Itoa(int(pid)) + "/root/" + d.path
+	st, err := os.Stat(containerPath)
+	if err != nil {
+		return nil, fmt.Errorf("[cuda] stat %s: %w", containerPath, err)
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok || sys == nil {
+		return nil, fmt.Errorf("[cuda] failed to get stat_t for %s", containerPath)
+	}
+	key := util.OnDiskFileIdentifier{DeviceID: uint64(sys.Dev), InodeNum: uint64(sys.Ino)}
+	return d.attach(ebpf, pid, d.path, key, "")
+}
+
+// attach sets up the probes for pid. path is the library's path in pid's
+// mount namespace (for logs); openPath, if set, is how the agent opens the
+// file (otherwise /proc/<pid>/root/<path>); key is the file's inode.
+func (d *data) attach(ebpf interpreter.EbpfHandler, pid libpf.PID, path string,
+	key util.OnDiskFileIdentifier, openPath string) (interpreter.Instance, error) {
+	cookies := make([]uint64, len(d.probes))
+	progNames := make([]string, len(d.probes))
+	for i, probe := range d.probes {
+		p := probeTable[probe.Name]
+		cookies[i], progNames[i] = p.cookie, p.prog
+	}
+
+	if d.links == nil {
+		d.links = make(map[util.OnDiskFileIdentifier]*linkEntry)
+	}
+	le := d.links[key]
+	if le == nil {
+		lc, err := ebpf.AttachUSDTProbes(pid, path, openPath, USDTProgCudaProbe, d.probes,
+			cookies, progNames)
+		if err != nil {
+			return nil, err
+		}
+		le = &linkEntry{link: lc}
+		d.links[key] = le
+		log.Debugf("[cuda] parcagpu USDT probes attached for %s (dev=%d ino=%d)",
+			path, key.DeviceID, key.InodeNum)
+	}
+	le.refs++
+
+	startKernelNames(pid)
+	gpuFixers.Store(pid, newGpuTraceFixer(d.pcSampleHasDevice))
+	if d.version != "" {
+		parcagpuVersions.Store(pid, d.version)
+	}
+	return &Instance{
+		d:    d,
+		path: path,
+		pid:  pid,
+		odfi: key,
+	}, nil
+}
+
+func (i *Instance) Detach(_ interpreter.EbpfHandler, _ libpf.PID) error {
+	gpuFixers.Delete(i.pid)
+	parcagpuVersions.Delete(i.pid)
+	stopKernelNames(i.pid)
+	DeleteStallReasonMap(uint32(i.pid))
+	DeleteGpuConfigs(uint32(i.pid))
+	DeleteDeviceInfos(uint32(i.pid))
+	releaseProcessCubins(uint32(i.pid), time.Now())
+	if le := i.d.links[i.odfi]; le != nil {
+		le.refs--
+		if le.refs <= 0 {
+			log.Debugf("[cuda] last ref for %s (dev=%d ino=%d), unloading probes",
+				i.path, i.odfi.DeviceID, i.odfi.InodeNum)
+			if err := le.link.Unload(); err != nil {
+				log.Errorf("error closing cuda usdt link: %s", err)
+			}
+			delete(i.d.links, i.odfi)
+		}
+	}
+	return nil
+}
+
+const (
+	CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch                = 514
+	CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz           = 515
+	CUPTI_RUNTIME_TRACE_CBID_cudaGraphLaunch_v10000      = 311
+	CUPTI_RUNTIME_TRACE_CBID_cudaGraphLaunch_ptsz_v10000 = 312
+)
+
+func isGraphLaunch(cbid int32) bool {
+	if cbid < 0 {
+		// Driver API callback ids are negative
+		switch -cbid {
+		case CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch, CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz:
+			return true
+		}
+	} else {
+		switch cbid {
+		case CUPTI_RUNTIME_TRACE_CBID_cudaGraphLaunch_v10000, CUPTI_RUNTIME_TRACE_CBID_cudaGraphLaunch_ptsz_v10000:
+			return true
+		}
+	}
+	return false
+}
+
+// addSingleTrace handles non-graph CUDA launches. If timing already arrived it
+// returns the completed output directly (no slice, no SymbolizedCudaTrace allocated).
+// Otherwise it stores a SymbolizedCudaTrace for later matching.
+func (f *gpuTraceFixer) addSingleTrace(trace *libpf.Trace, meta *samples.TraceEventMeta,
+	cudaFrameIdx int, correlationID uint32, cbid int32) (CudaTraceOutput, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	// Update max, detecting wrap-around (new ID much smaller than max means wrap)
+	if correlationID > f.maxCorrelationId || f.maxCorrelationId-correlationID > 1<<31 {
+		f.maxCorrelationId = correlationID
+	}
+
+	// Always store for PC sample correlation, even if timing already arrived.
+	nowNs := time.Now().UnixNano()
+	st := &SymbolizedCudaTrace{
+		Trace:         trace,
+		Meta:          meta,
+		CUDAFrameIdx:  cudaFrameIdx,
+		CorrelationID: correlationID,
+		CBID:          cbid,
+		StoredAtNs:    nowNs,
+	}
+	f.pcTraces[correlationID] = st
+
+	// Resolve any PC samples that arrived before this trace.  Emit all of them
+	// from a single goroutine — spawning one per sample would burn scheduler
+	// time when a hot kernel can buffer dozens-to-hundreds of samples.  We
+	// still want a goroutine so we drop f.mu before rep.ReportTraceEvent.
+	if pending, ok := f.pendingPCSamples[correlationID]; ok {
+		delete(f.pendingPCSamples, correlationID)
+		if waitLogEnabled {
+			for i := range pending {
+				logWait("pc_sample", "matched_deferred",
+					nowNs-pending[i].arrivalNs, correlationID, pending[i].ev.Pid)
+			}
+		}
+		go func(pending []pendingPCSample, st *SymbolizedCudaTrace) {
+			for i := range pending {
+				emitPCSample(&pending[i].ev, pending[i].rep, st)
+			}
+		}(pending, st)
+	}
+
+	evs, ok := f.timesAwaitingTraces[correlationID]
+	if ok && len(evs) > 0 {
+		log.Debugf("[cuda] gpu trace completed id %d cbid %d (0x%x) for pid %d",
+			correlationID, int(cbid), uint32(cbid), meta.PID)
+		if waitLogEnabled {
+			if storedAt, ok := f.timesStoredAtNs[correlationID]; ok {
+				logWait("time_to_trace", "matched", nowNs-storedAt,
+					correlationID, uint32(meta.PID))
+			}
+		}
+		out := f.prepTrace(trace, meta, cudaFrameIdx, &evs[0])
+		delete(f.timesAwaitingTraces, correlationID)
+		delete(f.timesStoredAtNs, correlationID)
+		return out, true
+	}
+
+	// Store trace for future timing events (reuse the pcTraces entry).
+	f.tracesAwaitingTimes[correlationID] = f.pcTraces[correlationID]
+	return CudaTraceOutput{}, false
+}
+
+// addGraphTrace handles graph CUDA launches. Returns completed outputs for any
+// timing events that arrived before this trace, and always stores the trace for
+// future timing events (graphs can fire many kernels with the same correlation ID).
+func (f *gpuTraceFixer) addGraphTrace(trace *libpf.Trace, meta *samples.TraceEventMeta,
+	cudaFrameIdx int, correlationID uint32, cbid int32) []CudaTraceOutput {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	// Update max, detecting wrap-around (new ID much smaller than max means wrap)
+	if correlationID > f.maxCorrelationId || f.maxCorrelationId-correlationID > 1<<31 {
+		f.maxCorrelationId = correlationID
+	}
+
+	nowNs := time.Now().UnixNano()
+	var outputs []CudaTraceOutput
+	evs, ok := f.timesAwaitingTraces[correlationID]
+	if ok && len(evs) > 0 {
+		if waitLogEnabled {
+			if storedAt, ok := f.timesStoredAtNs[correlationID]; ok {
+				logWait("time_to_trace", "matched_graph", nowNs-storedAt,
+					correlationID, uint32(meta.PID),
+					fmt.Sprintf("n_times=%d", len(evs)))
+			}
+		}
+		for idx := range evs {
+			log.Debugf("[cuda] gpu trace completed id %d cbid %d (0x%x) for pid %d",
+				correlationID, int(cbid), uint32(cbid), meta.PID)
+			outputs = append(outputs, f.prepTrace(trace, meta, cudaFrameIdx, &evs[idx]))
+		}
+		delete(f.timesAwaitingTraces, correlationID)
+		delete(f.timesStoredAtNs, correlationID)
+	}
+
+	// Always store for future timing events
+	st := &SymbolizedCudaTrace{
+		Trace:         trace,
+		Meta:          meta,
+		CUDAFrameIdx:  cudaFrameIdx,
+		CorrelationID: correlationID,
+		CBID:          cbid,
+		StoredAtNs:    nowNs,
+	}
+	f.tracesAwaitingTimes[correlationID] = st
+	f.pcTraces[correlationID] = st
+	return outputs
+}
+
+// addTime is called when timing info is received from eBPF, to match it with a trace.
+// Caller must hold f.mu.
+func (f *gpuTraceFixer) addTime(ev *CuptiKernelEvent) (CudaTraceOutput, bool) {
+	// Update max, detecting wrap-around (new ID much smaller than max means wrap)
+	if ev.Id > f.maxCorrelationId || f.maxCorrelationId-ev.Id > 1<<31 {
+		f.maxCorrelationId = ev.Id
+	}
+
+	st, ok := f.tracesAwaitingTimes[ev.Id]
+	if ok {
+		if waitLogEnabled {
+			logWait("trace_to_time", "matched", time.Now().UnixNano()-st.StoredAtNs,
+				ev.Id, ev.Pid)
+		}
+		if ev.Graph == 0 {
+			delete(f.tracesAwaitingTimes, ev.Id)
+		}
+		return f.prepTrace(st.Trace, st.Meta, st.CUDAFrameIdx, ev), true
+	}
+	if _, exists := f.timesAwaitingTraces[ev.Id]; !exists {
+		f.timesStoredAtNs[ev.Id] = time.Now().UnixNano()
+	}
+	f.timesAwaitingTraces[ev.Id] = append(f.timesAwaitingTraces[ev.Id], *ev)
+	return CudaTraceOutput{}, false
+}
+
+// lookupTraceForPC returns the symbolized trace for a given correlation ID,
+// if available. Used by PC sample processing to correlate GPU samples with
+// CPU call stacks.
+func (f *gpuTraceFixer) lookupTraceForPC(correlationID uint32) *SymbolizedCudaTrace {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if st, ok := f.pcTraces[correlationID]; ok {
+		return st
+	}
+	if st, ok := f.tracesAwaitingTimes[correlationID]; ok {
+		return st
+	}
+	return nil
+}
+
+// LookupTraceForPCSample finds the CPU trace associated with a given PID and
+// correlation ID for PC sample correlation.
+func LookupTraceForPCSample(pid libpf.PID, correlationID uint32) *SymbolizedCudaTrace {
+	value, ok := gpuFixers.Load(pid)
+	if !ok {
+		return nil
+	}
+	return value.(*gpuTraceFixer).lookupTraceForPC(correlationID)
+}
+
+// StorePendingPCSample buffers a PC sample whose correlation trace hasn't
+// arrived yet. It will be emitted when the trace shows up in addSingleTrace.
+func StorePendingPCSample(pid libpf.PID, ev CuptiPCSampleEvent, rep reporter.TraceReporter) {
+	value, ok := gpuFixers.Load(pid)
+	if !ok {
+		// No fixer for this PID — emit without correlation.
+		go emitPCSample(&ev, rep, nil)
+		return
+	}
+	f := value.(*gpuTraceFixer)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pendingPCSamples[ev.CorrelationID] = append(
+		f.pendingPCSamples[ev.CorrelationID],
+		pendingPCSample{ev: ev, rep: rep, arrivalNs: time.Now().UnixNano()})
+}
+
+// emitPCSample is the deferred version of HandlePCSample, called when the
+// correlation trace becomes available (or immediately if no fixer exists).
+func emitPCSample(ev *CuptiPCSampleEvent, rep reporter.TraceReporter, cpuTrace *SymbolizedCudaTrace) {
+	cubinInfo, ok := LoadCubin(ev.Data.CubinCRC)
+	if !ok {
+		return
+	}
+	kernelName := ResolveKernelName(libpf.PID(ev.Pid), ev.Data.FunctionNamePtr).String()
+
+	// Decode the SASS instruction at this offset, surfaced as the
+	// "cuda_sass_instruction" sample label.
+	mnemonic := decodeInstruction(cubinInfo, kernelName, ev.Data.PCOffset)
+
+	// One mapping per cubin: the build ID is the cubin CRC (FileID with lo=0).
+	// The kernel's mangled name rides on the frame as its system name so the
+	// backend can resolve it per function.
+	cubinName := fmt.Sprintf("cubin-%016x", cubinInfo.CRC)
+	cubinMapping := libpf.NewFrameMapping(libpf.FrameMappingData{
+		File: libpf.NewFrameMappingFile(libpf.FrameMappingFileData{
+			FileID:   cubinInfo.FileID,
+			FileName: libpf.Intern(cubinName),
+		}),
+	})
+
+	var hasDevice bool
+	if value, ok := gpuFixers.Load(libpf.PID(ev.Pid)); ok {
+		hasDevice = value.(*gpuTraceFixer).pcSampleHasDevice
+	}
+
+	origin := &PCSampleOrigin{DeviceID: ev.DeviceID, HasDevice: hasDevice}
+
+	// One sample per stall reason: the same single CUDAPCFrame, distinguished by
+	// the "cuda_stall_reason" label and weighted by that reason's sample count.
+	count := min(ev.Data.StallReasonCount, maxStallReasons)
+	for i := range count {
+		sr := ev.StallReasons[i]
+		if sr.Samples == 0 {
+			continue
+		}
+
+		trace := buildGpuPCTrace(cpuTrace, cubinMapping, kernelName, ev.Data.PCOffset)
+		trace.CustomLabels = gpuPCLabels(LookupStallReason(ev.Pid, sr.Index), mnemonic, ev.DeviceID, hasDevice)
+		if cpuTrace != nil {
+			// Retain the launching context, including otel.trace_id/otel.span_id,
+			// in this sample's own map. GPU-specific labels take precedence.
+			for k, v := range cpuTrace.Trace.CustomLabels {
+				if _, exists := trace.CustomLabels[k]; !exists {
+					trace.CustomLabels[k] = v
+				}
+			}
+		}
+
+		meta := buildGpuPCMeta(cpuTrace, ev.Pid, int64(sr.Samples), origin)
+		if err := rep.ReportTraceEvent(trace, meta); err != nil {
+			log.Errorf("[cuda] failed to report GPU PC sample: %v", err)
+		}
+	}
+}
+
+// fixerStats holds statistics from a single fixer for aggregation.
+type fixerStats struct {
+	timesLen              int
+	tracesLen             int
+	timesCleared          int
+	tracesCleared         int
+	pendingSamplesEvicted int
+}
+
+// Retention for the per-fixer sweep run from MaybeClearAll (every ~2 s).
+//
+// Entries are evicted once older than maxEntryAge. Matching is otherwise
+// what removes them, but graph-launch traces stay in tracesAwaitingTimes
+// (more kernels may follow under the same correlation ID) and every trace
+// stays in pcTraces for PC sample lookup, so without an age limit those
+// maps only shrank at clearTriggerThreshold entries -- ~80 minutes of
+// sampled graph launches, ~14 KB of agent memory each, per process. Kernel
+// times and PC samples arrive within seconds of their launch, so a minute
+// leaves ample slack at any launch rate.
+//
+// The map-size thresholds remain as a backstop: past clearTriggerThreshold
+// entries, keep only those within retentionWindow of the max correlation ID.
+// (They were bumped 10x from 10000/5000 because the tighter values dropped
+// late-arriving symbolized traces on high-launch-rate workloads, e.g.
+// PyTorch ~5K kernels/sec, where 5K correlation IDs are ~1 second.)
+const maxEntryAge = 60 * time.Second
+
+const (
+	clearTriggerThreshold = 100000
+	retentionWindow       = 50000
+)
+
+// waitLogEnabled gates the per-event [cudawait] log lines used to build
+// post-hoc histograms of trace/sample wait times. Off by default (the volume
+// can reach ~5K lines/sec on a heavy CUDA workload). Set PARCA_CUDA_WAIT_LOG=1
+// to enable.
+var waitLogEnabled = os.Getenv("PARCA_CUDA_WAIT_LOG") == "1"
+
+// logWait emits a single fixed-format line consumed by
+// scripts/cuda_wait_histograms.py. All durations are in nanoseconds. Extra
+// key=value tokens may be appended; the parser ignores unknown keys.
+//
+// Format: "[cudawait] kind=<k> outcome=<o> wait_ns=<n> corr=<id> pid=<pid> <extra...>"
+func logWait(kind, outcome string, waitNs int64, corrID uint32, pid uint32, extra ...string) {
+	if !waitLogEnabled {
+		return
+	}
+	if len(extra) == 0 {
+		log.Infof("[cudawait] kind=%s outcome=%s wait_ns=%d corr=%d pid=%d",
+			kind, outcome, waitNs, corrID, pid)
+		return
+	}
+	// Pre-size the join buffer to avoid intermediate allocs.
+	var sb bytes.Buffer
+	fmt.Fprintf(&sb, "[cudawait] kind=%s outcome=%s wait_ns=%d corr=%d pid=%d",
+		kind, outcome, waitNs, corrID, pid)
+	for _, e := range extra {
+		sb.WriteByte(' ')
+		sb.WriteString(e)
+	}
+	log.Info(sb.String())
+}
+
+// maybeClear clears the maps if they get too big and returns stats.
+// Uses threshold-based clearing controlled by clearTriggerThreshold +
+// retentionWindow defined above.
+func (f *gpuTraceFixer) maybeClear() fixerStats {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.clearAt(time.Now().UnixNano())
+}
+
+// clearAt evicts entries stored before nowNs-maxEntryAge, and, past the
+// map-size thresholds, those outside retentionWindow. Caller must hold f.mu.
+func (f *gpuTraceFixer) clearAt(nowNs int64) fixerStats {
+	timesLen := len(f.timesAwaitingTraces)
+	tracesLen := len(f.tracesAwaitingTimes)
+	stats := fixerStats{timesLen: timesLen, tracesLen: tracesLen}
+
+	overThreshold := timesLen > clearTriggerThreshold || tracesLen > clearTriggerThreshold ||
+		len(f.pcTraces) > clearTriggerThreshold || len(f.pendingPCSamples) > clearTriggerThreshold
+	cutoffNs := nowNs - maxEntryAge.Nanoseconds()
+	evict := func(k uint32, storedAtNs int64) bool {
+		// Signed distance handles correlation ID wrap-around.
+		return storedAtNs < cutoffNs ||
+			(overThreshold && int32(f.maxCorrelationId-k) > retentionWindow)
+	}
+
+	for k, evs := range f.timesAwaitingTraces {
+		storedAt := f.timesStoredAtNs[k]
+		if !evict(k, storedAt) {
+			continue
+		}
+		if waitLogEnabled {
+			pid := uint32(0)
+			if len(evs) > 0 {
+				pid = evs[0].Pid
+			}
+			logWait("time_aw_trace", "evicted", nowNs-storedAt, k, pid,
+				fmt.Sprintf("n_times=%d", len(evs)))
+		}
+		delete(f.timesAwaitingTraces, k)
+		delete(f.timesStoredAtNs, k)
+	}
+	for k, st := range f.tracesAwaitingTimes {
+		if !evict(k, st.StoredAtNs) {
+			continue
+		}
+		if waitLogEnabled {
+			logWait("trace_aw_time", "evicted", nowNs-st.StoredAtNs, k,
+				uint32(st.Meta.PID))
+		}
+		delete(f.tracesAwaitingTimes, k)
+	}
+	for k, st := range f.pcTraces {
+		if !evict(k, st.StoredAtNs) {
+			continue
+		}
+		if waitLogEnabled {
+			logWait("pc_trace", "evicted", nowNs-st.StoredAtNs, k,
+				uint32(st.Meta.PID))
+		}
+		delete(f.pcTraces, k)
+	}
+	for k, samples := range f.pendingPCSamples {
+		// Age of the oldest sample in this entry.
+		oldest := samples[0].arrivalNs
+		for i := range samples {
+			oldest = min(oldest, samples[i].arrivalNs)
+		}
+		if !evict(k, oldest) {
+			continue
+		}
+		stats.pendingSamplesEvicted += len(samples)
+		if waitLogEnabled {
+			logWait("pc_sample", "evicted", nowNs-oldest, k, samples[0].ev.Pid,
+				fmt.Sprintf("nsamples=%d", len(samples)))
+		}
+		delete(f.pendingPCSamples, k)
+	}
+
+	stats.timesCleared = timesLen - len(f.timesAwaitingTraces)
+	stats.tracesCleared = tracesLen - len(f.tracesAwaitingTimes)
+	return stats
+}
+
+var (
+	cudaDevice          libpf.String
+	cudaStream          libpf.String
+	cudaGraph           libpf.String
+	cudaStallReason     libpf.String
+	cudaSassInstruction libpf.String
+)
+
+func init() {
+	cudaDevice = libpf.Intern("cuda_device")
+	cudaStream = libpf.Intern("cuda_stream")
+	cudaGraph = libpf.Intern("cuda_graph")
+	cudaStallReason = libpf.Intern("cuda_stall_reason")
+	cudaSassInstruction = libpf.Intern("cuda_sass_instruction")
+}
+
+// nullTerm returns b truncated at the first NUL byte, or all of b if there is
+// none. The returned slice aliases b's backing array, so callers that retain
+// the result beyond the lifetime of b must copy it (e.g. via string()); callers
+// that only use it transiently can avoid the copy with pfunsafe.ToString.
+func nullTerm(b []byte) []byte {
+	if before, _, ok := bytes.Cut(b, []byte{0}); ok {
+		return before
+	}
+	return b
+}
+
+// prepTrace attaches timing information and the (mangled) kernel name to a symbolized
+// CUDA trace, producing a CudaTraceOutput ready for reporting.
+func (f *gpuTraceFixer) prepTrace(trace *libpf.Trace, meta *samples.TraceEventMeta,
+	cudaFrameIdx int, ev *CuptiKernelEvent) CudaTraceOutput {
+	out := CudaTraceOutput{
+		Trace: trace,
+		Meta:  meta,
+	}
+
+	if ev.Graph != 0 {
+		// Graphs can have many kernels with same correlation ID.
+		// Copy Trace (Frames differ per kernel, Hash differs) and Meta (ContextValues differ)
+		// since the original stays in the map for future timing events.
+		// CustomLabels are NOT copied: all events for the same correlation ID share
+		// identical cuda_device/cuda_stream/cuda_graph values.
+		traceCopy := *trace
+		traceCopy.Frames = make(libpf.Frames, len(trace.Frames))
+		copy(traceCopy.Frames, trace.Frames)
+		out.Trace = &traceCopy
+		metaCopy := *meta
+		out.Meta = &metaCopy
+	}
+
+	out.Meta.ContextValues = []uint64{ev.End - ev.Start}
+	if out.Trace.CustomLabels == nil {
+		out.Trace.CustomLabels = make(map[libpf.String]libpf.String)
+	}
+
+	out.Trace.CustomLabels[cudaDevice] = libpf.Intern(strconv.FormatUint(uint64(ev.Dev), 10))
+	if ev.Stream != 0 {
+		out.Trace.CustomLabels[cudaStream] = libpf.Intern(strconv.FormatUint(uint64(ev.Stream), 10))
+	}
+	if ev.Graph != 0 {
+		out.Trace.CustomLabels[cudaGraph] = libpf.Intern(strconv.FormatUint(uint64(ev.Graph), 10))
+	}
+
+	// Resolve the kernel name and update the CUDA frame. The ringbuf reader
+	// already resolved it while the process was alive, so this hits the cache.
+	if funcName := ResolveKernelName(libpf.PID(ev.Pid), ev.NamePtr); funcName != libpf.NullString {
+		out.Trace.Frames[cudaFrameIdx] = unique.Make(libpf.Frame{
+			Type:         out.Trace.Frames[cudaFrameIdx].Value().Type,
+			FunctionName: funcName,
+		})
+	}
+
+	return out
+}
+
+// InterceptTrace finds the CUDA frame, extracts the correlation ID and CBID,
+// and delegates to the appropriate fixer. Returns any traces that are now
+// complete — graph launches, or single launches whose timing already arrived.
+// Traces awaiting timing are retained inside the fixer and emitted later via
+// AddTimes. The caller is responsible for hashing and reporting each output.
+func InterceptTrace(trace *libpf.Trace, meta *samples.TraceEventMeta) []CudaTraceOutput {
+	// Find the CUDA kernel frame and extract correlation ID + CBID.
+	cudaFrameIdx := -1
+	var correlationID uint32
+	var cbid int32
+	for i, uniqueFrame := range trace.Frames {
+		if uniqueFrame.Value().Type == libpf.CUDAKernelFrame {
+			cudaFrameIdx = i
+			packed := uint64(uniqueFrame.Value().AddressOrLineno)
+			correlationID = uint32(packed)
+			cbid = int32(packed >> 32)
+			break
+		}
+	}
+	if cudaFrameIdx < 0 {
+		log.Errorf("[cuda] CUDA trace has no CUDAKernelFrame")
+		return nil
+	}
+
+	log.Debugf("[cuda] adding trace with id %d cbid %d (0x%x) for pid %d",
+		correlationID, int(cbid), uint32(cbid), meta.PID)
+
+	// The fixer retains meta until timing arrives, but ContextValues aliases the
+	// pooled eBPF trace. CUDA traces carry no context values; prepTrace sets the
+	// kernel duration instead.
+	meta.ContextValues = nil
+
+	pid := meta.PID
+	value, ok := gpuFixers.Load(pid)
+	if !ok {
+		log.Warnf("no GPU fixer found for PID %d in InterceptTrace", pid)
+		return nil
+	}
+	fixer := value.(*gpuTraceFixer)
+
+	if isGraphLaunch(cbid) {
+		return fixer.addGraphTrace(trace, meta, cudaFrameIdx, correlationID, cbid)
+	}
+	if out, ok := fixer.addSingleTrace(trace, meta, cudaFrameIdx, correlationID, cbid); ok {
+		return []CudaTraceOutput{out}
+	}
+	return nil
+}
+
+// addTimeSingle is a static function that delegates to the appropriate fixer for the PID.
+func addTimeSingle(ev *CuptiKernelEvent) (CudaTraceOutput, bool) {
+	pid := libpf.PID(ev.Pid)
+	value, ok := gpuFixers.Load(pid)
+	if !ok {
+		log.Warnf("no GPU fixer found for PID %d in AddTime", pid)
+		return CudaTraceOutput{}, false
+	}
+	fixer := value.(*gpuTraceFixer)
+	fixer.mu.Lock()
+	defer fixer.mu.Unlock()
+	return fixer.addTime(ev)
+}
+
+// AddTimes processes a batch of timing events in a single pass. It skips
+// past any leading events whose PID has no live fixer, locks the fixer for
+// the first PID that does, and bulk-processes every event for that PID as
+// it goes (the common case is a batch from a single, live PID, needing only
+// one lookup and one lock/unlock for the whole batch). Events for any other
+// PID -- including ones seen before a fixer was found -- are set aside and
+// handled individually afterwards. Returns all completed traces.
+func AddTimes(events []CuptiKernelEvent) []CudaTraceOutput {
+	if len(events) == 0 {
+		return nil
+	}
+
+	var outputs []CudaTraceOutput
+	var pending []CuptiKernelEvent
+
+	var fixer *gpuTraceFixer
+	var pid libpf.PID
+
+	for i := range events {
+		ev := &events[i]
+
+		if fixer == nil {
+			p := libpf.PID(ev.Pid)
+			value, ok := gpuFixers.Load(p)
+			if !ok {
+				pending = append(pending, *ev)
+				continue
+			}
+			pid, fixer = p, value.(*gpuTraceFixer)
+			fixer.mu.Lock()
+		}
+
+		if libpf.PID(ev.Pid) != pid {
+			pending = append(pending, *ev)
+			continue
+		}
+		if out, ok := fixer.addTime(ev); ok {
+			outputs = append(outputs, out)
+		}
+	}
+	if fixer != nil {
+		fixer.mu.Unlock()
+	}
+
+	// Handle events left over from before a fixer was found, or belonging
+	// to other PIDs -- rare, so a per-event lookup is fine here.
+	for i := range pending {
+		if out, ok := addTimeSingle(&pending[i]); ok {
+			outputs = append(outputs, out)
+		}
+	}
+
+	return outputs
+}
+
+// MaybeClearAll periodically clears all fixers, drops cubins unloaded long
+// enough ago, and returns metrics for the caller to report.
+func MaybeClearAll() []metrics.Metric {
+	sweepUnloadedCubins(time.Now())
+
+	var totalTimes, totalTraces, totalTimesCleared, totalTracesCleared int
+	var totalPendingEvicted int
+
+	gpuFixers.Range(func(key, value any) bool {
+		fixer := value.(*gpuTraceFixer)
+		stats := fixer.maybeClear()
+		totalTimes += stats.timesLen
+		totalTraces += stats.tracesLen
+		totalTimesCleared += stats.timesCleared
+		totalTracesCleared += stats.tracesCleared
+		totalPendingEvicted += stats.pendingSamplesEvicted
+
+		return true
+	})
+
+	out := []metrics.Metric{
+		{ID: metrics.IDCudaTimesAwaitingTraces, Value: metrics.MetricValue(totalTimes)},
+		{ID: metrics.IDCudaTracesAwaitingTimes, Value: metrics.MetricValue(totalTraces)},
+	}
+	if totalTimesCleared > 0 || totalTracesCleared > 0 {
+		out = append(out,
+			metrics.Metric{ID: metrics.IDCudaTimesCleared, Value: metrics.MetricValue(totalTimesCleared)},
+			metrics.Metric{ID: metrics.IDCudaTracesCleared, Value: metrics.MetricValue(totalTracesCleared)},
+		)
+	}
+	if n := kernelNameReadErrors.Swap(0); n > 0 {
+		out = append(out,
+			metrics.Metric{ID: metrics.IDCudaKernelNameReadErrors, Value: metrics.MetricValue(n)},
+		)
+	}
+	if totalPendingEvicted > 0 {
+		out = append(out,
+			metrics.Metric{ID: metrics.IDCudaPendingPCSamplesEvicted, Value: metrics.MetricValue(totalPendingEvicted)},
+		)
+	}
+	return out
+}
+
+// Symbolize is a stub - CUDA frames are handled directly by convertFrame,
+// so this should never be called in normal operation.
+func (i *Instance) Symbolize(f libpf.EbpfFrame, _ *libpf.Frames, _ libpf.FrameMapping) error {
+	return fmt.Errorf("CUDA Symbolize called unexpectedly for frame type %d: %w",
+		f.Type(), interpreter.ErrMismatchInterpreterType)
+}
+
+func (d *data) Unload(_ interpreter.EbpfHandler) {
+	for key, le := range d.links {
+		log.Debugf("[cuda] parcagpu USDT probes closed for %s (dev=%d ino=%d)",
+			d.path, key.DeviceID, key.InodeNum)
+		if err := le.link.Unload(); err != nil {
+			log.Errorf("error closing cuda usdt link: %s", err)
+		}
+	}
+	d.links = nil
+}
