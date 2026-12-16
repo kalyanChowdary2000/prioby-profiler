@@ -12,29 +12,30 @@
 | **Umbrella name** | **Prioby** |
 | **Repository** | `prioby-profiler` — the **only** repo (D17): collector, docs, lab, and any patched upstream code |
 | **Audience** | **Customer-facing — published** (D16). Everything in the repo is public; GPL and Apache obligations apply |
-| **What it is** | A companion eBPF collector + gap-filling SDK that runs next to stock Parca and closes the function-attribution gaps stock Parca leaves |
+| **What it is** | Three layers next to stock Parca (D20): **L1** the eBPF collector + stock agent (no code change); **L2** a higher CPU sampling rate on the stock agent (config, D19); **L3** an opt-in SDK per language for what the kernel cannot see (one line per app) |
 | **What it is not** | A new profiler backend, a new UI, a Parca replacement, or a forked Parca |
 | **Primary backend** | Stock Parca server `v0.30.1` |
 | **Stock agent version** | `parca-agent v0.52.1` |
 | **Profiler library** | Parca's fork of the OpenTelemetry eBPF profiler, commit `e145e0e5` |
-| **Test harness** | `lab/tool-matrix/fw-judge.mjs` (fwcollector + stock Parca; 8 languages; DB, network, disk only — CPU and memory are scored only by `judge.mjs`) |
+| **Test harness** | `lab/tool-matrix/fw-judge.mjs` (fwcollector + stock Parca; 8 languages; DB, network, disk today; CPU and memory move in from `judge.mjs`, which is then deleted (D21)) |
 | **Collector binary** | `fwcollector` (built from `collector/`) |
 | **Profile-type prefix** | `fireweave_*` **kept as-is** (already stored, already queried; do not rename retroactively) |
-| **New profile-type prefix** | `prioby_*` for **every** new type, from the collector or an SDK (e.g. P3 `prioby_calls`, P6 `prioby_async`). Existing `fireweave_*` types keep their names (D4) |
+| **New profile-type prefix** | `prioby_*` for **every** new type, from the collector or an SDK (e.g. P3 `prioby_calls`, P12 `prioby_async`). Existing `fireweave_*` types keep their names (D4) |
 
 ### Repo layout (D17)
 
-Target layout of `prioby-profiler`. Until the consolidation (IMPLEMENTATION.md Step 1) is done, the "Today" column is where things are.
+Layout of `prioby-profiler`. The consolidation (IMPLEMENTATION.md Step 1) was done on 2026-12-16; the "Before Step 1" column says where each part came from.
 
-| What | In `prioby-profiler` | Today | In git? |
+| What | In `prioby-profiler` | Before Step 1 | In git? |
 |---|---|---|---|
 | Plans | `plan.md`, `IMPLEMENTATION.md` | same | yes |
-| Collector (Go, `bpf/*.bpf.c`, `Dockerfile`, `scripts/`, `sdk/` if P6) | `collector/` | `~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/companion` (repo `ebpf.git`) | yes |
+| Collector (Go, `bpf/*.bpf.c`, `Dockerfile`, `scripts/`) | `collector/` | `~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/companion` (repo `ebpf.git`) | yes |
 | Evidence and architecture | `docs/NOTES.md`, `docs/architecture.html` | `~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/` | yes |
 | Lab deploy of the collector | `deploy/compose.lab.yml` | `companion/compose.yml` | yes |
 | Judge, apps, load, results, results page | `lab/tool-matrix/` (+ `lab/tools-by-language.html`) | `~/Projects/fireweave/research/profiling-lab/basic_test/research/tool-matrix-lab`, `~/Projects/fireweave/research/profiling-lab/basic_test/research/tools-by-language.html` (not in git) | yes |
 | Lab Parca server + agent | `lab/parca/` | `~/Projects/fireweave/research/profiling-lab/basic_test/parca-lab` (not in git) | yes |
-| Lab Pyroscope, Coroot (only for `judge.mjs`) | `lab/pyroscope/`, `lab/coroot/` | `~/Projects/fireweave/research/profiling-lab/basic_test/pyroscope-lab`, `~/Projects/fireweave/research/profiling-lab/basic_test/coroot-lab` (not in git) | yes, except `pyroscope.jar` (fetched) |
+| Lab Coroot (only for `judge.mjs`; fate open after D21, §11) | `lab/coroot/` | `~/Projects/fireweave/research/profiling-lab/basic_test/coroot-lab` (not in git) | yes |
+| SDKs (L3, from P13 on) | `sdk/<language>/` | — | yes |
 | Judge's gRPC client + Parca protos | `lab/package.json` (`@grpc/grpc-js`, `@grpc/proto-loader`); protos from `upstream/parca` | borrowed from `~/Projects/fireweave/research/profiling-lab/basic_test/custom_ui` | `package.json` yes; `node_modules` no |
 | Patched profiler (from P4 on) | `third_party/opentelemetry-ebpf-profiler/` (vendored copy of Parca's fork + our commits) | — | yes |
 | Upstream reference checkouts at the pins | `upstream/parca`, `upstream/parca-agent`, `upstream/opentelemetry-ebpf-profiler` | `~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/*` | **no** (`.gitignore`; `scripts/fetch-upstream.sh` checks out the pins) |
@@ -44,6 +45,7 @@ Pins: Parca server `v0.30.1` (d9b8bc4f), parca-agent `v0.52.1` (37014a9f), profi
 ### Product statement
 
 > **Prioby** — zero-Parca-patch eBPF attribution that names the function behind database, network, and disk waits that stock Parca leaves unnamed.
+> With the opt-in SDKs (L3, D20), it also names the function behind async waits, memory, and call counts in managed runtimes.
 
 ---
 
@@ -101,29 +103,55 @@ Docker Desktop VM, kernel 7.0, load on 2 apps (NOTES Phase 9) — not a real nod
 1. **No Parca server or agent patches** in the current shape.
 2. **No eBPF C copied from Parca or OTel profiler** — the OTel profiler may be imported as a Go dependency only, not forked (unless a phase explicitly decides to fork it).
 3. **eBPF programs must declare a GPL-compatible license** — kernel verifier requirement, not optional.
-4. **No app code changes** for the eBPF collector. App *settings* are documented per language (NOTES: none needed for Java, .NET, Python). **Exception:** Track B Go memory needs one import line, `_ "net/http/pprof"` — a code change, accepted by D8.
+4. **No app code changes** for the eBPF collector. App *settings* are documented per language (NOTES: none needed for Java, .NET, Python). **Exception:** Track B Go memory needs one import line, `_ "net/http/pprof"` — a code change, accepted by D8. **L3 (D20):** the SDKs are opt-in and need one line per app (preload, `-javaagent`, startup hook, `require`); L1 and L2 never need app changes.
 5. **One change at a time. Every phase has a gate.** A failed gate stops the phase — do not proceed on assumptions.
 6. **Numbers are measured, never quoted.** Upstream figures (e.g. "<1% CPU / <200 MB") are not reported as ours.
-7. **Accepted gaps are stated up front** — never implied as "works."
+7. **Gaps are stated up front** (§3), each with the layer that closes it or as an open item — never implied as "works."
 8. **The judge harness is the acceptance test** — not "it compiles."
 9. **Do not invent APIs, flags, or file paths.** If a fact isn't in the repo, say "not sure."
 10. **Version pins are verified against `go.sum`** — no moving clones, no floating branches. **One exception (D17):** from P4 on, the profiler is `replace`d by the in-repo `third_party/opentelemetry-ebpf-profiler`; that copy is pinned by its git history in this repo, and its upstream base commit is recorded in `docs/NOTES.md`. No other local-path `replace`.
 
 ---
 
-## 3. Accepted gaps (do not chase these without a new decision)
+## 3. Gap map (D22: every gap is closed by a layer or is an eBPF-only signal)
 
-| Gap | Why it stays | Evidence |
+### 3.1 Gaps and the layer that closes them
+
+| Gap | Closed by | Phase | Evidence today |
+|---|---|---|---|
+| **Ruby function names** | L1: library offset fix (`during_gc` 1320 → 1328, Ruby 3.3 arm64); `SkipNativeResume` already in our code. Also L3 (Ruby SDK) | P4; P15 | Deployed collector: GC placeholders on 99.94% of fsync time. Test image with both fixes: disk 70%, DB 83%, network 99% of `/stats` (NOTES Ruby track) |
+| **Node async DB/HTTP function** | L3 Node SDK | P13 | 0% attributed in every tool tested: the function returned before the wait |
+| **Bun async DB/HTTP function** | L3 Bun SDK | P18 | Same async wall as Node |
+| **Managed-runtime memory** (Java, .NET, Python, Node, Ruby) | L3 SDKs | P13–P17 | Parca 0% on memory in 6/8 languages; the heap is inside the runtime |
+| **Call counts for JIT functions** (Metric B2) | L3 SDKs | P13–P18 | Call counts do not exist in a CPU profile (D11) |
+| **Short CPU bursts** (a few ms, rare) | L2 sampling rate | P11 | Not measured yet |
+
+### 3.2 Not closed by any planned layer (D22 open items — owner decision)
+
+D22 says no gap stays "accepted", but the SDK list in D20 does not reach these. Each needs one of: add an SDK, unblock P5, or amend D22.
+
+| Gap | Why no layer closes it | What would |
 |---|---|---|
-| **Ruby function names** (until P4) | Library bug: wrong `during_gc` offset for Ruby 3.3 on arm64 (1320, real 1328) makes every stack look like GC. The second bug (top C-function frame lost) is fixed in our code (`SkipNativeResume`). Stock Parca stays without Ruby wait names | Deployed collector: GC placeholders on 99.94% of fsync time. Test image with both fixes: disk 70%, DB 83%, network 99% of `/stats` (NOTES Ruby track) |
-| **Bun function names** | `bun` binary has no `.eh_frame` / `.debug_frame` in 84 MB of code; library cannot walk stacks past the first Bun frame. A fix needs a library fork (frame-pointer rule + JIT-memory unwinding) **and** a new JITDUMP reader; owner decision 2026-12-15: no fork (D9) | Every stack stops at kernel → libc → one Bun frame → end |
-| **Bun async DB/HTTP function** | Same async wall as Node — function returned before wait | Not fixable by any sampling tool |
-| **Node async DB/HTTP function** | Function returned before the wait; stack is gone | 0% attributed in every tool tested |
-| **Go network (HTTP)** | The Go HTTP client sends from a separate goroutine; the calling function is not on the send stack | Collector and raw eBPF: per app only; stock Parca ✕ (NOTES Phase 6 + 7). Go **DB** is named by the collector (100%) |
-| **Real async Rust network** | No blocked thread to watch; off-CPU cannot help | Only `block_on` lab harness showed a result |
-| **Managed-runtime memory** (Java, .NET, Python, Node, Ruby) | Heap lives inside the runtime; kernel never sees it; no zero-code pull path into Parca | Parca 0% on memory in 6/8 languages |
-| **Pyroscope as a backend** | Requires in-app SDK (code changes); excluded by constraint 4 | 20/40 found but code changes required |
-| **Coroot as a backend** | Function names only in Rust; 18 partials are endpoint/traffic-level only | 8/40 found, 1 named language |
+| **Go network (HTTP)** | The Go HTTP client sends from a separate goroutine; no Go SDK is planned. Collector and raw eBPF: per app only; stock Parca ✕ (NOTES Phase 6 + 7). Go **DB** is named (100%) | A Go SDK (context propagation in `net/http`), or amend D22 |
+| **Real async Rust network** | No blocked thread to watch; no Rust SDK is planned. Only the lab's `block_on` harness showed a result | A Rust SDK (tokio task-local), or amend D22 |
+| **Bun CPU and disk function names** | `bun` has no `.eh_frame` / `.debug_frame` (84 MB of code); the library stops at the first Bun frame. The Bun SDK as scoped (async + counts) does not name CPU or disk | P5 (library fork + JITDUMP reader, blocked by D9), or CPU profiling inside the Bun SDK |
+| **Bun memory** | JavaScriptCore heap access from an SDK is not confirmed | Check during P18 |
+
+### 3.3 eBPF-only signals (not gaps: the SDKs must not duplicate them)
+
+| Signal | Why only L1 |
+|---|---|
+| Exact fsync counts | Kernel-level; an SDK would miss code paths it does not wrap |
+| Wait cause (disk vs lock vs sleep) from the kernel stack | Only the kernel sees it |
+| DB / network time per port (`fireweave_net`) | Measured at the socket, for every caller |
+| CPU names for native code (C/C++/Rust/Go) | The stock agent's debuginfo upload names them at query time |
+
+### 3.4 Not backends (non-goals, see §6)
+
+| Tool | Why |
+|---|---|
+| Pyroscope | Requires in-app SDKs and its own server; excluded as a backend (D2). Its numbers stay in the frozen lab results only (D21) |
+| Coroot | Function names only in Rust; 18 partials are endpoint/traffic-level only (8/40 found) |
 
 ---
 
@@ -212,6 +240,8 @@ Also required (tested, NOTES Phase 9): `pid: host`, `cgroup: host`, `/sys/kernel
 | parca-agent | v0.52.1 alongside. **Required** for CPU, off-CPU, and native (Rust/C) names: the server symbolizes them from the agent's debuginfo upload (NOTES Phase 6 + 7) | other versions | collector without the agent: native frames unnamed |
 | Privileges | six capabilities, `pid: host`, `cgroup: host`, `/sys/kernel/debug`; no `--privileged` | — | missing `CHECKPOINT_RESTORE`: the collector refuses to start |
 | App settings | none (every `fw-judge.mjs` target ran with no profiler settings) | — | Track B Go memory needs `net/http/pprof` (D8) |
+| CPU sampling rate (L2) | 19 Hz (lab default, `AGENT_SAMPLING_HZ`) | 100 / 1000 Hz: P11 | — |
+| SDKs (L3) | none yet | Node, Python, Ruby, Java, .NET, Bun: P13–P18 | Go, Rust: no SDK planned (§3.2) |
 | DB wait named | Java, .NET (blocking + async), Go, Python (+ asyncio), Rust (blocking + async) | — | Node, Ruby (until P4), Bun: per app only |
 | Network wait named | .NET, Python, Rust blocking. Java, lab async Rust: only with agent `--off-cpu-threshold` > 0 | — | Go HTTP, Node, real async Rust, Ruby (until P4), Bun: per app only |
 | Disk (fsync) | exact counts in all 8; named in Java, .NET, Go, Python, Node, Rust | — | Ruby names (until P4), Bun names |
@@ -237,9 +267,9 @@ This section pins down what "efficiency of a function" means for Prioby so futur
   - **B1 — DB / network / fsync waits**: `net_wait ÷ calls` and `fsync_wait ÷ calls`. Already emitted by Prioby (see §4.2). **Free today.**
   - **B2 — arbitrary CPU functions** (e.g. `scoreOrders`): call count **does not exist** in a CPU profile. Requires one of:
     - eBPF **uprobe** on the function's symbol (Rust, Go, C/C++; only if the function is not inlined; the probe's own per-call cost must be measured)
-    - In-process counter via an SDK (JIT languages: Node, Java, Python, Ruby) — **not planned**: D14 limits the SDK to Node async
+    - In-process counter via an SDK (JIT languages) — planned in the L3 SDKs (D20, P13–P18)
     - Estimate from request rate (unreliable, not recommended)
-- **Status**: B1 free; B2 for native = P3; B2 for JIT languages not planned (P6 question 3 decides whether to open it).
+- **Status**: B1 free; B2 for native = P3; B2 for JIT languages = P13–P18.
 
 ### 5.3 Metric C — share of app CPU
 
@@ -265,10 +295,10 @@ For A, B, or C to compare "old build vs new build," profiles must carry a **vers
 | A new Parca server | Stock server already accepts non-agent senders and arbitrary type names |
 | A new UI | Parca UI already renders all profile types |
 | A new profiler library | OTel profiler library is imported, not forked (unless a phase explicitly decides) |
-| Coroot-speed sampling (1000 Hz) | No failed cell was caused by sample rate (D10); faster sampling does not fix naming failures |
+| A patched agent for sampling (e.g. Coroot-style weighted samples) | Needs an agent patch (rule 1). The higher rate itself is a stock-agent flag (D19, P11) |
 | Pyroscope backend | Requires in-app code; excluded by constraint 4 |
 | Coroot backend | Function naming only in Rust |
-| Ruby/Bun async attribution | Structurally impossible with any sampling tool |
+| Async attribution from eBPF | Sampling cannot see a function that returned before the wait; the L3 SDKs do it instead (D20) |
 | Managed-runtime memory via eBPF | Heap is invisible to the kernel |
 
 ---
@@ -287,15 +317,20 @@ Every decision that shaped the project. Do not re-litigate without a new entry.
 | D6 | — | Startup capability check: exit 1 if `CHECKPOINT_RESTORE` missing | Silent name loss is worse than failure |
 | D7 | — | No memory probe in the collector | Page faults miss heap the runtime reuses; Pyroscope found memory but requires code |
 | D8 | — | Track B: Go memory via Parca pull mode only | The one-line import (`net/http/pprof`) is the smallest path; it is a code change, so it is an explicit exception to rule 4 |
-| D9 | — | Bun stays an accepted gap | `bun` binary has no unwind tables; fix requires profiler-library fork |
-| D10 | — | Reject high-speed sampling port from Coroot | No naming failure is caused by sample rate; adds eBPF cost without fixing any cell |
+| D9 | — | Bun stays an accepted gap (now a D22 open item, §3.2) | `bun` binary has no unwind tables; fix requires profiler-library fork |
+| D10 | — | ~~Reject high-speed sampling port from Coroot~~ **Superseded by D19** for the rate; still no Coroot code or agent patch | No naming failure is caused by sample rate; adds eBPF cost without fixing any cell |
 | D11 | — | Metric B defined as B1 (waits, free) + B2 (CPU functions, needs work) | Call counts don't exist in CPU profiles |
 | D12 | — | Metric C free; automation is a script | Query API already supports it |
 | D13 | — | Fold into agent: **deferred** | Companion works; fold only if 220 MiB/node becomes a real cost |
-| D14 | — | SDK scope: tiny preload for Node async only (if chosen) | Larger SDK for memory is a separate decision |
+| D14 | — | ~~SDK scope: tiny preload for Node async only (if chosen)~~ **Superseded by D20** | Larger SDK for memory is a separate decision |
 | D15 | 2026-12-16 | This `plan.md` is the master plan; `NOTES.md` holds evidence; `Fireweave_ebpf/plan.md` is superseded | Two plans had drifted apart |
 | D16 | 2026-12-16 | **Customer-facing** — Prioby will be published | Owner decision. Drives license files, install docs, support matrix, and the README split of what is ours vs reused (P10) |
 | D17 | 2026-12-16 | **One repo: `prioby-profiler`.** Collector, docs and lab move in; `ebpf.git` is archived. Upstream clones are not committed (fetched at the pins). A patched profiler is vendored in `third_party/`, not a separate fork repo | Owner does not want to maintain several repos |
+| D18 | 2026-12-16 | Release cuts: **v0.1.0** = the eBPF product (IMPLEMENTATION.md Steps 1–8); **v1.0.0** = + sampling rate (P11) + SDKs (P12–P20); **v1.1** = P2, P3 | Ship what is measured first; the SDK track does not block it |
+| D19 | 2026-12-16 | Raise the stock agent's CPU sampling rate (target 1000 Hz, or tiered 100 / 1000 Hz), set by `--profiling-cpu-sampling-frequency` | Catches short bursts; does not fix naming (D10 stays right about that). Cost to be measured in P11 before a default is chosen |
+| D20 | 2026-12-16 | A full SDK per language (Node, Python, Ruby, Java, .NET, Bun) is a first-class layer (L3) | Async attribution, memory and JIT call counts are invisible to the kernel. Note: this is the kind of in-app SDK D2 excluded Pyroscope for; L3 is opt-in and L1 stays zero-code |
+| D21 | 2026-12-16 | Drop Pyroscope from the lab: delete `judge.mjs` after porting its CPU and memory scoring into `fw-judge.mjs`; remove `tm-pyroscope`. Pyroscope numbers stay in the frozen `results/judge-*.json` | One judge to maintain; the collector never used Pyroscope |
+| D22 | 2026-12-16 | The gap list becomes "closed by a layer" vs "eBPF-only signal"; no item stays "accepted" | §3. Four items are not reached by the planned layers (§3.2) and need a decision |
 
 ---
 
@@ -372,10 +407,11 @@ This phase closes the three "free" metrics. No fork needed.
 Repo: prioby-profiler (collector/).
 Data source: the Parca query API the UI uses. Working query code to reuse
 (not a harness for this phase):
-lab/tool-matrix/judge.mjs
-(parcaCall("ProfileTypes"), parca_agent:samples:count:cpu:nanoseconds:delta,
-parca_agent:wallclock:nanoseconds:samples:count:delta) and fw-judge.mjs
-(fireweave_net / fireweave_fsync).
+lab/tool-matrix/fw-judge.mjs (fireweave_net / fireweave_fsync; after
+IMPLEMENTATION.md Step 1b also parcaCall("ProfileTypes"),
+parca_agent:samples:count:cpu:nanoseconds:delta and
+parca_agent:wallclock:nanoseconds:samples:count:delta, ported from
+judge.mjs).
 Labels differ: agent profiles carry container="<name>", collector
 profiles carry container_id="<id>" (fw-judge.mjs:109). Map one to the
 other (docker inspect, as fw-judge.mjs does) before joining.
@@ -454,7 +490,7 @@ script prints CPU-per-call for two windows; probe cost reported.
 
 **Gate**: `scoreOrders` in Rust shows a call count in Parca; CPU-per-call computed for two windows; the uprobe's own CPU cost measured (probe off vs on).
 
-**Note**: this only works for native languages. JIT languages would need an SDK; not planned (D14, P6 question 3).
+**Note**: this only works for native languages. JIT languages get call counts from their SDK (D20, P13–P18).
 
 ---
 
@@ -552,49 +588,9 @@ Rules:
 
 ---
 
-### Phase P6 — SDK decision and (if chosen) Node async preload
+### Phase P6 — superseded
 
-**Decision first**, then code if yes.
-
-**Decision questions** (record in `NOTES.md`):
-1. Do customers (or your own teams) actually report Node async DB/HTTP as a blind spot?
-2. Is a one-line preload acceptable, or must the promise stay "zero app changes"?
-3. Is Metric B2 for JIT languages (Node, Java, Python, Ruby) a real need, or is native (Phase P3) enough?
-
-**If the answer is yes to a Node preload:**
-
-**Prompt:**
-
-```
-Write a minimal Node.js preload module in
-collector/sdk/node.
-
-Requirements:
-- Started via NODE_OPTIONS="--require ./sdk/node/index.js" (one line).
-- Attributes DB and HTTP waits to the JS function that initiated them.
-  AsyncLocalStorage only carries context across awaits; it does not name
-  a function. Capture the caller's stack at the call site (where the
-  DB/HTTP call starts) and carry it to the wait's end.
-- Emits profile type prioby_async with:
-    sample: async_wait/nanoseconds, calls/count
-    labels: comm, pid, container_id, function
-- Sends to the Parca server WriteRaw endpoint the collector uses
-  (POST /api/profiles/writeraw, JSON over the HTTP gateway; see
-  collector/writer.go).
-- PRIOBY_SDK_ENABLED=1 (default off).
-
-Rules:
-- Do not duplicate the collector's fireweave_net timing; SDK only adds
-  the function attribution the collector cannot produce.
-- If the call-site stack cannot be carried to the end of the wait in
-  the target Node version, say so and stop.
-- Test: small app doing 30 ms DB and 60 ms HTTP; confirm both functions
-  named in Parca alongside fireweave_net.
-```
-
-**Gate**: Node lab app DB + HTTP waits show function names in Parca; `fireweave_net` per-port timing still present.
-
-**If the answer is no**: record the decision, move to P7. The gap stays accepted.
+Replaced by the SDK track (D20): P12 (SDK spec) and P13 (Node SDK). The rules from the old P6 prompt carry over: capture the caller's stack at the call site (AsyncLocalStorage only carries context), do not duplicate `fireweave_net` timing, default off.
 
 ---
 
@@ -611,14 +607,13 @@ Parca from the same run; raw eBPF comes from the latest results/raw-*.json.
 Add the "prioby" row (collector + any SDKs enabled). Keep all existing
 rows unchanged (stock Parca, raw eBPF, fwcollector).
 
-Run fw-judge.mjs on all 8 targets (it scores DB, network, disk only).
-For CPU cells that should change (Ruby; Bun if P5 ran), also run
-judge.mjs --targets ruby-plain,bun (it also runs Pyroscope and Coroot).
+Run fw-judge.mjs on all 8 targets (after D21 it scores DB, network,
+disk, CPU and memory; judge.mjs no longer exists).
 Expected deltas vs the previous run (fw-2026-12-16T08-53-55-742Z.json):
 
 - Ruby disk/DB/network names: should now appear (Phase P4)
 - Bun CPU/disk names: should now appear, only if P5 ran
-- Node async DB/HTTP (if SDK shipped): should now appear
+- Node async DB/HTTP: only once P13 shipped (SDK rows are P19)
 - All other cells: unchanged
 
 Report the delta table. Flag any unexpected regression immediately.
@@ -639,7 +634,7 @@ Update NOTES.md and the architecture page with:
 1. New project name (Prioby) and profile-type prefix rule
    (fireweave_* preserved; new types use prioby_*).
 2. Updated coverage table with the Ruby/Bun/SDK cells.
-3. Updated accepted-gaps list (smaller after P4/P5).
+3. Updated gap map (plan §3: what each layer closed, the D22 open items).
 4. Updated overhead numbers if Phase P9 ran.
 5. License section (exists in NOTES Phase 8): add any fork's changed
    files (GPL-2.0 for eBPF C, Apache-2.0 for Go; modified GPL files
@@ -650,7 +645,7 @@ Then rebuild the results page from the latest judge run; ensure the
 "updated" timestamp and run file match.
 ```
 
-**Gate**: page and NOTES agree on every number; accepted-gaps list matches what the judge says.
+**Gate**: page and NOTES agree on every number; gap map matches what the judge says.
 
 ---
 
@@ -701,7 +696,7 @@ Output measured numbers; do not quote upstream figures.
 | GPL source | If we ship a binary or image: the complete source of both GPL-2.0 eBPF parts, with build scripts, or a written offer (3 years). Ours: `collector/bpf/`. The profiler's `support/ebpf` (embedded as `tracer.ebpf.<arch>`): after P4 it is in this repo (`third_party/`), so the repo itself is the source; before P4, link the pinned fork commit. Modified GPL files marked as changed |
 | eBPF license lines | Re-check `SEC("license") = "GPL"` in every `.bpf.c` after any P4/P5 change (P1 checks it today) |
 | Trademark | "Parca" not in the product name; README says "runs alongside Parca". Benchmark page: Parca, Pyroscope, Coroot are their owners' names |
-| README: ours vs reused | One paragraph: ours = probes, profile types, collector, lab and judge; reused = Parca server and agent (run unmodified, not shipped), Parca's OTel profiler fork (linked; vendored with our patches in `third_party/`, which keeps its own licenses) |
+| README: ours vs reused | Pyroscope and Coroot appear only in the frozen results, as the original comparison baseline (D21). One paragraph: ours = probes, profile types, collector, lab and judge; reused = Parca server and agent (run unmodified, not shipped), Parca's OTel profiler fork (linked; vendored with our patches in `third_party/`, which keeps its own licenses) |
 | Security posture | Six capabilities + `pid`/`cgroup` host + `/sys/kernel/debug`, no `--privileged`; kernel ≥ 5.10 with BTF; why `CHECKPOINT_RESTORE` (reads `/proc/<pid>/map_files` to name runtime frames); WriteRaw has no auth, so the Parca server must be on a private network |
 | Version | `fwcollector` has **no** version flag today (`main.go` flags: `-server`, `-fsync`, `-net`, `-flush`, `-ping`). Add `-version`, set at build time |
 | Image | Today `compose.yml` builds `image: fwcollector` locally. Publish a tagged multi-arch image (registry: decision 2) |
@@ -712,14 +707,99 @@ Output measured numbers; do not quote upstream figures.
 
 ---
 
+### Phase P11 — CPU sampling rate (L2, D19)
+
+The stock agent samples CPU; fwcollector does not (it never attaches perf sampling, NOTES "No second CPU profiler"). So the rate is a **stock-agent flag**, `--profiling-cpu-sampling-frequency` (`upstream/parca-agent/flags/collector.go:36`; lab: `AGENT_SAMPLING_HZ` in `lab/parca/docker-compose.yml`, default 19). No library patch: `third_party/` is used only by fwcollector.
+
+**Prompt:**
+
+```
+Measure the stock parca-agent at --profiling-cpu-sampling-frequency 19,
+100 and 1000 on the lab (same load, same apps, off-CPU setting fixed):
+- agent CPU and memory (same method as NOTES Phase 9)
+- Parca server CPU, memory and storage growth per minute
+- lost samples: find what the agent reports (log or :7071/metrics);
+  say "not sure" if it reports none
+- CPU verdicts from fw-judge.mjs (after D21) at each rate
+- one short-burst test: a function that runs ~5 ms about once per second;
+  how often does it appear per 10 s window at each rate
+Then propose the default and the opt-in tier. Do not patch the agent.
+```
+
+**Gate**: numbers for 19 / 100 / 1000 Hz in NOTES; a default and an opt-in tier chosen; plan §4.4 updated. Sampling math to check against: at 19 Hz a 5 ms burst gets a sample about 1 time in 10; at 1000 Hz about 5 samples every time. Over long windows both converge to the same share, so the gain is in short windows and rare bursts.
+
+---
+
+### Phase P12 — SDK spec (L3, D20)
+
+Design only, no code. One spec all SDKs follow.
+
+- **Wire format:** the collector's: `POST /api/profiles/writeraw`, JSON over the HTTP gateway (`collector/writer.go`). No auth on that endpoint (§4.4): Parca on a private network.
+- **Profile types:** `prioby_async` (`async_wait/nanoseconds`, `calls/count`), `prioby_memory` (per runtime: allocated and in-use), `prioby_calls` (`calls/count`).
+- **Labels:** `comm`, `pid`, `container_id`, `function`, `version` (the app's build: this is the clean source for plan §5.4).
+- **Switch:** `PRIOBY_SDK_ENABLED=1`, default off; one activation line per runtime.
+- **Must not duplicate** the eBPF-only signals (§3.3).
+- **Build or reuse:** all 8 lab apps already embed Pyroscope's SDKs (`lab/tool-matrix/apps/*`). Decide whether L3 wraps an existing open-source SDK or is new code. Whether Parca can ingest those SDKs' output directly: not sure, check.
+
+**Gate**: `docs/sdk-spec.md` reviewed; the build-or-reuse decision recorded in §7.
+
+---
+
+### Phases P13–P18 — one SDK per language (L3, D20)
+
+Order (D20 pushback: biggest gap surface first): Node, Python, Ruby, Java, .NET, Bun. Each SDK lives in `sdk/<language>/`. Estimates are the proposal's, not measured.
+
+| Phase | Language | Async attribution | Memory | Delivery | Est. |
+|---|---|---|---|---|---|
+| P13 | Node | `AsyncLocalStorage` + caller stack captured at the call site | V8 heap profiler | npm, `--require` | 3–5 d |
+| P14 | Python | `contextvars` | `tracemalloc` | PyPI, `sitecustomize` | 5–8 d |
+| P15 | Ruby | Fiber-local | `ObjectSpace` | RubyGems, `-r` | 3–5 d |
+| P16 | Java | context propagation across `CompletableFuture` | JFR | `-javaagent` | 5–10 d |
+| P17 | .NET | `AsyncLocal<T>` | EventPipe | `DOTNET_STARTUP_HOOKS` | 5–10 d |
+| P18 | Bun | `AsyncLocalStorage` | JavaScriptCore: not confirmed (§3.2) | `--preload` | 2–3 d |
+
+**Prompt (per language):**
+
+```
+Write the Prioby SDK for <language> in sdk/<language>/ to docs/sdk-spec.md.
+Scope: async DB/HTTP attribution to the initiating function, memory
+(if the runtime allows), call counts. One activation line; default off.
+If the runtime cannot attribute the wait to the initiating function, say
+so and stop. Test on the lab app with the SDK on: the async DB and HTTP
+functions are named in Parca; the eBPF cells (fireweave_net,
+fireweave_fsync) are unchanged; measure the app's request rate SDK off
+vs on.
+```
+
+**Gate (each)**: the language's lab app names its async DB/HTTP functions (and memory where planned) in Parca; eBPF cells unchanged; overhead measured.
+
+---
+
+### Phase P19 — Judge for SDK types
+
+Extend `fw-judge.mjs` to score `prioby_async`, `prioby_memory`, `prioby_calls` in the 8-language matrix, next to the L1 rows.
+
+**Gate**: SDK rows in the judge; no change in the L1 rows.
+
+---
+
+### Phase P20 — SDK packaging and docs
+
+Publish each SDK (npm, PyPI, RubyGems, Maven, NuGet, Bun preload); one install page per language; support matrix (§4.4) updated; license per package (B3).
+
+**Gate**: someone with no context installs one SDK from its registry into a lab app and sees its functions named.
+
+---
+
 ## 9. Test harness — what the judge does
 
-- Runs **8 language apps** with **5 known problem functions** each. `fw-judge.mjs` scores 3 of them (DB, network, disk) for fwcollector and stock Parca; `judge.mjs` scores all 5 (adds CPU, memory) for Pyroscope, Parca and Coroot.
+- Runs **8 language apps** with **5 known problem functions** each. `fw-judge.mjs` scores 3 of them (DB, network, disk) for fwcollector and stock Parca; until D21 is done, `judge.mjs` scores all 5 (adds CPU, memory) for Pyroscope, Parca and Coroot.
 - Traffic pattern: 45 seconds per app, thousands of requests.
 - Each app exposes `/stats` with true timings.
 - Judge queries Parca's API and compares attributed time vs `/stats`.
 - Verdict per cell: **✓ Found / ~ Partially found / ✕ Not found**.
-- Tool rows: stock Parca, raw eBPF, fwcollector (→ prioby collector), prioby collector + SDK (after P6).
+- Tool rows: stock Parca, raw eBPF, fwcollector (→ prioby collector); SDK rows after P19.
+- After D21 `fw-judge.mjs` is the only judge: it also scores CPU and memory. `judge.mjs` (Pyroscope, Parca, Coroot) is deleted; its numbers stay in `results/judge-*.json`.
 - Thresholds for wait cells (DB, network, disk): ≥ 10% of the true time = found, ≥ 1% or per app only = partly. CPU: ≥ 10% share of the app's CPU. Memory: ≥ 30% share of the profile. This rule does not fit sampled off-CPU data (`--off-cpu-threshold` < 1); see NOTES Phase 6 + 7.
 
 ### Running the judge
@@ -728,7 +808,6 @@ Output measured numbers; do not quote upstream figures.
 cd lab/tool-matrix
 node fw-judge.mjs                    # fwcollector + stock Parca, all targets
 node fw-judge.mjs --targets ruby-plain --kinds db,net,disk --seconds 45
-node judge.mjs --targets java,go     # Pyroscope, Parca, Coroot
 ```
 
 Flags come from each script's usage line; there are no others.
@@ -770,8 +849,10 @@ Applies once P4 has vendored the profiler into `third_party/opentelemetry-ebpf-p
 | Frame counter | Log line every 60 s (`type=total/unnamed`); no `/metrics`; GC placeholder frames count as named, which hid the Ruby bug | **Scheduled: do it in P4**, before the offset fix, so the fix shows in the counter. Then `/metrics` and alert on ratio, not zero |
 | Off-CPU threshold | The value is a probability, not a time. Measured 1 / 0.1 / 0.01 (NOTES Phase 6 + 7); 0.1 names the same functions at about ¼ the agent CPU | Owner to confirm 0.1; Parca values are then ~10% of the real wait |
 | Results page off-CPU footnote | Conflict found: `build-table.mjs:89` credits Pyroscope's lock hook for Java network; NOTES measured 87% with no Pyroscope (off-CPU). `judge.mjs:307` says Parca keeps "~20–30% of events"; NOTES says threshold 1 records every event | P8: correct both; footnote every Parca disk/DB/network cell with the off-CPU setting |
-| Full judge rerun after P4/P5/P6 | Pending | Phase P7 |
-| SDK scope decision | Pending | Phase P6 decision questions |
+| Full judge rerun after P4/P5 | Pending | Phase P7 |
+| SDK scope | Decided: D20 (six languages) | §3.2: Go and Rust have no SDK; decide or amend D22 |
+| Lab reproducibility | The judged `tm-*-plain` containers were started by one-off `docker compose run` commands (entrypoint and env overrides) that are not in the repo | IMPLEMENTATION.md Step 1b: define them as compose services |
+| Coroot after D21 | Only `judge.mjs` used `lab/coroot`; with it deleted nothing runs Coroot | Keep as frozen config or delete (owner) |
 
 ---
 
@@ -781,8 +862,8 @@ Applies once P4 has vendored the profiler into `third_party/opentelemetry-ebpf-p
 Context: Prioby profiler — a companion eBPF collector for stock Parca.
 Repo: ~/Projects/fireweave/research/prioby-profiler (the only repo, D17).
 Plan: plan.md (master), IMPLEMENTATION.md. Evidence: docs/NOTES.md.
-Code: collector/ (collector), lab/tool-matrix (fw-judge.mjs; judge.mjs for
-Pyroscope/Parca/Coroot), lab/parca (lab server + agent), deploy/.
+Code: collector/ (collector), lab/tool-matrix (fw-judge.mjs, the only
+judge after D21), lab/parca (lab server + agent), deploy/, sdk/ (P13 on).
 Patched profiler (from P4): third_party/opentelemetry-ebpf-profiler.
 Upstream reference checkouts at the pins: upstream/ (not in git).
 Collector binary: fwcollector.
@@ -815,25 +896,26 @@ Hard rules:
 | P3 | To do | Call counter for native (Metric B2) | Rust `scoreOrders` call count in Parca; probe cost measured | CPU-per-call unmeasurable for native |
 | P4 | Half done (`SkipNativeResume`) | Ruby names fixed; GC frames counted | Ruby disk/DB/network named via the vendored `third_party/` patch | Ruby stays blind |
 | P5 | Blocked on decision (D9) | Bun CPU/disk names fixed | Bun CPU/disk JS functions named | Bun stays blind |
-| P6 | Decision pending | SDK decision; Node async preload if chosen | Decision recorded; preload names Node async | Node async stays blind |
-| P7 | After P4–P6 | Judge delta table | Expected deltas; no regressions | "Works" without evidence |
+| P6 | Superseded (D20) | — | — | — |
+| P7 | After P4 (and P5 if run) | Judge delta table | Expected deltas; no regressions | "Works" without evidence |
 | P8 | License section exists | Docs and results page updated | Page and NOTES agree | Stale numbers |
 | P9 | Done on Docker Desktop | Measured overhead on real node; x86_64 + second kernel | Numbers in NOTES | Quoted instead of measured; coverage overstated |
 | P10 | To do (after P1) | Publishable repo: licenses, NOTICE, GPL source, image, install doc | A stranger runs the image against their own Parca | Published without license compliance; nothing to run |
+| P11 | v1.0 (D18) | Sampling rate measured and set (L2) | 19/100/1000 Hz numbers; default chosen | Short bursts missed |
+| P12 | v1.0 | SDK spec; build-or-reuse decided | Spec reviewed | SDKs diverge |
+| P13–P18 | v1.0 | SDKs: Node, Python, Ruby, Java, .NET, Bun | Each lab app names its async functions | Async and memory stay blind |
+| P19 | v1.0 | Judge scores SDK types | SDK rows, L1 rows unchanged | "Works" without evidence |
+| P20 | v1.0 | SDKs published with docs | Stranger installs one SDK | Nothing to install |
 
 ---
 
 ## 14. What stays out after all phases
 
-Even after P0–P10, these remain accepted gaps — state them, do not chase them:
+After P0–P20, by D22 nothing is an "accepted gap". What remains:
 
-- Ruby **async** attribution (function returns before wait)
-- Bun **async** DB/HTTP function
-- Node **async** DB/HTTP function (unless SDK accepted; SDK still may not close it fully)
-- Go **network** (HTTP client sends from a separate goroutine)
-- Real async Rust **network**
-- Managed-runtime **memory** (Java, .NET, Python, Node, Ruby)
-- **x86_64** coverage (until tested)
+- **eBPF-only signals** (§3.3): by design, not gaps.
+- **D22 open items** (§3.2), until decided: Go network, real async Rust network, Bun CPU/disk names, Bun memory.
+- **Coverage not yet tested**: x86_64 and a second kernel (P9).
 
 ---
 
@@ -849,6 +931,7 @@ Even after P0–P10, these remain accepted gaps — state them, do not chase the
 | 2026-12-16 | Second review: Go gap is network, not DB; judge scope (fw-judge = DB/net/disk); Metric A in P2; B2 for JIT not planned; label mapping; rebase base = Parca fork |
 | 2026-12-16 | D16 customer-facing; P0 closed; §4.4 support matrix; P10 publish readiness (NOTICE owed for go-freelru and grpc) |
 | 2026-12-16 | D17 one repo: layout, vendored profiler instead of a fork repo, rule 10 exception |
+| 2026-12-16 | D18 release cuts; D19 sampling rate (overturns D10's rate part); D20 SDK per language (overturns D14); D21 drop Pyroscope / one judge; D22 gap map; new phases P11–P20; P6 superseded |
 
 ---
 
