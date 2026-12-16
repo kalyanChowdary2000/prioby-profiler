@@ -505,3 +505,22 @@ Result `lab/tool-matrix/results/fw-2026-12-16T12-31-53-181Z.json` (45 s, all kin
 | Memory `renderCatalogRows`, SDK (allocation share) | — | **✓ 45%** (the rest: the JDK HTTP server and JDBC) |
 | Memory, stock Parca | ✕ | ✕ |
 | Disk / DB, collector | ✓ / ✓ | ✓ / ✓ |
+
+## P17: .NET SDK (2026-12-16, IMPLEMENTATION.md Step 15)
+
+Code: `sdk/dotnet/` (`StartupHook.cs`, `Sdk.cs`, `Prioby.csproj`), built by `sdk/dotnet/build.sh` (`dotnet publish` in `mcr.microsoft.com/dotnet/sdk:10.0`, then a self-check) into `sdk/dotnet/build/` (15 MB with dependencies; not committed). `DOTNET_STARTUP_HOOKS=/path/Prioby.dll`; off unless `PRIOBY_SDK_ENABLED=1`. Lab service `dotnet-sdk` (`tm-dotnet-sdk`, `fw-judge.mjs` target `dotnet-sdk`), same image as dotnet-plain.
+
+- **Memory (`prioby_memory`, `alloc_space`):** a live EventPipe session on the app's own process (`Microsoft.Diagnostics.NETCore.Client` `DiagnosticsClient`), GC + JIT + Loader keywords; GC `AllocationTick` events (one per ~100 KB allocated, with the allocating stack) resolved to method names by `TraceLog.CreateFromEventPipeSession` with rundown at start (`Microsoft.Diagnostics.Tracing.TraceEvent` 4.0.2). Both libraries are MIT. Allocation rate, not live bytes. No line numbers.
+- **Why not plain `EventListener`:** it receives runtime events on a dispatch thread, so `AllocationTick` carries the type name but not the allocating stack. Not tested in code.
+- **Async:** not hooked. The collector already names the .NET async DB and HTTP waits (✓ 98–100% below).
+
+Result `lab/tool-matrix/results/fw-2026-12-16T12-44-15-506Z.json` (45 s, all kinds):
+
+| Cell | dotnet-plain (SDK off) | dotnet-sdk (SDK on) |
+|---|---|---|
+| Requests | 10,685 | 10,736 (no measurable cost) |
+| Collector disk / DB / network / DB sync / network sync | 90 / 100 / 99 / 99 / 100% | 88 / 98 / 100 / 99 / 100% (unchanged) |
+| Memory `RenderCatalogRows`, SDK (allocation share) | — | **✓ 96%** |
+| Memory, stock Parca | ✕ | ✕ |
+| Container memory after the run | 254 MiB | 309 MiB (+55 MiB) |
+| Idle CPU | 0.1–0.2% | 0.5–3.4% |

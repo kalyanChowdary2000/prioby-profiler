@@ -32,5 +32,20 @@ services:
       LD_PRELOAD: ""
       Logging__LogLevel__Microsoft.AspNetCore: Warning
     networks: [toolmatrix]
+  # dotnet-plain plus the Prioby SDK (L3, sdk/dotnet; build it first with sdk/dotnet/build.sh). fw-judge.mjs target dotnet-sdk.
+  dotnet-sdk:
+    profiles: [plain]
+    build: .
+    image: dotnet-dotnet
+    container_name: tm-dotnet-sdk
+    environment:
+      CORECLR_ENABLE_PROFILING: "0"
+      LD_PRELOAD: ""
+      Logging__LogLevel__Microsoft.AspNetCore: Warning
+      DOTNET_STARTUP_HOOKS: /sdk/Prioby.dll
+      PRIOBY_SDK_ENABLED: "1"
+      PRIOBY_SERVER: "http://host.docker.internal:7070"
+    volumes: ["../../../../sdk/dotnet/build:/sdk:ro"]
+    networks: [toolmatrix]
 networks:
   toolmatrix: { external: true }

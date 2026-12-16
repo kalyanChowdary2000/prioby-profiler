@@ -12,3 +12,4 @@
 __pycache__/
 # SDK build output (sdk/java/build.sh)
 /sdk/java/build/
+/sdk/dotnet/build/
