@@ -21,5 +21,16 @@ services:
       # Same as the stock appsettings.json of the ASP.NET template: no per-request info logs.
       Logging__LogLevel__Microsoft.AspNetCore: Warning
     networks: [toolmatrix]
+  # The judged variant (fw-judge.mjs target dotnet-plain): the Pyroscope CLR profiler and its LD_PRELOAD switched off, no port.
+  dotnet-plain:
+    profiles: [plain]
+    build: .
+    image: dotnet-dotnet
+    container_name: tm-dotnet-plain
+    environment:
+      CORECLR_ENABLE_PROFILING: "0"
+      LD_PRELOAD: ""
+      Logging__LogLevel__Microsoft.AspNetCore: Warning
+    networks: [toolmatrix]
 networks:
   toolmatrix: { external: true }

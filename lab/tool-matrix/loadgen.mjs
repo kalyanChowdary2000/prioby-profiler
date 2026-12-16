@@ -1,4 +1,4 @@
-// Runs inside the toolmatrix network (so Coroot sees the calls). Prints one JSON line with the run window,
+// Runs inside the toolmatrix network (the judged apps publish no ports). Prints one JSON line with the run window,
 // per-endpoint call counts and the app's own /stats (the answer key).
 // usage: node loadgen.mjs <baseUrl> <seconds> <concurrency> '<json [[method, path, weight], ...]>'
 const [base, seconds, concurrency, endpointsJson] = process.argv.slice(2)

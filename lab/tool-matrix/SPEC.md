@@ -1,5 +1,7 @@
 # Tool-matrix lab: app spec
 
+> **Status (2026-12-16, plan.md D21/D25):** the Pyroscope server and `judge.mjs` are removed; Pyroscope results stay in `results/judge-*.json`. The Pyroscope code below stays in the apps: the `plain` services switch it off, except in Node and Rust, which have no switch (their agents run and their uploads fail, as in the saved baseline). The judge is `fw-judge.mjs`; it runs the `plain` services in `apps/<lang>/compose.yml`.
+
 Every language gets one small HTTP app with the **same five planted problems**, each in its own named function, so a judge script can check whether Pyroscope, Parca and Coroot name the right function for each problem.
 
 ## Shared base (already running: `docker compose up -d` in this folder)

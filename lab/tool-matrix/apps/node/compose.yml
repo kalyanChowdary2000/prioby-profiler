@@ -6,5 +6,13 @@ services:
     command: ["sh", "-c", "exec node ${NODE_FLAGS---perf-basic-prof-only-functions --interpreted-frames-native-stack} src/server.ts"]
     ports: ["9105:8080"]
     networks: [toolmatrix]
+  # The judged variant (fw-judge.mjs target node-noflags): no perf-map flags, no port. The app has no Pyroscope off switch.
+  node-noflags:
+    profiles: [plain]
+    build: .
+    image: node-node
+    container_name: tm-node-noflags
+    command: ["sh", "-c", "exec node src/server.ts"]
+    networks: [toolmatrix]
 networks:
   toolmatrix: { external: true }

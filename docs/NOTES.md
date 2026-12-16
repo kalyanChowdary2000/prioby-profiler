@@ -296,3 +296,37 @@ See "Stated up front" in plan.md.
 - **Scrub:** local home paths in 14 result files were rewritten to `lab/tool-matrix/…` / `<old-lab>/…`.
 - **Checks:** `npm ci` in `lab/` and the query proto load; `docker compose config` on all three compose files; collector image built from the repo root (runs `go generate`, `go test`); `fw-judge.mjs --no-restart --targets go-plain,python-plain` from `lab/tool-matrix/` against the running lab: all 24 tool verdicts (8 cells × fwcollector, stock Parca, raw eBPF) equal `fw-2026-12-16T08-53-55-742Z.json`; fsync 2,320 / 2,320 (Go), 1,066 / 1,066 (Python). Run file: `lab/tool-matrix/results/fw-checks/consolidation-check-2026-12-16.json`.
 - **Not yet done:** the running lab containers were started from the old folders; they have not been recreated from `lab/parca`, `lab/tool-matrix` and `deploy/compose.lab.yml`. `ebpf.git` is not archived yet.
+
+## P1: collector state verified (2026-12-16, IMPLEMENTATION.md Step 2)
+
+Read-only check of `collector/` against the pins in `upstream/`.
+
+1. **Profiler pin.** `collector/go.mod:6` and `upstream/parca-agent/go.mod:213` have the same line: `replace go.opentelemetry.io/ebpf-profiler => github.com/parca-dev/opentelemetry-ebpf-profiler v0.0.202641-0.20261204014608-e145e0e53748`. Match.
+2. **eBPF licenses.** `collector/bpf/fsync.bpf.c:9` and `collector/bpf/net.bpf.c:14`: `char LICENSE[] SEC("license") = "GPL";`, both with `// SPDX-License-Identifier: GPL-2.0` on line 1. Match.
+3. **Profile types.** `fireweave_ping` (`main.go:72`), `fireweave_fsync` and `fireweave_net` (`main.go:92`). No others. Match.
+4. **Capability check.** `hasCap` (`main.go:194-202`) reads `CapEff` from `/proc/self/status`; `main.go:87` logs a warning if neither `CAP_CHECKPOINT_RESTORE` nor `CAP_SYS_ADMIN` is set (the collector still runs; Java/.NET/Python frames would stay unnamed). Match.
+5. **Network-round fixes.** Send starts or closes a round (`net.bpf.c:112-138`, `start_round` at 94); the reply is recorded on `kretprobe/tcp_recvmsg` (`net.bpf.c:152-167`); the return value is `int ret` (`net.bpf.c:153`, "a 64-bit read would not sign-extend -EAGAIN"); `tcp_close` closes the round and deletes it (`net.bpf.c:170-179`). Match.
+6. **Registration points for a new profile type** (all in `collector/`):
+   - the probe's sample type: `typeMeta("<sample_type>")` (`probes.go:59`, used at 72 and 106);
+   - the routing switch on `SampleTypes[0].Type` in `ReportTraceEvent` (`main.go:42-52`);
+   - an aggregator: `newAgg("<prioby_name>", "<sample_type>", "<unit>")` and a field in `traceReporter` (`main.go:26-31`, 92);
+   - the flush call that collects every aggregator for one WriteRaw (`main.go:159`);
+   - labels in `agg.flush` (`profile.go:161-168`): `__name__`, `comm`, `pid`, `container_id`, `dport`.
+   No validation on our side; the Parca server accepts any type name. The judge queries types by name (`lab/tool-matrix/fw-judge.mjs`).
+
+**Mismatch found:** only a stale path in a comment, `net.bpf.c:2` (`research/tool-matrix-lab/rawebpf/probes.bt`), fixed to `lab/tool-matrix/rawebpf/probes.bt`. No bug tickets.
+
+## Step 1b: one judge, a reproducible lab (2026-12-16, plan D21, D24, D25)
+
+- **Judged containers are compose services now.** The six one-off `docker compose run` containers were read with `docker inspect` and written as `plain`-profile services in `lab/tool-matrix/apps/<lang>/compose.yml`: `java-plain` (entrypoint `java`, no `-javaagent`), `dotnet-plain` (`CORECLR_ENABLE_PROFILING=0`, `LD_PRELOAD=""`), `go-plain` (`PYROSCOPE=off`, port 9113), `tm-python-plain` (`PY_ONCPU=true`, `PYROSCOPE=off`), `tm-ruby-plain` (`PYROSCOPE=off`), `node-noflags` (no perf-map flags). `tm-rust` and `tm-bun` were already services. Start one with `docker compose -f apps/<lang>/compose.yml up -d <service>`.
+- **Agent setting recorded.** The judged agent ran with `--off-cpu-threshold=1`, set by an environment variable that was not in the repo. `lab/parca/.env` now holds `AGENT_OFF_CPU=1` and `AGENT_SAMPLING_HZ=19`.
+- **Go memory.** Parca's `tm-go` scrape job pointed at port 9103 of the old Pyroscope-on `tm-go` container; the judged `tm-go-plain` had no memory data in Parca. New scrape job `tm-go-plain` → port 9113 (`lab/parca/parca.yaml`).
+- **Pyroscope SDK in the apps (D25).** Go, Python, Ruby, Java, .NET and Bun have it switched off in the plain services. Node and Rust have no off switch: their agents run and their uploads fail with no server, as in the saved baseline.
+- **`fw-judge.mjs` scores CPU and memory** for stock Parca (ported from `judge.mjs`, Parca rows only; same thresholds; window `[start − 1 s, end + 12 s]` as in `judge.mjs`). The collector cells for CPU and memory stay empty: it records waits only. Default `--kinds` is now all five.
+- **Removed:** `lab/tool-matrix/judge.mjs` (also its `--raw` bpftrace mode, so `results/raw-*.json` are frozen too), the `tm-pyroscope` service, `lab/coroot/` (D24). Frozen results kept.
+- **Lab recreated from the repo**: `lab/parca` (server + agent), the 8 judged apps, `deploy/compose.lab.yml`. All 8 apps answer `/stats`.
+- **Check run** `lab/tool-matrix/results/fw-2026-12-16T10-26-37-143Z.json`, all 8 targets, all 5 kinds, 0 errors. Against `fw-2026-12-16T08-53-55-742Z.json` (waits, fwcollector and Parca) and the newest `judge-*.json` per target (Parca CPU and memory): 73 of 76 verdicts the same. Differences:
+  - go-plain Parca memory ✕ → ✓ (99% of `inuse_objects`): expected, the new scrape job.
+  - python-plain Parca DB async ✕ → partly (0% → 2% of the true time): at the 1% line.
+  - rust Parca memory ✓ → partly (36% → 29%) in that run, which used the collector's early window (start − 11 s). With the `judge.mjs` window, `fw-2026-12-16T10-31-18-315Z.json` (Rust, all 5 kinds): ✓ 31%. Close to the 30% line.
+- `tools-by-language.html` rebuilds (160/160 boxes).

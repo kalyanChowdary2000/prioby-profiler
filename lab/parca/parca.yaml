@@ -16,6 +16,10 @@ scrape_configs:
     scrape_interval: "10s"
     static_configs:
       - targets: ["host.docker.internal:9103"]
+  - job_name: "tm-go-plain"
+    scrape_interval: "10s"
+    static_configs:
+      - targets: ["host.docker.internal:9113"]
   - job_name: "tm-rust"
     scrape_interval: "10s"
     static_configs:

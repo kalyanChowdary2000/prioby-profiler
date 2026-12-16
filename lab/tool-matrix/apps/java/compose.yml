@@ -12,5 +12,14 @@ services:
       PYROSCOPE_PROFILER_ALLOC: 512k
       PYROSCOPE_PROFILER_LOCK: 1ms
     networks: [toolmatrix]
+  # The judged variant (fw-judge.mjs target java-plain): no Pyroscope agent (entrypoint without -javaagent), no port.
+  java-plain:
+    profiles: [plain]
+    build: .
+    image: java-java
+    container_name: tm-java-plain
+    entrypoint: ["java"]
+    command: ["-cp", "/app/app.jar:/app/lib/*", "App"]
+    networks: [toolmatrix]
 networks:
   toolmatrix: { external: true }

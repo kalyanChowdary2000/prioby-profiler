@@ -17,7 +17,7 @@
 | **Primary backend** | Stock Parca server `v0.30.1` |
 | **Stock agent version** | `parca-agent v0.52.1` |
 | **Profiler library** | Parca's fork of the OpenTelemetry eBPF profiler, commit `e145e0e5` |
-| **Test harness** | `lab/tool-matrix/fw-judge.mjs` (fwcollector + stock Parca; 8 languages; DB, network, disk today; CPU and memory move in from `judge.mjs`, which is then deleted (D21)) |
+| **Test harness** | `lab/tool-matrix/fw-judge.mjs` (fwcollector + stock Parca; 8 languages; DB, network, disk; CPU and memory for stock Parca, ported from the deleted `judge.mjs` (D21)) |
 | **Collector binary** | `fwcollector` (built from `collector/`) |
 | **Profile-type prefix** | `fireweave_*` **kept as-is** (already stored, already queried; do not rename retroactively) |
 | **New profile-type prefix** | `prioby_*` for **every** new type, from the collector or an SDK (e.g. P3 `prioby_calls`, P12 `prioby_async`). Existing `fireweave_*` types keep their names (D4) |
@@ -34,7 +34,6 @@ Layout of `prioby-profiler`. The consolidation (IMPLEMENTATION.md Step 1) was do
 | Lab deploy of the collector | `deploy/compose.lab.yml` | `companion/compose.yml` | yes |
 | Judge, apps, load, results, results page | `lab/tool-matrix/` (+ `lab/tools-by-language.html`) | `~/Projects/fireweave/research/profiling-lab/basic_test/research/tool-matrix-lab`, `~/Projects/fireweave/research/profiling-lab/basic_test/research/tools-by-language.html` (not in git) | yes |
 | Lab Parca server + agent | `lab/parca/` | `~/Projects/fireweave/research/profiling-lab/basic_test/parca-lab` (not in git) | yes |
-| Lab Coroot (only for `judge.mjs`; fate open after D21, §11) | `lab/coroot/` | `~/Projects/fireweave/research/profiling-lab/basic_test/coroot-lab` (not in git) | yes |
 | SDKs (L3, from P13 on) | `sdk/<language>/` | — | yes |
 | Judge's gRPC client + Parca protos | `lab/package.json` (`@grpc/grpc-js`, `@grpc/proto-loader`); protos from `upstream/parca` | borrowed from `~/Projects/fireweave/research/profiling-lab/basic_test/custom_ui` | `package.json` yes; `node_modules` no |
 | Patched profiler (from P4 on) | `third_party/opentelemetry-ebpf-profiler/` (vendored copy of Parca's fork + our commits) | — | yes |
@@ -796,20 +795,22 @@ Publish each SDK (npm, PyPI, RubyGems, Maven, NuGet, Bun preload); one install p
 
 ## 9. Test harness — what the judge does
 
-- Runs **8 language apps** with **5 known problem functions** each. `fw-judge.mjs` scores 3 of them (DB, network, disk) for fwcollector and stock Parca; until D21 is done, `judge.mjs` scores all 5 (adds CPU, memory) for Pyroscope, Parca and Coroot.
+- Runs **8 language apps** with **5 known problem functions** each. `fw-judge.mjs` scores all 5 for stock Parca and 3 of them (DB, network, disk) for fwcollector, which records waits only. Parca memory exists only for Go and Rust (their own pprof endpoints, scraped by `lab/parca/parca.yaml`).
 - Traffic pattern: 45 seconds per app, thousands of requests.
 - Each app exposes `/stats` with true timings.
 - Judge queries Parca's API and compares attributed time vs `/stats`.
 - Verdict per cell: **✓ Found / ~ Partially found / ✕ Not found**.
 - Tool rows: stock Parca, raw eBPF, fwcollector (→ prioby collector); SDK rows after P19.
-- After D21 `fw-judge.mjs` is the only judge: it also scores CPU and memory. `judge.mjs` (Pyroscope, Parca, Coroot) is deleted; its numbers stay in `results/judge-*.json`.
+- `fw-judge.mjs` is the only judge (D21). `judge.mjs` (Pyroscope, Parca, Coroot, and the `--raw` bpftrace mode) is deleted; its numbers stay in `results/judge-*.json` and `results/raw-*.json`, so the raw eBPF row is frozen too.
+- The judged apps are the `plain` services in `lab/tool-matrix/apps/<lang>/compose.yml` (plus `tm-rust`, `tm-bun`); the agent's off-CPU setting is in `lab/parca/.env`.
 - Thresholds for wait cells (DB, network, disk): ≥ 10% of the true time = found, ≥ 1% or per app only = partly. CPU: ≥ 10% share of the app's CPU. Memory: ≥ 30% share of the profile. This rule does not fit sampled off-CPU data (`--off-cpu-threshold` < 1); see NOTES Phase 6 + 7.
 
 ### Running the judge
 
 ```bash
 cd lab/tool-matrix
-node fw-judge.mjs                    # fwcollector + stock Parca, all targets
+# once: docker compose -f apps/<lang>/compose.yml up -d <plain service>; lab/parca and deploy/compose.lab.yml up
+node fw-judge.mjs                    # fwcollector + stock Parca, all targets, all 5 kinds
 node fw-judge.mjs --targets ruby-plain --kinds db,net,disk --seconds 45
 ```
 
@@ -854,8 +855,8 @@ Applies once P4 has vendored the profiler into `third_party/opentelemetry-ebpf-p
 | Results page off-CPU footnote | Conflict found: `build-table.mjs:89` credits Pyroscope's lock hook for Java network; NOTES measured 87% with no Pyroscope (off-CPU). `judge.mjs:307` says Parca keeps "~20–30% of events"; NOTES says threshold 1 records every event | P8: correct both; footnote every Parca disk/DB/network cell with the off-CPU setting |
 | Full judge rerun after P4/P5 | Pending | Phase P7 |
 | SDK scope | Decided: D20 (six languages) | §3.2: Go and Rust have no SDK; decide or amend D22 |
-| Lab reproducibility | The judged `tm-*-plain` containers were started by one-off `docker compose run` commands (entrypoint and env overrides) that are not in the repo | IMPLEMENTATION.md Step 1b: define them as compose services |
-| Coroot after D21 | Only `judge.mjs` used `lab/coroot`; with it deleted nothing runs Coroot | Keep as frozen config or delete (owner) |
+| Lab reproducibility | Fixed in Step 1b: the judged containers are `plain` compose services; `lab/parca/.env` holds `AGENT_OFF_CPU=1` | — |
+| Coroot after D21 | Decided D24: `lab/coroot/` deleted; frozen results kept | — |
 
 ---
 

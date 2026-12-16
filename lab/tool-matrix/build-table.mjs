@@ -719,8 +719,8 @@ ${diagrams}
 </ul>
 
 <footer>
-  The "numbers" link in each box shows the measurement. The raw data is in research/tool-matrix-lab/results/.
-  Configuration: Docker on an Apple Silicon Mac (Linux arm64), Pyroscope 2.5, Parca agent 0.52, Coroot (latest version), bpftrace 0.23 (script: research/tool-matrix-lab/rawebpf/probes.bt).
+  The "numbers" link in each box shows the measurement. The raw data is in lab/tool-matrix/results/.
+  Configuration: Docker on an Apple Silicon Mac (Linux arm64), Pyroscope 2.5, Parca agent 0.52, Coroot (latest version), bpftrace 0.23 (script: lab/tool-matrix/rawebpf/probes.bt).
   The text on this page follows the ASD-STE100 Simplified Technical English rules.
 </footer>
 </main>

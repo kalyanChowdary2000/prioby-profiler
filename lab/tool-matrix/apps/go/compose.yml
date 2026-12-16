@@ -4,5 +4,14 @@ services:
     container_name: tm-go
     ports: ["9103:8080"]
     networks: [toolmatrix]
+  # The judged variant (fw-judge.mjs target go-plain): Pyroscope off. Port 9113 for Parca's tm-go-plain memory scrape (lab/parca/parca.yaml).
+  go-plain:
+    profiles: [plain]
+    build: .
+    image: go-app
+    container_name: tm-go-plain
+    environment: { PYROSCOPE: "off" }
+    ports: ["9113:8080"]
+    networks: [toolmatrix]
 networks:
   toolmatrix: { external: true }

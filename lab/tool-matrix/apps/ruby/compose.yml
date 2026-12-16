@@ -4,6 +4,14 @@ services:
     container_name: tm-ruby
     ports: ["9107:8080"]
     networks: [toolmatrix]
+  # The judged variant (fw-judge.mjs target ruby-plain): Pyroscope off, no port.
+  tm-ruby-plain:
+    profiles: [plain]
+    build: .
+    image: ruby-tm-ruby
+    container_name: tm-ruby-plain
+    environment: { PYROSCOPE: "off" }
+    networks: [toolmatrix]
 networks:
   toolmatrix:
     external: true

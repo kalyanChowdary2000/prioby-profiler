@@ -1,0 +1,135 @@
+{
+  "seconds": 45,
+  "kinds": [
+    "cpu",
+    "memory"
+  ],
+  "results": [
+    {
+      "name": "rust",
+      "lang": "Rust",
+      "container": "tm-rust",
+      "id": "21fb6ac6ef3ca527974aaf3c31a5ab427bcfb718439ecd8b5386b93076224d32",
+      "window": [
+        1797416835472,
+        1797416903480
+      ],
+      "counts": {
+        "POST /memory": 32839,
+        "GET /cpu": 32783
+      },
+      "errors": {},
+      "stats": {
+        "render_catalog_rows": {
+          "calls": 32839,
+          "totalMs": 21702.950622999993
+        },
+        "score_orders": {
+          "calls": 32783,
+          "totalMs": 310963.99575499864
+        }
+      },
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 32783,
+            "totalMs": 310963.99575499864
+          },
+          "parca": {
+            "verdict": "y",
+            "share": 0.9244858611825193,
+            "evidence": "92% of parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-rust\"}"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "n",
+            "share": 0,
+            "evidence": "0% of the app's CPU (raw: processor samples) [run rust]"
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "calls": 32839,
+            "totalMs": 21702.950622999993
+          },
+          "parca": {
+            "verdict": "y",
+            "share": 0.3236916450835408,
+            "evidence": "32% of memory:inuse_space:bytes:space:bytes{job=\"tm-rust\"}"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "n",
+            "share": 0,
+            "evidence": "0% of memory:page faults (raw) [run rust]"
+          }
+        }
+      }
+    },
+    {
+      "name": "go-plain",
+      "lang": "Go",
+      "container": "tm-go-plain",
+      "id": "2d3b9fa7e4ccb3001dad69f5aeb86948a9028a3ce6e2dd4d74c773e8e01b03c8",
+      "window": [
+        1797416882897,
+        1797416950907
+      ],
+      "counts": {
+        "POST /memory": 22830,
+        "GET /cpu": 22675
+      },
+      "errors": {},
+      "stats": {
+        "renderCatalogRows": {
+          "calls": 22830,
+          "totalMs": 33579.21499999995
+        },
+        "scoreOrders": {
+          "calls": 22675,
+          "totalMs": 312025.9250000011
+        }
+      },
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 22675,
+            "totalMs": 312025.9250000011
+          },
+          "parca": {
+            "verdict": "y",
+            "share": 0.850007637085688,
+            "evidence": "85% of parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-go-plain\"}"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "y",
+            "share": 0.49259660527266164,
+            "evidence": "49% of the app's CPU (raw: processor samples) [run go-plain]"
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "calls": 22830,
+            "totalMs": 33579.21499999995
+          },
+          "parca": {
+            "verdict": "y",
+            "share": 0.9912107381872789,
+            "evidence": "99% of memory:inuse_objects:count:space:bytes{job=\"tm-go-plain\"}"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "y",
+            "share": 0.878584833180095,
+            "evidence": "88% of memory:page faults (raw) [run go-plain]"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -6,6 +6,14 @@ services:
     environment:
       PY_ONCPU: ${PY_ONCPU:-true}
     networks: [toolmatrix]
+  # The judged variant (fw-judge.mjs target python-plain): Pyroscope off, no port.
+  tm-python-plain:
+    profiles: [plain]
+    build: .
+    image: python-tm-python
+    container_name: tm-python-plain
+    environment: { PY_ONCPU: "true", PYROSCOPE: "off" }
+    networks: [toolmatrix]
 networks:
   toolmatrix:
     external: true

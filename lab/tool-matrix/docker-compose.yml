@@ -1,4 +1,5 @@
-# Shared base for the tool-matrix lab: database, shipping service, Pyroscope server, one network.
+# Shared base for the tool-matrix lab: database, shipping service, one network.
+# The Pyroscope server was removed with judge.mjs (plan.md D21); its results stay in results/judge-*.json.
 # Each language app lives in apps/<lang>/ with its own compose file that joins the "toolmatrix" network.
 name: toolmatrix
 services:
@@ -14,11 +15,6 @@ services:
     container_name: tm-shipping
     command: ["node", "/srv/shipping.mjs"]
     volumes: ["./base:/srv:ro"]
-    networks: [toolmatrix]
-  pyroscope:
-    image: grafana/pyroscope:latest
-    container_name: tm-pyroscope
-    ports: ["4040:4040"]
     networks: [toolmatrix]
 networks:
   toolmatrix: { name: toolmatrix }

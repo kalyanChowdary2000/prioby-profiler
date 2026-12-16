@@ -2,10 +2,14 @@
 // Judge for the companion collector (Fireweave_ebpf/companion, "fwcollector"): the 5th tool.
 // Runs load on the apps started WITHOUT any profiler settings, then scores, from the same run:
 //   - fwcollector: fireweave_net (send-side stack, send-to-last-reply time) and fireweave_fsync
-//   - stock Parca: parca_agent wallclock (off-CPU) for the same container
+//   - stock Parca: parca_agent wallclock (off-CPU) for the same container; CPU and memory (D21: ported from
+//     the deleted judge.mjs, Parca rows only)
 // against each app's own /stats. Raw eBPF numbers come from the latest raw-*.json (those runs used
-// the perf-map settings). Same thresholds as judge.mjs: waits >= 10% of the true time = found, >= 1% = partly.
-// usage: node fw-judge.mjs [--seconds 45] [--targets java-plain,...] [--kinds db,net,disk]
+// the perf-map settings). Thresholds: waits >= 10% of the true time = found, >= 1% = partly;
+// CPU >= 10% of the app's CPU profile = found, > 0.5% = partly; memory >= 30% of a memory profile, > 2% = partly.
+// The collector records waits only, so its CPU and memory cells stay empty.
+// usage: node fw-judge.mjs [--seconds 45] [--targets java-plain,...] [--kinds cpu,memory,disk,db,net] [--no-restart]
+// needs: the plain app services (docker compose -f apps/<lang>/compose.yml up -d <service>), lab/parca, deploy/compose.lab.yml
 import { execFile } from "node:child_process"
 import { readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
@@ -18,19 +22,20 @@ const run = promisify(execFile)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d }
 const SECONDS = Number(arg("seconds", 45))
-const KINDS = arg("kinds", "db,net,disk").split(",")
+const KINDS = arg("kinds", "cpu,memory,disk,db,net").split(",")
 
-const W = { disk: [["POST", "/disk", 15, "disk", "saveReceiptSync"]], db: [["GET", "/db", 25, "db", "listProducts"]], net: [["GET", "/net", 25, "net", "getShippingQuote"]] }
+const W = { cpu: [["GET", "/cpu", 15, "cpu", "scoreOrders"]], memory: [["POST", "/memory", 15, "memory", "renderCatalogRows"]], disk: [["POST", "/disk", 15, "disk", "saveReceiptSync"]], db: [["GET", "/db", 25, "db", "listProducts"]], net: [["GET", "/net", 25, "net", "getShippingQuote"]] }
 const SYNC = { db: [["GET", "/db-sync", 25, "db-sync", "listProductsSync"]], net: [["GET", "/net-sync", 25, "net-sync", "getShippingQuoteSync"]] }
 const ASYNC = { db: [["GET", "/db-async", 25, "db-async", "listProductsAsync"]], net: [["GET", "/net-async", 25, "net-async", "getShippingQuoteAsync"]] }
 // raw: the raw eBPF run of the same language (with perf-map settings where it needed them)
+// parcaScrape: Parca scrape job of the app's own memory profile (lab/parca/parca.yaml); other apps have none in Parca
 const TARGETS = {
   "java-plain": { lang: "Java", container: "tm-java-plain", case: "camel", raw: "java-fp" },
   "dotnet-plain": { lang: ".NET", container: "tm-dotnet-plain", case: "pascal", extra: SYNC, raw: "dotnet-perfmap" },
-  "go-plain": { lang: "Go", container: "tm-go-plain", case: "camel", raw: "go-plain" },
+  "go-plain": { lang: "Go", container: "tm-go-plain", case: "camel", raw: "go-plain", parcaScrape: "tm-go-plain" },
   "python-plain": { lang: "Python", container: "tm-python-plain", case: "snake", extra: ASYNC, raw: "python-perf" },
   "node-noflags": { lang: "Node.js", container: "tm-node-noflags", case: "camel", raw: "node" },
-  rust: { lang: "Rust", container: "tm-rust", case: "snake", extra: ASYNC, raw: "rust" },
+  rust: { lang: "Rust", container: "tm-rust", case: "snake", extra: ASYNC, raw: "rust", parcaScrape: "tm-rust" },
   "ruby-plain": { lang: "Ruby", container: "tm-ruby-plain", case: "snake", raw: "ruby-plain" },
   bun: { lang: "Bun", container: "tm-bun", case: "camel", raw: "bun" },
 }
@@ -67,7 +72,22 @@ const NETN = "fireweave_net:calls:count:calls:count:delta"
 const FS = "fireweave_fsync:fsync_wait:nanoseconds:calls:count:delta"
 const FSN = "fireweave_fsync:calls:count:calls:count:delta"
 const WALL = "parca_agent:wallclock:nanoseconds:samples:count:delta"
+const CPU = "parca_agent:samples:count:cpu:nanoseconds:delta"
 const verdict = (ratio) => (ratio >= 0.1 ? "y" : ratio >= 0.01 ? "p" : "n")
+const shareVerdict = (s, found, partly) => (s >= found ? "y" : s > partly ? "p" : "n")
+console.assert(shareVerdict(0.1, 0.1, 0.005) === "y" && shareVerdict(0.006, 0.1, 0.005) === "p" && shareVerdict(0.29, 0.3, 0.02) === "p" && shareVerdict(0.02, 0.3, 0.02) === "n", "share self-check")
+let memTypes // Parca memory profile types, fetched once
+// Share of a profile through `fn`: the best of several profile types (judge.mjs rule). null if no type has data.
+async function bestShare(queries, win, f, fns) {
+  let best = null
+  for (const query of queries) {
+    const all = await total(query, win)
+    if (!all) continue
+    const share = (await through(query, win, f, fns)) / all
+    if (!best || share > best.share) best = { share, type: query }
+  }
+  return best
+}
 
 // latest raw eBPF verdicts (results/raw-*.json), by run name
 const rawFile = readdirSync(join(here, "results")).filter((f) => /^raw-.*\.json$/.test(f)).sort()
@@ -75,7 +95,7 @@ const RAW = {}
 for (const f of rawFile) for (const r of JSON.parse(readFileSync(join(here, "results", f), "utf8")).results ?? []) RAW[r.name] = r
 
 // Both agents must start after the apps: the Parca agent stops naming interpreted code in containers
-// started after it (see judge.mjs), and the collector uses the same tracer.
+// started after it, and the collector uses the same tracer.
 if (!process.argv.includes("--no-restart")) {
   await run("docker", ["restart", "parca-lab-parca-agent-1", "fwcollector"])
   console.log("restarted the Parca agent and fwcollector; waiting 30 s for them to load")
@@ -113,6 +133,24 @@ for (const r of runs) {
     const tm = key ? r.stats[key] : null
     const f = spell(fn, r.case)
     const cell = { fn, truth: tm }
+    if (kind === "cpu" || kind === "memory") { // share of the app's own profile; no answer key needed, no collector cell
+      let queries = [`${CPU}{${pa}}`], found = 0.1, partly = 0.005
+      if (kind === "memory") {
+        memTypes ??= (await call("ProfileTypes", {})).types.map((x) => `${x.name}:${x.sampleType}:${x.sampleUnit}:${x.periodType}:${x.periodUnit}${x.delta ? ":delta" : ""}`).filter((x) => /^memory:/.test(x))
+        queries = r.parcaScrape ? memTypes.map((x) => `${x}{job="${r.parcaScrape}"}`) : []
+        found = 0.3; partly = 0.02
+      }
+      // judge.mjs window: the agent needs no early start (only the collector stamps flushes with the interval start),
+      // and extra idle time before the load would dilute a memory gauge.
+      const b = await bestShare(queries, [r.startedAt - 1000, r.endedAt + 12000], f, fns)
+      cell.parca = b ? { verdict: shareVerdict(b.share, found, partly), share: b.share, evidence: `${Math.round(100 * b.share)}% of ${b.type}` }
+        : { verdict: "n", evidence: `no ${kind} profile` }
+      cell.note = "— (waits only)"
+      const raw = RAW[r.raw]?.cells?.[kind]?.raw
+      if (raw) cell.raw = { verdict: raw.verdict, share: raw.share, evidence: `${raw.evidence} [run ${r.raw}]` }
+      cells[kind] = cell
+      continue
+    }
     if (!tm?.totalMs) { cells[kind] = { ...cell, note: "no answer key (/stats)" }; continue }
     const port = kind.startsWith("db") ? "5432" : kind.startsWith("net") ? "8080" : null
     // fwcollector

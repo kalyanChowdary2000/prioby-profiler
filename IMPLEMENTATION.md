@@ -63,7 +63,7 @@ Written 2026-12-16 against `prioby-profiler` `3972f88` and `ebpf.git` `308dfa9`;
 ```
 v0.1.0 — L1, the eBPF product (D18)
 Step 1   Consolidate into prioby-profiler ............ done
-Step 1b  D21: one judge, reproducible lab (2.5 d)
+Step 1b  D21: one judge, reproducible lab ............ done
 Step 2   P1 finish (0.5 d)
 Step 3   P4 Ruby, vendored patch (1.5 d) ─────────────┐
 Step 4   Build: x86 + version (1.5 d) ──┐              │
@@ -119,7 +119,9 @@ Kept as the record of what was done. Differences from the list below: `OLD/pyros
 10. **After the check:** commit `ebpf.git` a README that points to `prioby-profiler`, push, then archive `ebpf.git` on GitHub (owner action). Remove the `OLD` copies only when you are satisfied.
 - **Done when:** the step 9 check passes using only `prioby-profiler` + `upstream/`; nothing reads from `OLD`. **Passed** 2026-12-16.
 
-### Step 1b — D21: one judge, a reproducible lab (2.5 d)
+### Step 1b — D21: one judge, a reproducible lab — **done** (NOTES "Step 1b")
+
+As run: the port was checked against the newest saved `judge.mjs` results for the same plain targets, not a fresh `judge.mjs` run (the Pyroscope and Coroot servers were already gone). The agent's off-CPU setting is now in `lab/parca/.env`.
 
 1. **Write the plain variants down** (first, before anything is removed): for each judged container, read `docker inspect <name>` (`Config.Entrypoint`, `Config.Cmd`, `Config.Env`, image, network) and add it as a service in `lab/tool-matrix/docker-compose.yml` (a `plain` profile), with the same container name. Recreate the containers from the repo and rerun `fw-judge.mjs --targets go-plain,python-plain`: same verdicts as the Step 1 check. This also recreates the lab from the new paths.
 2. **Port CPU and memory into `fw-judge.mjs`:** add `/cpu` and `/memory` to its load table `W`; port `judge.mjs`'s Parca CPU-share and memory scoring (and the query code: `parcaCall("ProfileTypes")`, `parca_agent:samples:count:cpu:nanoseconds:delta`) — Parca rows only, no Pyroscope or Coroot. Thresholds from plan §9 (CPU ≥ 10% share, memory ≥ 30%). `--kinds` gains `cpu,memory`.

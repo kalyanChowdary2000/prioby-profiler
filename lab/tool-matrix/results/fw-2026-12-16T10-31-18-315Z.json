@@ -1,0 +1,213 @@
+{
+  "seconds": 45,
+  "kinds": [
+    "cpu",
+    "memory",
+    "disk",
+    "db",
+    "net"
+  ],
+  "results": [
+    {
+      "name": "rust",
+      "lang": "Rust",
+      "container": "tm-rust",
+      "id": "21fb6ac6ef3ca527974aaf3c31a5ab427bcfb718439ecd8b5386b93076224d32",
+      "window": [
+        1797416988363,
+        1797417056414
+      ],
+      "counts": {
+        "POST /disk": 1145,
+        "POST /memory": 1100,
+        "GET /db": 1822,
+        "GET /db-async": 1836,
+        "GET /net": 1841,
+        "GET /cpu": 1080,
+        "GET /net-async": 1882
+      },
+      "errors": {},
+      "stats": {
+        "get_shipping_quote": {
+          "calls": 1841,
+          "totalMs": 112324.3868690001
+        },
+        "get_shipping_quote_async": {
+          "calls": 1882,
+          "totalMs": 114896.54079100011
+        },
+        "list_products": {
+          "calls": 1822,
+          "totalMs": 56686.17894599992
+        },
+        "list_products_async": {
+          "calls": 1836,
+          "totalMs": 57564.685958000024
+        },
+        "render_catalog_rows": {
+          "calls": 1100,
+          "totalMs": 963.4204350000005
+        },
+        "save_receipt_sync": {
+          "calls": 1145,
+          "totalMs": 1351.6307469999988
+        },
+        "score_orders": {
+          "calls": 1080,
+          "totalMs": 9612.860468999992
+        }
+      },
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 1080,
+            "totalMs": 9612.860468999992
+          },
+          "parca": {
+            "verdict": "y",
+            "share": 0.74235807860262,
+            "evidence": "74% of parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-rust\"}"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "n",
+            "share": 0,
+            "evidence": "0% of the app's CPU (raw: processor samples) [run rust]"
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "calls": 1100,
+            "totalMs": 963.4204350000005
+          },
+          "parca": {
+            "verdict": "y",
+            "share": 0.3061608240821991,
+            "evidence": "31% of memory:inuse_space:bytes:space:bytes{job=\"tm-rust\"}"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "n",
+            "share": 0,
+            "evidence": "0% of memory:page faults (raw) [run rust]"
+          }
+        },
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 1145,
+            "totalMs": 1351.6307469999988
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.959882325760677,
+            "evidence": "96% of the true 1352 ms (fsync timing)",
+            "calls": 1145,
+            "appCalls": 1145,
+            "trueCalls": 1145
+          },
+          "parca": {
+            "verdict": "y",
+            "ratio": 0.9412458904354897,
+            "evidence": "94% of the true 1352 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1160 ms (raw: off-CPU wait) [run rust]"
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 1822,
+            "totalMs": 56686.17894599992
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.9901637231091008,
+            "evidence": "99% of the true 56686 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "y",
+            "ratio": 0.9073878884657055,
+            "evidence": "91% of the true 56686 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9896115746988282,
+            "evidence": "99% of the true 56066 ms (raw: off-CPU wait) [run rust]"
+          }
+        },
+        "db-async": {
+          "fn": "listProductsAsync",
+          "truth": {
+            "calls": 1836,
+            "totalMs": 57564.685958000024
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.99817219372869,
+            "evidence": "100% of the true 57565 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "y",
+            "ratio": 0.8434054938026243,
+            "evidence": "84% of the true 57565 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9953053283123803,
+            "evidence": "100% of the true 55566 ms (raw: send-to-reply timing) [run rust]"
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "calls": 1841,
+            "totalMs": 112324.3868690001
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.994533350022055,
+            "evidence": "99% of the true 112324 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "y",
+            "ratio": 0.8836431727667222,
+            "evidence": "88% of the true 112324 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "p",
+            "ratio": 0,
+            "evidence": "per service only: 3781 calls to port 8080 timed, 228572 ms in all (no function) [run rust]"
+          }
+        },
+        "net-async": {
+          "fn": "getShippingQuoteAsync",
+          "truth": {
+            "calls": 1882,
+            "totalMs": 114896.54079100011
+          },
+          "fw": {
+            "verdict": "p",
+            "ratio": 0,
+            "evidence": "per app only: 3720 calls to port 8080 timed, 226285 ms in all (no function)"
+          },
+          "parca": {
+            "verdict": "y",
+            "ratio": 0.8913192766376286,
+            "evidence": "89% of the true 114897 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9980336406767009,
+            "evidence": "100% of the true 114792 ms (raw: off-CPU wait) [run rust]"
+          }
+        }
+      }
+    }
+  ]
+}
