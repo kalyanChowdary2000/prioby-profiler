@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-// Outgoing TCP round timing, ported from research/tool-matrix-lab/rawebpf/probes.bt.
+// Outgoing TCP round timing, ported from lab/tool-matrix/rawebpf/probes.bt.
 // One round = the first send after a reply, up to the LAST reply bytes before the next
 // send (drivers may send a short early reply, then the rows later). A round is closed at
 // the next send or at close. At the start of each round the profiler's trampoline unwinds

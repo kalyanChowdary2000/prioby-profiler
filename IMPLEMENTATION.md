@@ -64,7 +64,7 @@ Written 2026-12-16 against `prioby-profiler` `3972f88` and `ebpf.git` `308dfa9`;
 v0.1.0 — L1, the eBPF product (D18)
 Step 1   Consolidate into prioby-profiler ............ done
 Step 1b  D21: one judge, reproducible lab ............ done
-Step 2   P1 finish (0.5 d)
+Step 2   P1 finish ................................... done
 Step 3   P4 Ruby, vendored patch (1.5 d) ─────────────┐
 Step 4   Build: x86 + version (1.5 d) ──┐              │
 B3, B4 ─► Step 5  P10 release files (2.5 d)            │
@@ -130,7 +130,7 @@ As run: the port was checked against the newest saved `judge.mjs` results for th
 5. **Paths:** `build-table.mjs:722` old path → `lab/tool-matrix/results/`; plan §9 and NOTES commands no longer mention `judge.mjs`.
 - **Done when:** `fw-judge.mjs` scores DB, network, disk, CPU and memory for stock Parca and fwcollector on all 8 targets; the judged lab comes up from `lab/` alone; `judge.mjs` and `tm-pyroscope` are gone; `tools-by-language.html` rebuilds.
 
-### Step 2 — Finish P1 (0.5 d)
+### Step 2 — Finish P1 — **done** (NOTES "P1"; one stale comment path fixed, no tickets)
 
 - Write the P1 verification into `docs/NOTES.md`, quoting the lines in §1.
 - Item 6, registration points for a new profile type: `newAgg(...)` calls (`collector/main.go:72,92`), `traceReporter` fields, `agg.flush` labels (`collector/profile.go:161-166`), `writeRaw` (`collector/writer.go`); judges query types by name. The server accepts any type name (plan §6).
