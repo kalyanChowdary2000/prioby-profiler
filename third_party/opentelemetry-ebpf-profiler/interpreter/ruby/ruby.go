@@ -1679,7 +1679,7 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo,
 		if runtime.GOARCH == "amd64" {
 			vms.vm_struct.gc_objspace = 1304
 		} else {
-			vms.vm_struct.gc_objspace = 1320
+			vms.vm_struct.gc_objspace = 1328 // prioby: was 1320; measured 1328 on Ruby 3.3.0-3.3.14 arm64 (docs/NOTES.md "Ruby track")
 		}
 		vms.objspace.flags = 16
 	case version >= rubyVersion(4, 0, 0) && version < rubyVersion(4, 1, 0):
