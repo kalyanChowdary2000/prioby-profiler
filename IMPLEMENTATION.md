@@ -2,33 +2,38 @@
 
 How to execute [plan.md](plan.md): the order, the concrete tasks with the files they touch, what blocks what, and when each step is done. `plan.md` stays the master: its phases, gates and rules apply here unchanged. Start every working session with the hard-rules block (plan.md §12).
 
-**One repo (D17):** everything ends up in `prioby-profiler`. Step 1 does the consolidation; every later step works only inside this repo.
+**One repo (D17):** everything is in `prioby-profiler` (Step 1, done 2026-12-16); every later step works only inside this repo.
 
-Written 2026-12-16 against `prioby-profiler` `3972f88` and `ebpf.git` `308dfa9`. Estimates are rough working days for one person, not measurements.
+**Three layers (D20), two releases (D18):** v0.1.0 ships L1 (the eBPF collector next to stock Parca, Steps 1–8). v1.0.0 adds L2 (CPU sampling rate on the stock agent) and L3 (one opt-in SDK per language), Steps 9–18. P2 and P3 move to v1.1.
 
-`OLD` = `~/Projects/fireweave/research/profiling-lab/basic_test` (today's lab, mostly not in git). Paths without a prefix are relative to the `prioby-profiler` root.
+Written 2026-12-16 against `prioby-profiler` `3972f88` and `ebpf.git` `308dfa9`; revised the same day after Step 1 (`71e27d8`) for D18–D22. Estimates are rough working days for one person, not measurements.
+
+`OLD` = `~/Projects/fireweave/research/profiling-lab/basic_test` (the lab before Step 1; kept until removed by hand). Paths without a prefix are relative to the `prioby-profiler` root.
 
 ---
 
 ## 1. Where things stand
 
-| Phase | State | Evidence |
+| Phase / step | State | Evidence |
 |---|---|---|
 | P0 | Done | D16; pins in NOTES Phase 0 |
+| Step 1 (consolidation) | **Done**, not pushed (`a611775`, `71e27d8`) | Check passed: `npm ci`; image build incl. `go generate` + `go test`; `fetch-upstream.sh` at the pins; `fw-judge.mjs --targets go-plain,python-plain` gave the same 24 verdicts as `fw-2026-12-16T08-53-55-742Z.json` (`results/fw-checks/consolidation-check-2026-12-16.json`) |
 | P1 | Items 1–5 verified in review; item 6 not done | `replace` matches parca-agent; both `.bpf.c` have `SEC("license") = "GPL"`; types `fireweave_net/fsync/ping` (`main.go:72,92`); `hasCap` (`main.go:87`); `int ret` in `recv_exit` (`net.bpf.c:153`); `tcp_close` deletes (`net.bpf.c:179`) |
 | P4 | Half done | `SkipNativeResume` at `main.go:98` (`ebpf.git` `561bd4a`) |
 | P9 | Docker Desktop only | NOTES Phase 9 |
-| P2, P3, P7, P8, P10 | Not started | — |
-| P5, P6 | Waiting for a decision | D9; P6 questions |
+| P2, P3, P7, P8, P10–P20 | Not started | — |
+| P5 | Waiting for a decision | D9; now a D22 open item |
+| P6 | Superseded by P12/P13 (D20) | — |
 
 **Facts that shape the order (checked 2026-12-16):**
-- Today the collector and docs are in `ebpf.git`; the lab (`OLD/research/tool-matrix-lab`, `OLD/parca-lab`, `OLD/pyroscope-lab`, `OLD/coroot-lab`) is **in no repo**.
-- Both judges borrow `OLD/custom_ui`: its `node_modules` (`@grpc/grpc-js` 1.14.7, `@grpc/proto-loader` 0.7.15) and its `proto/` (Parca query/profilestore/metastore + `google/api`). Parca's own `proto/` has no `google/api`, so the copy is needed.
-- 14 files in `tool-matrix-lab/results/` contain a local home path. They must be scrubbed or left out before they enter the public repo (D16).
-- `pyroscope-lab/agent/pyroscope.jar` (5.4 MB third-party binary) should be fetched, not committed. Its version is not recorded: check before writing the fetch script.
-- Upstream checkouts are large (parca 149 MB, profiler 38 MB) and not ours: they are fetched at the pins into `upstream/`, never committed.
+- Step 1 left two things open: the running lab containers were started from `OLD` and are not yet recreated from the new paths; `ebpf.git` still needs its pointer README and archiving (owner).
+- **The judged lab is not reproducible from the repo.** The `tm-*-plain` containers (`tm-java-plain`, `tm-dotnet-plain`, `tm-python-plain`, `tm-go-plain`, `tm-ruby-plain`, `tm-node-noflags`) were made with one-off `docker compose run` commands (label `oneoff=True`; e.g. Java's entrypoint overridden to `java` to drop the `-javaagent`). Those commands are written down nowhere. Step 1b fixes this.
+- **All 8 lab apps embed Pyroscope's SDK** (Java: `pyroscope.jar` as `-javaagent` in its Dockerfile; .NET: Dockerfile + compose; Go: `go.mod`/`main.go`; Python: `requirements.txt`/`app.py`; Ruby: `Gemfile`/`app.rb`; Rust: `Cargo.toml`/`main.rs`; Node and Bun: `package.json` + server). D21 cannot remove Pyroscope "without touching the apps": either the SDK code stays dormant, or it is stripped and the baseline rerun (B11).
+- **CPU and memory are scored only by `judge.mjs`.** `fw-judge.mjs` drives only `/disk`, `/db`, `/net` load; `judge.mjs` also drives `/cpu` (→ `scoreOrders`) and `/memory` (→ `renderCatalogRows`) and holds the CPU-share and memory scoring (around lines 230–300; Parca memory via scrape jobs). Porting it is a real piece of work, not a few lines.
+- `lab/coroot` is used only by `judge.mjs`. After D21 nothing runs it (B10).
+- `build-table.mjs` builds `tools-by-language.html` from `results/judge-*.json`, `raw-*.json`, `obi-*.json` and `fw-*.json`. The frozen `judge-*.json` keep working after `judge.mjs` is deleted. Line 722 still prints the old path `research/tool-matrix-lab/results/`.
+- **L2 needs no code:** the stock agent's flag `--profiling-cpu-sampling-frequency` (`upstream/parca-agent/flags/collector.go:36`) sets the rate; the lab sets it via `AGENT_SAMPLING_HZ` (default 19). `third_party/` is used only by fwcollector, which does no CPU sampling, so patching it would not change sampling. The ~5% CPU figure is fwcollector's; the stock agent measured 8–28% of one core with off-CPU at 1 (NOTES Phase 9). 1000 Hz cost is unmeasured.
 - The eBPF build is **arm64 only**: `bpf2go -target arm64` (`probes.go:23-24`) and one arm64 `bpf/vmlinux.h`. The profiler side ships both arches (`tracer.ebpf.amd64`, `.arm64`).
-- The Go module path is `fireweave.local/companion`; the Dockerfile and compose file assume the `Fireweave_ebpf` folder as build context.
 - The Ruby offset is `ruby.go:1682` (`gc_objspace = 1320`); placeholder names at `ruby.go:113-114`. The frame counter is fed at `main.go:40`.
 
 ---
@@ -42,8 +47,12 @@ Written 2026-12-16 against `prioby-profiler` `3972f88` and `ebpf.git` `308dfa9`.
 | B4 | Image registry and name; keep binary name `fwcollector`? | Step 5 | Open |
 | B5 | "Prioby" name check | publishing | Open, owner searches |
 | B6 | Off-CPU threshold default 0.1 | install doc, Step 7 | Open |
-| B7 | P5 (Bun) and P6 (SDK) go / no-go | those phases | Open; not needed for v0.1.0 |
-| B8 | How the benchmark page presents Parca, Pyroscope, Coroot (the lab and results become public with the repo) | Step 1 (results scrub), Step 8 | Open |
+| B7 | P5 (Bun) go / no-go | P5 | Open; not needed for v0.1.0 or the SDK track |
+| B8 | How the benchmark page presents Parca, Pyroscope, Coroot (the lab and results become public with the repo); after D21 Pyroscope and Coroot appear only from frozen results | Step 8 | Open |
+| B9 | D22 open items (plan §3.2): Go network, real async Rust network, Bun CPU/disk names, Bun memory. Add Go/Rust SDKs, unblock P5, or amend D22 | v1.0 scope | Open; recommended: amend D22, list them as "no layer planned"; no Go/Rust SDK (async gap needs the app to pass context through); P5 stays blocked until a customer runs Bun |
+| B10 | `lab/coroot` after D21: keep as frozen config or delete | Step 1b | Open; recommended: delete the folder, keep the frozen `results/*.json` |
+| B11 | Pyroscope SDK code in the 8 apps: leave dormant (no baseline change) or strip it (rerun the baseline) | Step 1b | Open; recommended: dormant for v0.1.0, one README line saying the collector does not use Pyroscope; clean up in v1.1 |
+| B12 | SDKs: build new or wrap existing open-source SDKs | Step 10 (P12) | Deferred to P12's first half-day by design: per language, can an existing in-process profiler's pprof be sent to Parca? Yes → wrap, no → build |
 
 (The separate fork repo that P4 used to need is gone: D17 vendors the patch in `third_party/`.)
 
@@ -52,27 +61,45 @@ Written 2026-12-16 against `prioby-profiler` `3972f88` and `ebpf.git` `308dfa9`.
 ## 3. Order of work
 
 ```
-Step 1  Consolidate into prioby-profiler (2 d)
-Step 2  P1 finish (0.5 d)
-Step 3  P4 Ruby, vendored patch (1.5 d) ─────────────┐
-Step 4  Build: x86 + version (1.5 d) ──┐              │
-B3, B4 ─► Step 5  P10 release files (2.5 d)           │
+v0.1.0 — L1, the eBPF product (D18)
+Step 1   Consolidate into prioby-profiler ............ done
+Step 1b  D21: one judge, reproducible lab (2.5 d; B10, B11)
+Step 2   P1 finish (0.5 d)
+Step 3   P4 Ruby, vendored patch (1.5 d) ─────────────┐
+Step 4   Build: x86 + version (1.5 d) ──┐              │
+B3, B4 ─► Step 5  P10 release files (2.5 d)            │
                          Step 6  P9 real nodes (2.5 d) │
                          Step 7  P7 judge rerun (1 d) ◄┘
                          Step 8  P8 docs + page (1.5 d) ──► v0.1.0
-Afterwards (v0.2): Step 9 P2 compare script (2.5 d) → Step 10 P3 uprobe counter (4 d)
-If decided:       P5 Bun (not estimated), P6 Node preload (3 d)
+
+v1.0.0 — L2 + L3
+Step 9   P11 sampling rate (2–3 d)
+Step 10  P12 SDK spec (1 d; B12)
+Step 11  P13 Node SDK (3–5 d)
+Step 12  P14 Python SDK (5–8 d)
+Step 13  P15 Ruby SDK (3–5 d)
+Step 14  P16 Java SDK (5–10 d)
+Step 15  P17 .NET SDK (5–10 d)
+Step 16  P18 Bun SDK (2–3 d)
+Step 17  P19 judge for SDK types (2 d)          (start after Step 11; extend per SDK)
+Step 18  P20 SDK packaging and docs (3–5 d) ──► v1.0.0
+
+v1.1
+Step 19  P2 compare script (2.5 d) → Step 20 P3 uprobe counter (4 d)
+If decided: P5 Bun names (not estimated), Go/Rust SDKs (B9)
 ```
 
-**Recommended release cut:** v0.1.0 = Steps 1–8 (about 13 working days once B3/B4 are decided): what is measured today, plus Ruby, x86_64, and the publish files. P2/P3 add the efficiency metrics and are features, not publish blockers, so they move to v0.2. plan.md lists them before P10; if you accept this, record it as **D18**.
+**Estimates:** v0.1.0 about 15.5 working days after Step 1 (once B3/B4 are decided). v1.0.0 about 31–52 more days; the SDK numbers are the proposal's, not measured. Step 9 can run in parallel with Steps 2–8: it is a flag change and a measurement.
+
+**SDK order** (D20): Node, Python, Ruby, then Java, .NET, Bun — largest gap surface first, and Node also proves the spec.
 
 ---
 
 ## 4. Steps
 
-### Step 1 — Consolidate into `prioby-profiler` (2 d)
+### Step 1 — Consolidate into `prioby-profiler` — **done** (`a611775`, `71e27d8`)
 
-Target layout: plan.md "Repo layout (D17)". Nothing in `OLD` is deleted until the check at the end passes.
+Kept as the record of what was done. Differences from the list below: `OLD/pyroscope-lab` was **not** moved (D21), and `pyroscope.jar` is not fetched by `scripts/fetch-upstream.sh`. Item 10 is still open.
 
 1. **Collector with history:** in `OLD/Fireweave_ebpf`, `git subtree split -P companion -b collector-split`; in `prioby-profiler`, `git subtree add --prefix collector OLD/Fireweave_ebpf collector-split`.
 2. **Docs:** copy `NOTES.md`, `architecture.html` → `docs/` (one commit; message cites `ebpf.git` `308dfa9`, where their history stays).
@@ -90,7 +117,16 @@ Target layout: plan.md "Repo layout (D17)". Nothing in `OLD` is deleted until th
 8. **Paths in docs:** NOTES (deploy/rollback commands, file references), `architecture.html`; plan.md already uses the target paths.
 9. **Check:** `npm ci` in `lab/`; `docker build -f collector/Dockerfile -t fwcollector .`; bring up `lab/parca`, the apps, `deploy/compose.lab.yml`; `node lab/tool-matrix/fw-judge.mjs --targets go-plain,python-plain` gives the same verdicts as `fw-2026-12-16T08-53-55-742Z.json`.
 10. **After the check:** commit `ebpf.git` a README that points to `prioby-profiler`, push, then archive `ebpf.git` on GitHub (owner action). Remove the `OLD` copies only when you are satisfied.
-- **Done when:** the step 9 check passes using only `prioby-profiler` + `upstream/`; nothing reads from `OLD`.
+- **Done when:** the step 9 check passes using only `prioby-profiler` + `upstream/`; nothing reads from `OLD`. **Passed** 2026-12-16.
+
+### Step 1b — D21: one judge, a reproducible lab (2.5 d; B10, B11)
+
+1. **Write the plain variants down** (first, before anything is removed): for each judged container, read `docker inspect <name>` (`Config.Entrypoint`, `Config.Cmd`, `Config.Env`, image, network) and add it as a service in `lab/tool-matrix/docker-compose.yml` (a `plain` profile), with the same container name. Recreate the containers from the repo and rerun `fw-judge.mjs --targets go-plain,python-plain`: same verdicts as the Step 1 check. This also recreates the lab from the new paths.
+2. **Port CPU and memory into `fw-judge.mjs`:** add `/cpu` and `/memory` to its load table `W`; port `judge.mjs`'s Parca CPU-share and memory scoring (and the query code: `parcaCall("ProfileTypes")`, `parca_agent:samples:count:cpu:nanoseconds:delta`) — Parca rows only, no Pyroscope or Coroot. Thresholds from plan §9 (CPU ≥ 10% share, memory ≥ 30%). `--kinds` gains `cpu,memory`.
+3. **Check the port:** run both judges on the same targets once. Parca CPU and memory verdicts must match `judge.mjs`'s Parca row from that run; record both in NOTES. (The frozen CPU results came from apps with perf-map settings, plan §1.2 footnote ³, so compare against a fresh `judge.mjs` run, not the frozen file.)
+4. **Remove:** delete `lab/tool-matrix/judge.mjs`; remove the `tm-pyroscope` service; Pyroscope SDK code in the apps per B11 (dormant: leave it, with the server gone; check each app still starts and serves `/stats` with no Pyroscope server). `lab/coroot` per B10. Keep every `results/judge-*.json` (frozen; `build-table.mjs` reads them).
+5. **Paths:** `build-table.mjs:722` old path → `lab/tool-matrix/results/`; plan §9 and NOTES commands no longer mention `judge.mjs`.
+- **Done when:** `fw-judge.mjs` scores DB, network, disk, CPU and memory for stock Parca and fwcollector on all 8 targets; the judged lab comes up from `lab/` alone; `judge.mjs` and `tm-pyroscope` are gone; `tools-by-language.html` rebuilds.
 
 ### Step 2 — Finish P1 (0.5 d)
 
@@ -141,31 +177,63 @@ Target layout: plan.md "Repo layout (D17)". Nothing in `OLD` is deleted until th
 
 ### Step 7 — P7 judge rerun (1 d)
 
-- `node lab/tool-matrix/fw-judge.mjs` on all 8 targets; `node lab/tool-matrix/judge.mjs --targets ruby-plain` for the Ruby CPU cell (`bun` only if P5 ran).
+- `node lab/tool-matrix/fw-judge.mjs` on all 8 targets, all five kinds (after Step 1b it also scores the Ruby CPU cell).
 - Expected change vs `fw-2026-12-16T08-53-55-742Z.json`: Ruby disk/DB/network named; everything else within a few points.
 - **Done when:** plan P7 gate; delta table in NOTES.
 
 ### Step 8 — P8 docs and results page (1.5 d)
 
-- NOTES and `docs/architecture.html`: Prioby name, prefix rule, Ruby cells, smaller gap list, P9 numbers.
-- Results page: fix `build-table.mjs:89` (Java network: off-CPU, not Pyroscope's lock hook) and the `judge.mjs:307` comment; footnote every Parca disk/DB/network cell with the off-CPU setting; state the tested arches and kernels.
+- NOTES and `docs/architecture.html`: Prioby name, prefix rule, Ruby cells, gap map (plan §3), P9 numbers.
+- Results page: fix `build-table.mjs:89` (Java network: off-CPU, not Pyroscope's lock hook); mark the Pyroscope and Coroot rows as frozen 2026-12 results (D21, B8); footnote every Parca disk/DB/network cell with the off-CPU setting; state the tested arches and kernels.
 - **Done when:** plan P8 gate. Tag **v0.1.0**.
 
-### Step 9 — P2 compare script (v0.2; 2.5 d)
+### Step 9 — P11 CPU sampling rate, L2 (2–3 d)
 
-- Task 1 first: labels on an agent profile and a collector profile; how the app's build version gets in (plan §5.4). If impossible without patching the agent, stop and record it.
-- `collector/scripts/compare.mjs`: reuse the query code in `lab/tool-matrix/judge.mjs` (`parcaCall`, CPU and wallclock types) and the `docker inspect` name→id mapping (`fw-judge.mjs:90`). Outputs CPU ns (A), share of app CPU (C), calls / wait ns / ns per call (B1); markdown + JSON in `results/`.
+- No code. Set `AGENT_SAMPLING_HZ` (→ `--profiling-cpu-sampling-frequency`) to 19, 100, 1000 in `lab/parca`; run the plan P11 prompt: agent and server CPU/memory, storage growth, lost samples (if the agent reports them; otherwise "not sure"), `fw-judge.mjs` CPU verdicts, the 5 ms burst test.
+- Pick the default and the opt-in tier; write them into `docs/install.md` and plan §4.4.
+- **Done when:** plan P11 gate.
+
+### Step 10 — P12 SDK spec (1 d; B12)
+
+- `docs/sdk-spec.md` per plan P12: WriteRaw JSON, `prioby_async` / `prioby_memory` / `prioby_calls`, labels incl. `version`, `PRIOBY_SDK_ENABLED`, no overlap with the eBPF-only signals.
+- Decide B12 first: look at what the Pyroscope SDKs already in the apps do and under which license; whether Parca can ingest their output directly is not known — check before deciding.
+- **Done when:** spec reviewed; B12 recorded as a decision in plan §7.
+
+### Steps 11–16 — P13–P18, one SDK per language
+
+One step per language, in this order: Node (P13), Python (P14), Ruby (P15), Java (P16), .NET (P17), Bun (P18). Each:
+
+- Code in `sdk/<language>/`; per-package license (B3).
+- Activation line added to that language's lab app **behind `PRIOBY_SDK_ENABLED`**, default off, so the L1 baseline does not change.
+- Run the plan P13–P18 prompt: async DB/HTTP functions named in Parca with the SDK on; `fireweave_net` / `fireweave_fsync` cells unchanged; request rate SDK off vs on.
+- Bun (P18): check JavaScriptCore heap access first; if not possible, Bun memory stays a D22 open item.
+- **Done when:** the plan P13–P18 gate for that language.
+
+### Step 17 — P19 judge for SDK types (2 d)
+
+- Start after Step 11 (Node) so every later SDK is judged as it lands. `fw-judge.mjs` scores `prioby_async`, `prioby_memory`, `prioby_calls` as their own rows; `build-table.mjs` shows them.
+- **Done when:** plan P19 gate.
+
+### Step 18 — P20 SDK packaging and docs (3–5 d)
+
+- Publish to npm, PyPI, RubyGems, Maven, NuGet; Bun via its preload. One install page per language under `docs/sdk/`. Update plan §4.4 and README. Tag **v1.0.0**.
+- **Done when:** plan P20 gate.
+
+### Step 19 — P2 compare script (v1.1; 2.5 d)
+
+- Task 1 first: labels on an agent profile and a collector profile; how the app's build version gets in (plan §5.4; an SDK's `version` label is the clean source once L3 exists). If impossible without patching the agent, stop and record it.
+- `collector/scripts/compare.mjs`: reuse the query code in `lab/tool-matrix/fw-judge.mjs` (`parcaCall`, CPU and wallclock types, ported in Step 1b) and its `docker inspect` name→id mapping (`fw-judge.mjs:90`). Outputs CPU ns (A), share of app CPU (C), calls / wait ns / ns per call (B1); markdown + JSON in `results/`.
 - **Done when:** plan P2 gate.
 
-### Step 10 — P3 uprobe call counter (v0.2; 4 d)
+### Step 20 — P3 uprobe call counter (v1.1; 4 d)
 
 - Design first (plan P3 questions); then `collector/bpf/calls.bpf.c` (GPL line), attach with cilium/ebpf's executable uprobe API in `probes.go`, a `prioby_calls` agg, a flag (default off).
 - Check `scoreOrders` survives inlining in the Rust release build first; measure probe cost (off vs on).
 - **Done when:** plan P3 gate.
 
-### If decided: P6 Node preload (3 d), P5 Bun (not estimated)
+### If decided: P5 Bun names (not estimated), Go / Rust SDKs (B9)
 
-Follow the plan.md prompts. P6 goes in `collector/sdk/node`. P5 builds on `third_party/` from Step 3; estimate after its design step.
+P5 follows the plan.md prompt and builds on `third_party/` from Step 3; estimate after its design step. Go and Rust SDKs would follow the Steps 11–16 pattern.
 
 ---
 

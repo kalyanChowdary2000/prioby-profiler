@@ -6,3 +6,6 @@
 /collector/*_bpfel.go
 /collector/*_bpfel.o
 .DS_Store
+# Local tool output, not project content
+/.architecture-map/
+/.claude/
