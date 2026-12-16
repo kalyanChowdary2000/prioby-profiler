@@ -467,3 +467,21 @@ Runs (45 s, all kinds; SDK off = python-plain in the same run):
 - −25% is the lab's worst case: `/memory` allocates 10,000 strings per call, and the app is GIL-bound under a closed-loop load. Not measured on a less allocation-heavy app.
 - The SDK delays start-up by ~15 s in the lab container (imports `asyncpg` and `aiohttp` at start). Not measured precisely.
 - **Open for the owner:** whether Python memory stays on by default with the SDK (as now) or becomes opt-in.
+
+## P15: Ruby SDK (2026-12-16, IMPLEMENTATION.md Step 13)
+
+Code: `sdk/ruby/lib/prioby.rb` (standard library only). `ruby -rprioby app.rb` with `RUBYLIB` on `sdk/ruby/lib`; off unless `PRIOBY_SDK_ENABLED=1`. Lab service `tm-ruby-sdk` (`fw-judge.mjs` target `ruby-sdk`), same image as ruby-plain.
+
+- **Hooks:** `Module#prepend` on `PG::Connection` (`new`, `exec`, `exec_params`, `async_exec`, `query`, `close`) and `Net::HTTP` (`start` with a block, `request`); fiber-local flag against double counting. The lab's calls are blocking, so the collector already names them; the hooks matter under a fiber scheduler (not tested: no such app in the lab).
+- **Memory:** `ObjectSpace.trace_object_allocations` for 0.2 s of every 10 s flush, then a heap walk for the objects traced in that window. An object keeps only its allocation file and line, so each sample has one frame: the method or block that owns the line (from `RubyVM::InstructionSequence.compile_file`). Allocation inside library code is not traced back to the app method that called it.
+- Tracing cost (lab image, Ruby 3.3, `render_catalog_rows` loop): 9.9 → 30.1 ms per call (3×). Heap walk with 670k traced live objects: 0.3 s; with none traced: 0.02 s.
+
+Result `lab/tool-matrix/results/fw-2026-12-16T12-27-26-636Z.json` (45 s, all kinds):
+
+| Cell | ruby-plain (SDK off) | ruby-sdk (SDK on) |
+|---|---|---|
+| Requests | 4,875 | 4,884 (no measurable cost) |
+| Collector disk / DB / network | 30% / 79% / 95% | 29% / 79% / 96% (unchanged) |
+| Stock Parca, all 5 kinds | ✕ | ✕ |
+| Memory `render_catalog_rows`, SDK | — | **✓ 97%** |
+| DB `list_products` / network `get_shipping_quote`, SDK | — | ✓ 100% / ✓ 100% |
