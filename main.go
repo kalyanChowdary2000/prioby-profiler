@@ -94,6 +94,8 @@ func main() {
 	times.StartRealtimeSync(ctx, 3*time.Minute)
 	interp := interpreterconfig.AllInterpreters() // Go is symbolized in-process from gopclntab
 	interp.CUDA.Disabled = true
+	// Our probes fire inside a C method (IO#fsync, PG::Connection#exec): native resume would drop every Ruby frame (NOTES.md, Ruby track).
+	interp.Ruby.SkipNativeResume = true
 	trc, err := tracer.NewTracer(ctx, &tracer.Config{
 		ExecutableReporter:        noExec{},
 		TraceReporter:             r,
