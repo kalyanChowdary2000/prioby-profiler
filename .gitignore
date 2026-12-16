@@ -10,3 +10,5 @@
 /.architecture-map/
 /.claude/
 __pycache__/
+# SDK build output (sdk/java/build.sh)
+/sdk/java/build/

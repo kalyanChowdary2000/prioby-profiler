@@ -78,7 +78,7 @@ Step 10  P12 SDK spec ........ drafted; waits for review (B12)
 Step 11  P13 Node SDK ......... prototype done (pg, fetch; no memory yet)
 Step 12  P14 Python SDK ....... done (memory −25% req in lab; default owner)
 Step 13  P15 Ruby SDK ......... done (memory 97%, no measurable cost)
-Step 14  P16 Java SDK (5–10 d)
+Step 14  P16 Java SDK ......... done (JFR: net 99.5%, alloc 45%, −0.7%)
 Step 15  P17 .NET SDK (5–10 d)
 Step 16  P18 Bun SDK (2–3 d)
 Step 17  P19 judge for SDK types .. partial: fw-judge scores prioby_async; build-table not yet

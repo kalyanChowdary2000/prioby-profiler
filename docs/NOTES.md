@@ -485,3 +485,23 @@ Result `lab/tool-matrix/results/fw-2026-12-16T12-27-26-636Z.json` (45 s, all kin
 | Stock Parca, all 5 kinds | ✕ | ✕ |
 | Memory `render_catalog_rows`, SDK | — | **✓ 97%** |
 | DB `list_products` / network `get_shipping_quote`, SDK | — | ✓ 100% / ✓ 100% |
+
+## P16: Java SDK (2026-12-16, IMPLEMENTATION.md Step 14)
+
+Code: `sdk/java/src/prioby/Agent.java`, one class, no dependencies, built by `sdk/java/build.sh` (javac `--release 17` in `eclipse-temurin:21-jdk`) into `sdk/java/build/prioby.jar` (not committed). `-javaagent:prioby.jar`; off unless `PRIOBY_SDK_ENABLED=1`. Lab service `java-sdk` (`tm-java-sdk`, `fw-judge.mjs` target `java-sdk`), same image as java-plain.
+
+No bytecode changes: everything comes from JFR, in-process (`jdk.jfr.consumer.RecordingStream`).
+- **Network (`prioby_async`, kind `http`):** `HttpClient.send` parks the calling thread until the reply, while the socket is read on HttpClient's selector thread (why the collector shows per-app totals only for Java). `jdk.ThreadPark` events (threshold 1 ms, with stacks) whose stack holds `jdk.internal.net.http.HttpClientImpl.send` give the waiting method and the wait. Not covered: `sendAsync` with no later wait on the same thread.
+- **Memory (`prioby_memory`):** `jdk.ObjectAllocationSample` (throttle 150/s, with stacks). This is the **allocation rate** (`alloc_space`, delta), not live bytes; JFR has no cheap live-heap sample with stacks.
+- **DB:** not hooked. JDBC blocks on the calling thread and the collector names it (✓).
+
+Result `lab/tool-matrix/results/fw-2026-12-16T12-31-53-181Z.json` (45 s, all kinds; both JVMs restarted before the run, NOTES "P11" agent finding):
+
+| Cell | java-plain (SDK off) | java-sdk (SDK on) |
+|---|---|---|
+| Requests | 5,490 | 5,451 (−0.7%) |
+| Network `getShippingQuote`, collector | ! per app only | ! 3% (unchanged) |
+| Network, SDK | — | **✓ 99.5%** of the true 90,217 ms |
+| Memory `renderCatalogRows`, SDK (allocation share) | — | **✓ 45%** (the rest: the JDK HTTP server and JDBC) |
+| Memory, stock Parca | ✕ | ✕ |
+| Disk / DB, collector | ✓ / ✓ | ✓ / ✓ |

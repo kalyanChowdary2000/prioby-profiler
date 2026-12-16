@@ -21,5 +21,16 @@ services:
     entrypoint: ["java"]
     command: ["-cp", "/app/app.jar:/app/lib/*", "App"]
     networks: [toolmatrix]
+  # java-plain plus the Prioby SDK (L3, sdk/java; build it first with sdk/java/build.sh). fw-judge.mjs target java-sdk.
+  java-sdk:
+    profiles: [plain]
+    build: .
+    image: java-java
+    container_name: tm-java-sdk
+    entrypoint: ["java"]
+    command: ["-javaagent:/sdk/prioby.jar", "-cp", "/app/app.jar:/app/lib/*", "App"]
+    environment: { PRIOBY_SDK_ENABLED: "1", PRIOBY_SERVER: "http://host.docker.internal:7070" }
+    volumes: ["../../../../sdk/java/build:/sdk:ro"]
+    networks: [toolmatrix]
 networks:
   toolmatrix: { external: true }
