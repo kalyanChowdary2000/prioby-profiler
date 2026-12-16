@@ -65,7 +65,7 @@ v0.1.0 — L1, the eBPF product (D18)
 Step 1   Consolidate into prioby-profiler ............ done
 Step 1b  D21: one judge, reproducible lab ............ done
 Step 2   P1 finish ................................... done
-Step 3   P4 Ruby, vendored patch (1.5 d) ─────────────┐
+Step 3   P4 Ruby, vendored patch ...... done ─────────┐
 Step 4   Build: x86 + version (1.5 d) ──┐              │
          Step 5  P10 release files (2.5 d)            │
                          Step 6  P9 real nodes (2.5 d) │
@@ -136,7 +136,7 @@ As run: the port was checked against the newest saved `judge.mjs` results for th
 - Item 6, registration points for a new profile type: `newAgg(...)` calls (`collector/main.go:72,92`), `traceReporter` fields, `agg.flush` labels (`collector/profile.go:161-166`), `writeRaw` (`collector/writer.go`); judges query types by name. The server accepts any type name (plan §6).
 - **Done when:** NOTES has all six items with file:line; no mismatch (or a ticket for each).
 
-### Step 3 — P4 Ruby, vendored patch (1.5 d)
+### Step 3 — P4 Ruby, vendored patch — **done** (NOTES "P4"; gate met: Ruby disk/DB/network 79/84/99%)
 
 1. **GC counter first** (`collector/main.go:40`): frames named `(garbage collection)` or `(running)` are counted under their own type (e.g. `ruby-gc`), not as named Ruby frames. Extend `stats_test.go`. Deploy; the log line shows `ruby-gc` high on the current build.
 2. **Vendor the profiler:** `git subtree add --prefix third_party/opentelemetry-ebpf-profiler https://github.com/parca-dev/opentelemetry-ebpf-profiler e145e0e53748 --squash` (unmodified, one commit). Record the base commit in NOTES.

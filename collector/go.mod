@@ -2,8 +2,9 @@ module github.com/kalyanChowdary2000/prioby-profiler/collector
 
 go 1.26.0
 
-// Same pin as parca-agent v0.52.1 (its go.mod); go.sum checks the hash.
-replace go.opentelemetry.io/ebpf-profiler => github.com/parca-dev/opentelemetry-ebpf-profiler v0.0.202641-0.20261204014608-e145e0e53748
+// The vendored profiler (plan.md D17, rule 10 exception): Parca's fork at e145e0e5, the same pin as
+// parca-agent v0.52.1, plus our commits (git log third_party/opentelemetry-ebpf-profiler).
+replace go.opentelemetry.io/ebpf-profiler => ../third_party/opentelemetry-ebpf-profiler
 
 require (
 	github.com/cilium/ebpf v0.22.0

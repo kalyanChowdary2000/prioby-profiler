@@ -1,4 +1,4 @@
-# Build context is the repo root: send only collector/ (and third_party/ from P4 on).
+# Build context is the repo root: send only collector/ and third_party/.
 **/.git
 upstream
 lab

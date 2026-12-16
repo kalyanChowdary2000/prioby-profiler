@@ -118,7 +118,7 @@ Docker Desktop VM, kernel 7.0, load on 2 apps (NOTES Phase 9) — not a real nod
 
 | Gap | Closed by | Phase | Evidence today |
 |---|---|---|---|
-| **Ruby function names** | L1: library offset fix (`during_gc` 1320 → 1328, Ruby 3.3 arm64); `SkipNativeResume` already in our code. Also L3 (Ruby SDK) | P4; P15 | Deployed collector: GC placeholders on 99.94% of fsync time. Test image with both fixes: disk 70%, DB 83%, network 99% of `/stats` (NOTES Ruby track) |
+| **Ruby function names** | L1: library offset fix (`during_gc` 1320 → 1328, Ruby 3.3 arm64), done in `third_party/` (P4); `SkipNativeResume` in our code. Also L3 (Ruby SDK) | P4 done; P15 | Collector with the fix: disk 79%, DB 84%, network 99% of `/stats` (NOTES "P4"). Stock Parca still 0% (unpatched library in the agent) |
 | **Node async DB/HTTP function** | L3 Node SDK | P13 | 0% attributed in every tool tested: the function returned before the wait |
 | **Bun async DB/HTTP function** | L3 Bun SDK | P18 | Same async wall as Node |
 | **Managed-runtime memory** (Java, .NET, Python, Node, Ruby) | L3 SDKs | P13–P17 | Parca 0% on memory in 6/8 languages; the heap is inside the runtime |
