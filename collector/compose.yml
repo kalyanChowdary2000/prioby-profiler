@@ -1,0 +1,28 @@
+# fwcollector next to a stock Parca server + agent (here: the parca-lab compose project).
+#   docker compose -f companion/compose.yml up -d --build     # deploy
+#   docker compose -f companion/compose.yml down              # rollback: stock Parca keeps running
+# Minimum privileges, tested on kernel 7.0 (Docker Desktop): no --privileged and no CAP_SYS_ADMIN.
+# Needs kernel 5.10 or newer (the profiler's own minimum); all these capabilities exist there.
+name: fwcollector
+services:
+  fwcollector:
+    build: { context: .., dockerfile: companion/Dockerfile }
+    image: fwcollector
+    container_name: fwcollector
+    command: ["-server", "http://parca:7070", "-fsync", "-net"]
+    pid: host       # sees every process on the host, like parca-agent
+    cgroup: host    # container IDs come from /proc/<pid>/cgroup
+    # SYSLOG: kallsyms addresses. CHECKPOINT_RESTORE: /proc/<pid>/map_files, without which the
+    # runtime frames (Java, .NET, Python) silently stay unnamed (tested: .NET DB 0% without it, 99% with it).
+    cap_add: [BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE]
+    volumes:
+      - /sys/kernel/debug:/sys/kernel/debug     # tracefs for the sched_process_free tracepoint
+      - /sys/fs/cgroup:/sys/fs/cgroup:ro
+    restart: unless-stopped
+    healthcheck: # writes one tiny fireweave_ping profile: proves the Parca write path works
+      test: ["CMD", "/fwcollector", "-server", "http://parca:7070", "-ping"]
+      interval: 5m
+      timeout: 30s
+    networks: [parca]
+networks:
+  parca: { external: true, name: parca-lab_default }
