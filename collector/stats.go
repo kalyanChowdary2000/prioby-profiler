@@ -20,10 +20,17 @@ func newFrameStats() *frameStats {
 	return &frameStats{all: map[string]uint64{}, unnamed: map[string]uint64{}}
 }
 
-func (s *frameStats) count(ty string, named bool) {
+// The library's GC placeholder frames carry a name but no function. Counting them as
+// named hid the Ruby during_gc offset bug (every stack became "(garbage collection)").
+var gcPlaceholders = map[string]bool{"(garbage collection)": true, "(running)": true, "(marking)": true, "(sweeping)": true, "(compacting)": true}
+
+func (s *frameStats) count(ty, name string) {
+	if gcPlaceholders[name] {
+		ty += "-gc"
+	}
 	s.mu.Lock()
 	s.all[ty]++
-	if !named {
+	if name == "" {
 		s.unnamed[ty]++
 	}
 	s.mu.Unlock()

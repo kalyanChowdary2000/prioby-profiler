@@ -18,7 +18,7 @@
 | **Stock agent version** | `parca-agent v0.52.1` |
 | **Profiler library** | Parca's fork of the OpenTelemetry eBPF profiler, commit `e145e0e5` |
 | **Test harness** | `lab/tool-matrix/fw-judge.mjs` (fwcollector + stock Parca; 8 languages; DB, network, disk; CPU and memory for stock Parca, ported from the deleted `judge.mjs` (D21)) |
-| **Collector binary** | `fwcollector` (built from `collector/`) |
+| **Collector binary** | `prioby` (built from `collector/`; image `ghcr.io/kalyanchowdary2000/prioby`). Named `fwcollector` before D27: NOTES and every result before 2026-12-16 10:30 UTC use the old name |
 | **Profile-type prefix** | `fireweave_*` **kept as-is** (already stored, already queried; do not rename retroactively) |
 | **New profile-type prefix** | `prioby_*` for **every** new type, from the collector or an SDK (e.g. P3 `prioby_calls`, P12 `prioby_async`). Existing `fireweave_*` types keep their names (D4) |
 
@@ -218,7 +218,7 @@ The SDK list in D20 does not reach these. D23 amends D22: they are listed as "no
 |---|---|---|---|
 | `fireweave_net` | `net_wait/nanoseconds`, `calls/count` | `comm`, `pid`, `container_id`, `dport` | First send → last reply bytes per round |
 | `fireweave_fsync` | `fsync_wait/nanoseconds`, `calls/count` | `comm`, `pid`, `container_id` | Duration of each `vfs_fsync_range` |
-| `fireweave_ping` | `wait/nanoseconds`, `calls/count` | `comm`, `pid` | One synthetic sample written by the container healthcheck (`fwcollector -ping`, every 5 min in `compose.yml`) |
+| `fireweave_ping` | `wait/nanoseconds`, `calls/count` | `comm`, `pid` | One synthetic sample written by the container healthcheck (`prioby -ping`, every 5 min in `deploy/compose.lab.yml`) |
 
 ### 4.3 Capability requirement
 
@@ -333,6 +333,8 @@ Every decision that shaped the project. Do not re-litigate without a new entry.
 | D23 | 2026-12-16 | Amends D22: Go network, real async Rust network, Bun CPU/disk names and Bun memory are "no layer planned" (§3.2). No Go or Rust SDK; P5 stays blocked until a customer runs Bun | Go and async Rust need the app to pass its context through, so an SDK alone does not close them; P5 is a library fork plus a JITDUMP reader |
 | D24 | 2026-12-16 | Delete `lab/coroot/`; keep the frozen Coroot results in `lab/tool-matrix/results/` | Nothing runs Coroot after D21; the folder is only needed to rerun the comparison, which is not planned |
 | D25 | 2026-12-16 | The Pyroscope SDK code stays in the 8 lab apps, unused, for v0.1.0; the README says the collector does not use Pyroscope. Clean up in v1.1 | Removing it touches all 8 apps and needs a new baseline; it buys nothing for v0.1.0 |
+| D26 | 2026-12-16 | Licenses: Apache-2.0 for the repo (Go code, lab, docs, scripts; root `LICENSE`); GPL-2.0 for the eBPF C (`collector/bpf/LICENSE`, SPDX header per file); `GPL-SOURCE.md` points at the eBPF source | Same license as Parca and the OTel profiler, with a patent grant; the kernel requires a GPL-compatible license for the eBPF programs |
+| D27 | 2026-12-16 | Binary, image and container renamed `fwcollector` → `prioby`; image `ghcr.io/kalyanchowdary2000/prioby` (GHCR needs lowercase), tags `v0.1.0`, commit SHA, `latest`. Profile types keep `fireweave_*` (D4) | Last cheap moment before v0.1.0; avoids a breaking rename later. Docker Hub avoided for its anonymous pull limits |
 
 ---
 
@@ -683,7 +685,7 @@ Output measured numbers; do not quote upstream figures.
 
 **Decisions needed first (owner):**
 1. License for **our Go code** (NOTES: "none chosen yet"). Our eBPF C stays **GPL-2.0** (it must: GPL-only helpers and the tail call into the profiler's GPL program), so it cannot take the Go license.
-2. Image registry and name, and whether the binary keeps the name `fwcollector` (D4 covers profile types only).
+2. Image registry and name: decided D27 (`ghcr.io/kalyanchowdary2000/prioby`, binary `prioby`).
 3. The lab is in the public repo (D17), so its results are published with it. Decide how the benchmark page presents Parca, Pyroscope and Coroot (their names, our measurements).
 4. Name check for "Prioby" (trademark/collision) — owner to search; not done here.
 
@@ -700,8 +702,8 @@ Output measured numbers; do not quote upstream figures.
 | Trademark | "Parca" not in the product name; README says "runs alongside Parca". Benchmark page: Parca, Pyroscope, Coroot are their owners' names |
 | README: ours vs reused | Pyroscope and Coroot appear only in the frozen results, as the original comparison baseline (D21). One paragraph: ours = probes, profile types, collector, lab and judge; reused = Parca server and agent (run unmodified, not shipped), Parca's OTel profiler fork (linked; vendored with our patches in `third_party/`, which keeps its own licenses) |
 | Security posture | Six capabilities + `pid`/`cgroup` host + `/sys/kernel/debug`, no `--privileged`; kernel ≥ 5.10 with BTF; why `CHECKPOINT_RESTORE` (reads `/proc/<pid>/map_files` to name runtime frames); WriteRaw has no auth, so the Parca server must be on a private network |
-| Version | `fwcollector` has **no** version flag today (`main.go` flags: `-server`, `-fsync`, `-net`, `-flush`, `-ping`). Add `-version`, set at build time |
-| Image | Today `compose.yml` builds `image: fwcollector` locally. Publish a tagged multi-arch image (registry: decision 2) |
+| Version | `prioby` has **no** version flag today (`main.go` flags: `-server`, `-fsync`, `-net`, `-flush`, `-ping`). Add `-version`, set at build time |
+| Image | `deploy/compose.lab.yml` builds `image: prioby` locally. Publish a multi-arch image to `ghcr.io/kalyanchowdary2000/prioby`, tags `v0.1.0`, the commit SHA, `latest` (D27) |
 | CHANGELOG | First release entry |
 | Install doc | For someone who has never seen the repo: one `docker run` with the six caps, host access, and `-server http://<parca>:7070 -fsync -net` (the collector's flags; `--remote-store-address` is a parca-agent flag, not ours). Plus "run the stock agent too" (§4.4) |
 
@@ -810,7 +812,7 @@ Publish each SDK (npm, PyPI, RubyGems, Maven, NuGet, Bun preload); one install p
 ```bash
 cd lab/tool-matrix
 # once: docker compose -f apps/<lang>/compose.yml up -d <plain service>; lab/parca and deploy/compose.lab.yml up
-node fw-judge.mjs                    # fwcollector + stock Parca, all targets, all 5 kinds
+node fw-judge.mjs                    # Prioby collector + stock Parca, all targets, all 5 kinds
 node fw-judge.mjs --targets ruby-plain --kinds db,net,disk --seconds 45
 ```
 
@@ -870,7 +872,7 @@ Code: collector/ (collector), lab/tool-matrix (fw-judge.mjs, the only
 judge after D21), lab/parca (lab server + agent), deploy/, sdk/ (P13 on).
 Patched profiler (from P4): third_party/opentelemetry-ebpf-profiler.
 Upstream reference checkouts at the pins: upstream/ (not in git).
-Collector binary: fwcollector.
+Collector binary: prioby (fwcollector before D27).
 Audience: customer-facing (D16) — anything committed is published.
 
 Hard rules:
@@ -937,6 +939,7 @@ After P0–P20, by D22 nothing is an "accepted gap". What remains:
 | 2026-12-16 | D17 one repo: layout, vendored profiler instead of a fork repo, rule 10 exception |
 | 2026-12-16 | D18 release cuts; D19 sampling rate (overturns D10's rate part); D20 SDK per language (overturns D14); D21 drop Pyroscope / one judge; D22 gap map; new phases P11–P20; P6 superseded |
 | 2026-12-16 | D23 amends D22 (no layer planned for Go/Rust network, Bun); D24 delete `lab/coroot`; D25 Pyroscope SDK code stays dormant in the apps |
+| 2026-12-16 | D26 licenses (Apache-2.0 + GPL-2.0 eBPF); D27 rename to `prioby`, GHCR |
 
 ---
 

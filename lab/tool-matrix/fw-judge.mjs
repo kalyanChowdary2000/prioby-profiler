@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Judge for the companion collector (Fireweave_ebpf/companion, "fwcollector"): the 5th tool.
+// Judge for the Prioby collector (container "prioby"; named fwcollector before plan.md D27) and stock Parca.
 // Runs load on the apps started WITHOUT any profiler settings, then scores, from the same run:
-//   - fwcollector: fireweave_net (send-side stack, send-to-last-reply time) and fireweave_fsync
+//   - the collector: fireweave_net (send-side stack, send-to-last-reply time) and fireweave_fsync
 //   - stock Parca: parca_agent wallclock (off-CPU) for the same container; CPU and memory (D21: ported from
 //     the deleted judge.mjs, Parca rows only)
 // against each app's own /stats. Raw eBPF numbers come from the latest raw-*.json (those runs used
@@ -97,8 +97,8 @@ for (const f of rawFile) for (const r of JSON.parse(readFileSync(join(here, "res
 // Both agents must start after the apps: the Parca agent stops naming interpreted code in containers
 // started after it, and the collector uses the same tracer.
 if (!process.argv.includes("--no-restart")) {
-  await run("docker", ["restart", "parca-lab-parca-agent-1", "fwcollector"])
-  console.log("restarted the Parca agent and fwcollector; waiting 30 s for them to load")
+  await run("docker", ["restart", "parca-lab-parca-agent-1", "prioby"])
+  console.log("restarted the Parca agent and the collector; waiting 30 s for them to load")
   await sleep(30000)
 }
 
@@ -153,7 +153,7 @@ for (const r of runs) {
     }
     if (!tm?.totalMs) { cells[kind] = { ...cell, note: "no answer key (/stats)" }; continue }
     const port = kind.startsWith("db") ? "5432" : kind.startsWith("net") ? "8080" : null
-    // fwcollector
+    // the collector (cell key "fw" kept for the saved results)
     if (kind === "disk") {
       const ns = await through(`${FS}{${fw}}`, win, f, fns)
       const ratio = ns / 1e6 / tm.totalMs
@@ -184,7 +184,7 @@ const M = { y: "✓", p: "!", n: "✕" }
 for (const res of results) {
   console.log(`\n${res.name} (${res.lang})`)
   console.table(Object.fromEntries(Object.entries(res.cells).map(([k, c]) => [`${k} (${c.fn})`, {
-    fwcollector: c.fw ? `${M[c.fw.verdict]} ${c.fw.evidence}`.slice(0, 64) : c.note,
+    "prioby collector": c.fw ? `${M[c.fw.verdict]} ${c.fw.evidence}`.slice(0, 64) : c.note,
     "stock Parca": c.parca ? `${M[c.parca.verdict]} ${c.parca.evidence}`.slice(0, 48) : "",
     "raw eBPF": c.raw ? `${M[c.raw.verdict]} ${c.raw.evidence}`.slice(0, 48) : "",
     ...(c.fw?.trueCalls ? { "fsync calls (fn / app / true)": `${c.fw.calls} / ${c.fw.appCalls} / ${c.fw.trueCalls}` } : {}),

@@ -330,3 +330,9 @@ Read-only check of `collector/` against the pins in `upstream/`.
   - python-plain Parca DB async ✕ → partly (0% → 2% of the true time): at the 1% line.
   - rust Parca memory ✓ → partly (36% → 29%) in that run, which used the collector's early window (start − 11 s). With the `judge.mjs` window, `fw-2026-12-16T10-31-18-315Z.json` (Rust, all 5 kinds): ✓ 31%. Close to the 30% line.
 - `tools-by-language.html` rebuilds (160/160 boxes).
+
+## Rename to `prioby` (2026-12-16, plan D27)
+
+Binary `/prioby`, image `prioby` (published later as `ghcr.io/kalyanchowdary2000/prioby`), container and compose project `prioby` (`deploy/compose.lab.yml`). The `-ping` health sample now has `comm="prioby"`. Profile types stay `fireweave_*` (D4). Earlier sections and results use the old name `fwcollector`. Deployed image `sha256:eebbb9fa…`; the judge restarts the container `prioby`.
+
+Same image: P4 step 0, the frame log counts the library's GC placeholder frames as `<type>-gc` (`collector/stats.go`). On the unpatched library, 40 s of `/disk` + `/db` on `tm-ruby-plain` gave `ruby-gc=38446/0` and no `ruby=` frames at all: every Ruby frame is a placeholder.

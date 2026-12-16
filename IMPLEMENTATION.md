@@ -43,8 +43,8 @@ Written 2026-12-16 against `prioby-profiler` `3972f88` and `ebpf.git` `308dfa9`;
 | # | Blocker | Blocks | State |
 |---|---|---|---|
 | B1 | Push access to `kalyanChowdary2000` repos | every push | **Resolved**: `gh` active account is `kalyanChowdary2000`. Plain `git push` may still use the keychain login of `kalyan-fireweave` |
-| B3 | License for our Go code and the lab | Step 5 | Open (Apache-2.0 or MIT are the usual picks; eBPF C stays GPL-2.0) |
-| B4 | Image registry and name; keep binary name `fwcollector`? | Step 5 | Open |
+| B3 | License for our Go code and the lab | Step 5 | **Decided: D26** (Apache-2.0; eBPF C GPL-2.0) |
+| B4 | Image registry and name; keep binary name `fwcollector`? | Step 5 | **Decided: D27** (`ghcr.io/kalyanchowdary2000/prioby`; binary `prioby`, renamed in Step 1b) |
 | B5 | "Prioby" name check | publishing | Open, owner searches |
 | B6 | Off-CPU threshold default 0.1 | install doc, Step 7 | Open |
 | B7 | P5 (Bun) go / no-go | P5 | Open; not needed for v0.1.0 or the SDK track |
@@ -67,7 +67,7 @@ Step 1b  D21: one judge, reproducible lab ............ done
 Step 2   P1 finish ................................... done
 Step 3   P4 Ruby, vendored patch (1.5 d) ─────────────┐
 Step 4   Build: x86 + version (1.5 d) ──┐              │
-B3, B4 ─► Step 5  P10 release files (2.5 d)            │
+         Step 5  P10 release files (2.5 d)            │
                          Step 6  P9 real nodes (2.5 d) │
                          Step 7  P7 judge rerun (1 d) ◄┘
                          Step 8  P8 docs + page (1.5 d) ──► v0.1.0

@@ -1,4 +1,4 @@
-// fwcollector: a companion to stock Parca. It runs the OTel eBPF profiler's tracer
+// prioby (named fwcollector before D27): a companion to stock Parca. It runs the OTel eBPF profiler's tracer
 // (Parca's fork) WITHOUT perf sampling, adds its own kprobes for fsync and outgoing
 // TCP rounds, lets the tracer unwind and name the stacks, and writes the result to
 // the Parca server's WriteRaw API as fireweave_fsync / fireweave_net profiles.
@@ -37,7 +37,7 @@ func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMe
 	k := seriesKey{Comm: m.Comm.String(), Container: m.ContainerID.String(), PID: int64(m.PID)}
 	for _, h := range t.Frames {
 		f := h.Value()
-		r.fr.count(f.Type.String(), f.FunctionName.String() != "")
+		r.fr.count(f.Type.String(), f.FunctionName.String())
 	}
 	switch m.ProfileType.SampleTypes[0].Type {
 	case "fsync_wait":
@@ -70,7 +70,7 @@ func main() {
 
 	if *ping {
 		a := newAgg("fireweave_ping", "wait", "nanoseconds")
-		a.add(seriesKey{Comm: "fwcollector", PID: int64(os.Getpid())}, []frame{{Fn: "ping"}}, 1)
+		a.add(seriesKey{Comm: "prioby", PID: int64(os.Getpid())}, []frame{{Fn: "ping"}}, 1)
 		if err := writeRaw(ctx, *server, a.flush(time.Now(), time.Second)); err != nil {
 			logf("ping failed: %v", err)
 			os.Exit(1)
