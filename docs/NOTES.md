@@ -362,3 +362,26 @@ Same image: P4 step 0, the frame log counts the library's GC placeholder frames 
 - **Install doc tested as written** (the local `prioby` image and `--network parca-lab_default` instead of the published image): probes attached, first flush after 10 s, `-ping` → `ping ok`, `-version` → `v0.1.0-dev`, and Parca's `/api/profiles/types` listed `fireweave_fsync`, `fireweave_net`, `fireweave_ping` after 15 s of `tm-go-plain` traffic.
 - **Not done:** pushing `ghcr.io/kalyanchowdary2000/prioby`. It is published with the `v0.1.0` tag, after Steps 6–8.
 - B6: the install doc recommends `--off-cpu-threshold=0.1` (NOTES sampling test); the lab judge keeps 1.
+
+## P7: judge rerun after P4 (2026-12-16, IMPLEMENTATION.md Step 7)
+
+Image `sha256:a9e6742f…` (P4 fix, `-version`). Full run, all 8 targets, all 5 kinds: `lab/tool-matrix/results/fw-2026-12-16T11-08-52-829Z.json`; wait-only run for Python and Ruby (interpreter-lock effect, see "P4"): `fw-2026-12-16T11-11-03-359Z.json`. 0 errors.
+
+Delta against `fw-2026-12-16T08-53-55-742Z.json` (waits) and the newest saved `judge-*.json` per target (Parca CPU and memory): 71 of 76 verdicts the same.
+
+| Target | Cell | Before | After | Why |
+|---|---|---|---|---|
+| ruby-plain | disk, collector | ✕ 0% | ✓ 79% (wait-only run; 28% in the 5-kind run) | P4 |
+| ruby-plain | DB, collector | per app only | ✓ 84% (79%) | P4 |
+| ruby-plain | network, collector | per app only | ✓ 99% (95%) | P4 |
+| go-plain | memory, Parca | ✕ no profile | ✓ 100% `inuse_objects` | new `tm-go-plain` scrape job (Step 1b) |
+| python-plain | DB async, Parca | ✕ 0% | partly, 1% | at the 1% line |
+
+No regression. Ruby stock Parca stays ✕ everywhere (unpatched agent); Ruby CPU in Parca: 0% (`scoreOrders` not named), not part of the gate. Points to watch: .NET fsync calls named 992 of 1,068 in the 5-kind run (1,109 of 1,110 before; verdict ✓ 79%); Java had 2,273 requests (first target after the restart, the warm-up limit above).
+
+## Step 8: docs and results page (2026-12-16)
+
+- `docs/architecture.html`: name `prioby`, Ruby fixed (both library problems, 79/84/99%), library upgrade = `git subtree pull`, x86_64 builds but not run.
+- `lab/tools-by-language.html` (rebuilt by `build-table.mjs`): the three-tool table is marked as frozen 2026-12-14 runs (D21); the Java/Parca/network note corrected (it forced "partly" and credited Pyroscope's lock hook; the later runs without Pyroscope found 87% through off-CPU data); the collector section uses the name `prioby`, Ruby found, capability check exits with an error, tested platform stated. The collector table now reads Ruby ✓ ✓ ✓.
+- `plan.md` §1.3 and §4.4: Ruby named after P4.
+- Not done: `v0.1.0` tag and image push. v0.1.0 = Steps 1–8 (D18) and Step 6 (real nodes, x86_64, second kernel) is not done.

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>fwcollector: workflow architecture</title>
+<title>prioby: workflow architecture</title>
 <style>
   :root {
     --bg: #f7f7f5; --s1: #ffffff; --s0: #f1f1ee; --t1: #1d1d1b; --t2: #5f5f5a; --line: #e2e2dc; --line2: #c9c9c1;
@@ -64,8 +64,8 @@
 <main>
 
 <header class="hero">
-  <h1>fwcollector: workflow architecture</h1>
-  <p class="lead">fwcollector is our companion collector for stock Parca. It runs on each host, next to the unchanged Parca agent. It adds eBPF probes for database calls, network calls and disk writes (fsync). It uses the profiler library of Parca to find function names. It sends the data to the unchanged Parca server. The apps need no settings.</p>
+  <h1>prioby: workflow architecture</h1>
+  <p class="lead">prioby (earlier name fwcollector) is our companion collector for stock Parca. It runs on each host, next to the unchanged Parca agent. It adds eBPF probes for database calls, network calls and disk writes (fsync). It uses the profiler library of Parca to find function names. It sends the data to the unchanged Parca server. The apps need no settings.</p>
   <div class="chips">
     <span class="chip"><b>0</b> Parca code changes</span>
     <span class="chip">Parca server <b>v0.30.1</b></span>
@@ -77,18 +77,18 @@
 </header>
 
 <h2 id="system">1. System: where each part runs</h2>
-<p class="sec">Each host has one Linux kernel, the app containers, the stock Parca agent and fwcollector. The two collectors are independent. If you stop fwcollector, the stock agent continues to send its data.</p>
+<p class="sec">Each host has one Linux kernel, the app containers, the stock Parca agent and prioby. The two collectors are independent. If you stop prioby, the stock agent continues to send its data.</p>
 <div class="legend">
   <span><i style="border-color:var(--app);background:var(--appbg)"></i>Apps (no change, no settings)</span>
-  <span><i style="border-color:var(--fw);background:var(--fwbg)"></i>Our code (fwcollector)</span>
+  <span><i style="border-color:var(--fw);background:var(--fwbg)"></i>Our code (prioby)</span>
   <span><i style="border-color:var(--lib);background:var(--libbg)"></i>Profiler library (Parca's fork, imported, not changed)</span>
   <span><i style="border-color:var(--pa);background:var(--pabg)"></i>Stock Parca agent</span>
   <span><i style="border-color:var(--sv);background:var(--svbg)"></i>Parca server and readers</span>
 </div>
 <figure>
 <svg viewBox="0 0 1140 680" role="img" aria-labelledby="sysT sysD">
-  <title id="sysT">System architecture of fwcollector with stock Parca</title>
-  <desc id="sysD">Apps make system calls into the Linux kernel. Our kprobes on tcp_sendmsg, tcp_recvmsg, tcp_close and vfs_fsync_range tail-call the profiler's unwinder. The unwinder sends named stacks to the fwcollector process, and our ring buffer sends call durations. fwcollector joins them and writes pprof to the Parca server WriteRaw API every 10 seconds. The stock Parca agent sends CPU and off-CPU profiles and uploads debug info. The server names native frames by build ID. The Parca UI and the judge script read from the server.</desc>
+  <title id="sysT">System architecture of prioby with stock Parca</title>
+  <desc id="sysD">Apps make system calls into the Linux kernel. Our kprobes on tcp_sendmsg, tcp_recvmsg, tcp_close and vfs_fsync_range tail-call the profiler's unwinder. The unwinder sends named stacks to the prioby process, and our ring buffer sends call durations. prioby joins them and writes pprof to the Parca server WriteRaw API every 10 seconds. The stock Parca agent sends CPU and off-CPU profiles and uploads debug info. The server names native frames by build ID. The Parca UI and the judge script read from the server.</desc>
   <defs>
     <marker id="m-fw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--fw)"/></marker>
     <marker id="m-lib" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--lib)"/></marker>
@@ -162,9 +162,9 @@
   <path d="M300,292 V320" class="a a-lib" marker-end="url(#m-lib)"/>
   <text x="308" y="311" font-size="11.5" class="h">tail call</text>
 
-  <!-- fwcollector container -->
+  <!-- prioby container -->
   <rect x="566" y="36" width="300" height="420" rx="12" class="b-fw"/>
-  <text x="580" y="60" class="h" font-size="14">fwcollector container (our Go code)</text>
+  <text x="580" y="60" class="h" font-size="14">prioby container (our Go code)</text>
   <text x="580" y="78" class="t2" font-size="12">no --privileged · 6 capabilities</text>
 
   <rect x="588" y="92" width="262" height="58" rx="8" class="b-lib"/>
@@ -195,7 +195,7 @@
   <path d="M719,360 V370" class="a a-fw" marker-end="url(#m-fw)"/>
   <path d="M850,191 H858 V331 H852" class="a a-fw dash" marker-end="url(#m-fw)"/>
 
-  <!-- kernel -> fwcollector -->
+  <!-- kernel -> prioby -->
   <path d="M484,360 H546 V121 H586" class="a a-lib" marker-end="url(#m-lib)"/>
   <text x="510" y="337" font-size="10.5" class="t2">trace</text>
   <text x="510" y="350" font-size="10.5" class="t2">events</text>
@@ -255,11 +255,11 @@
 </figure>
 
 <h2 id="round">2. Workflow of one network call</h2>
-<p class="sec">The stack is known when the request goes out. The duration is known only when the reply has arrived. Thus fwcollector gets the two halves at different times and joins them with a round ID. The fsync path is simpler: the kretprobe knows the duration and the stack at the same time (step 7).</p>
+<p class="sec">The stack is known when the request goes out. The duration is known only when the reply has arrived. Thus prioby gets the two halves at different times and joins them with a round ID. The fsync path is simpler: the kretprobe knows the duration and the stack at the same time (step 7).</p>
 <figure>
 <svg viewBox="0 0 1140 640" role="img" aria-labelledby="rT rD">
   <title id="rT">Sequence of one network round</title>
-  <desc id="rD">The app thread sends a request. Our tcp_sendmsg kprobe starts a round with a new ID and tail-calls the profiler unwinder, which sends the named stack with the ID to fwcollector. The reply arrives and the tcp_recvmsg kretprobe keeps the time. The next send on the socket or tcp_close closes the round and puts the ID and duration in the ring buffer. fwcollector joins stack and duration by ID, sums them and writes pprof to Parca every 10 seconds. At query time the server names native frames.</desc>
+  <desc id="rD">The app thread sends a request. Our tcp_sendmsg kprobe starts a round with a new ID and tail-calls the profiler unwinder, which sends the named stack with the ID to prioby. The reply arrives and the tcp_recvmsg kretprobe keeps the time. The next send on the socket or tcp_close closes the round and puts the ID and duration in the ring buffer. prioby joins stack and duration by ID, sums them and writes pprof to Parca every 10 seconds. At query time the server names native frames.</desc>
   <defs>
     <marker id="s-fw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--fw)"/></marker>
     <marker id="s-lib" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--lib)"/></marker>
@@ -270,7 +270,7 @@
   <rect x="30" y="14" width="160" height="44" rx="9" class="b-app"/><text x="110" y="41" text-anchor="middle" class="h" font-size="13">App thread</text>
   <rect x="250" y="14" width="200" height="44" rx="9" class="b-fw"/><text x="350" y="34" text-anchor="middle" class="h" font-size="13">Our kprobes + maps</text><text x="350" y="50" text-anchor="middle" class="t2" font-size="11">kernel</text>
   <rect x="490" y="14" width="180" height="44" rx="9" class="b-lib"/><text x="580" y="34" text-anchor="middle" class="h" font-size="13">Profiler unwinder</text><text x="580" y="50" text-anchor="middle" class="t2" font-size="11">kernel</text>
-  <rect x="710" y="14" width="200" height="44" rx="9" class="b-fw"/><text x="810" y="34" text-anchor="middle" class="h" font-size="13">fwcollector (Go)</text><text x="810" y="50" text-anchor="middle" class="t2" font-size="11">user space</text>
+  <rect x="710" y="14" width="200" height="44" rx="9" class="b-fw"/><text x="810" y="34" text-anchor="middle" class="h" font-size="13">prioby (Go)</text><text x="810" y="50" text-anchor="middle" class="t2" font-size="11">user space</text>
   <rect x="950" y="14" width="170" height="44" rx="9" class="b-sv"/><text x="1035" y="41" text-anchor="middle" class="h" font-size="13">Parca server</text>
   <path d="M110,58 V620 M350,58 V620 M580,58 V620 M810,58 V620 M1035,58 V620" class="life"/>
 
@@ -330,10 +330,10 @@
 <ol class="steps">
   <li><b>Only client sockets.</b> The probe starts a round only when the local port is in the ephemeral range. Thus a server reply does not start a round.</li>
   <li><b>The unwinder is the library's.</b> Our eBPF code puts the round ID in <code>ext_probe_value</code> and tail-calls the program that the library registers (<code>RegisterCollectTrampoline</code>).</li>
-  <li><b>Names in the process.</b> The library names Java, .NET, Python, Node.js and Go frames. Rust and C frames go to the server as address + build ID. Ruby frames need two fixes in the library; fwcollector has one of them (see <a href="#limits">Limits</a>).</li>
+  <li><b>Names in the process.</b> The library names Java, .NET, Python, Node.js and Go frames. Rust and C frames go to the server as address + build ID. Ruby frames needed two fixes in the library; the collector has both (see <a href="#limits">Limits</a>).</li>
   <li><b>A round ends at the next send</b> after a reply, or at <code>tcp_close</code>. Thus a keep-alive connection gives one round for each request. For idle connections, see <a href="#limits">Limits</a>.</li>
   <li><b>Lost halves are counted.</b> If one half does not arrive in 30 s, the joiner drops it and adds 1 to <code>unjoined</code> in the log.</li>
-  <li><b>The server names native frames</b> from the debug info that the stock agent uploaded. Thus fwcollector does not upload debug info.</li>
+  <li><b>The server names native frames</b> from the debug info that the stock agent uploaded. Thus prioby does not upload debug info.</li>
 </ol>
 
 <h2 id="parts">3. Parts and their origin</h2>
@@ -352,7 +352,7 @@
 <tr><td>Storage, symbolizer, UI, scraper</td><td><span class="tag sv">stock server</span></td><td>Accepts both senders, names native frames at query time, pulls pprof endpoints.</td><td>Parca v0.30.1</td></tr>
 </tbody></table></div>
 
-<h2 id="data">4. Data that fwcollector writes</h2>
+<h2 id="data">4. Data that prioby writes</h2>
 <div class="scroll"><table>
 <thead><tr><th>Profile</th><th>Sample types</th><th>Labels</th><th>Value</th></tr></thead>
 <tbody>
@@ -360,7 +360,7 @@
 <tr><td><code>fireweave_fsync</code></td><td><code>fsync_wait/nanoseconds</code>, <code>calls/count</code></td><td><code>comm</code>, <code>pid</code>, <code>container_id</code></td><td>Time of each fsync call</td></tr>
 <tr><td><code>fireweave_ping</code></td><td><code>wait/nanoseconds</code>, <code>calls/count</code></td><td><code>comm</code>, <code>pid</code></td><td>One sample from the health check every 5 minutes</td></tr>
 </tbody></table></div>
-<p class="sec" style="margin-top:10px">The <code>dport</code> label gives the target service (5432 database, 8080 shipping). Thus, also when the function is not known (Node.js, Ruby, Bun), the app, the target and the total time are known.</p>
+<p class="sec" style="margin-top:10px">The <code>dport</code> label gives the target service (5432 database, 8080 shipping). Thus, also when the function is not known (Node.js, Bun), the app, the target and the total time are known.</p>
 
 <h2 id="ops">5. Build, deploy and operate</h2>
 <ol class="steps">
@@ -370,29 +370,29 @@
   <li><b>Health.</b> Every 5 minutes the health check writes <code>fireweave_ping</code>. This proves that the write path to the server works.</li>
   <li><b>Logs.</b> Every 10 s: <code>flushed N series; traces=… unjoined=…</code>. Every 60 s: frames for each type, for example <code>jvm=24488/0</code> (total / unnamed). A runtime that goes to 0 or to all unnamed has a broken unwinder.</li>
   <li><b>Rollback.</b> <code>docker compose -f deploy/compose.lab.yml down</code>. The stock agent and the server continue without change.</li>
-  <li><b>Upgrade the fork.</b> Copy the <code>replace</code> line from the parca-agent release → <code>go mod tidy</code> → rebuild → run <code>fw-judge.mjs</code> on all 8 apps → compare with the last result → record the pin in NOTES.md. Do the same judge run after each change to fwcollector. Last run: 2026-12-16, after the <code>SkipNativeResume</code> change: the verdicts did not change in the 30 cells of the 8 apps (<code>results/fw-2026-12-16T08-53-55-742Z.json</code>).</li>
-  <li><b>Stock agent setting.</b> For wait data from the agent (Java network, blocked async Rust), set <code>--off-cpu-threshold=0.1</code> (recommended, to be confirmed). It is a probability, and the default 0 records no waits.</li>
+  <li><b>Upgrade the library.</b> The library is vendored in <code>third_party/opentelemetry-ebpf-profiler</code> (Parca's fork + our commits). Take the fork commit from the parca-agent release → <code>git subtree pull --squash</code> → re-apply our commits if needed (today: the Ruby offset, one line) → rebuild → run <code>fw-judge.mjs</code> on all 8 apps → compare with the last result → record the base commit in NOTES.md. Do the same judge run after each change to the collector.</li>
+  <li><b>Stock agent setting.</b> For wait data from the agent (Java network, blocked async Rust), set <code>--off-cpu-threshold=0.1</code> (recommended in <code>docs/install.md</code>; the lab judge uses 1). It is a probability, and the default 0 records no waits.</li>
 </ol>
 
 <h2 id="limits">6. Limits</h2>
 <ul class="notes">
-  <li><b>No function for some network calls.</b> When another thread or async code sends the request, the send stack does not contain the function: Java (HttpClient thread), Go HTTP, real async Rust, Node.js and Bun. fwcollector gives the app, the port, the count and the time.</li>
+  <li><b>No function for some network calls.</b> When another thread or async code sends the request, the send stack does not contain the function: Java (HttpClient thread), Go HTTP, real async Rust, Node.js and Bun. prioby gives the app, the port, the count and the time.</li>
   <li><b>Idle connections lose their last round.</b> A round closes only at the next send or at <code>tcp_close</code>. If a pooled connection stays idle for more than 30 s, the joiner drops the stack half before the duration arrives, and the round goes into <code>unjoined</code>. Also, the time of a round goes into the 10 s interval in which the round closes, not the interval in which the wait occurred. Services with low traffic can show less time than the real time.</li>
   <li><b>Bun disk writes:</b> counted exactly, but the function is not named. The cause is in <a href="#bun">section 7</a>.</li>
-  <li><b>Ruby (database, network, disk): per app only on arm64, because of two problems in the profiler library.</b> fsync calls are counted exactly.
+  <li><b>Ruby: fixed in the collector, not in stock Parca.</b> Two problems in the profiler library hid all Ruby functions:
     <ol>
-      <li>For Ruby 3.3 on arm64, the library reads the garbage-collection flag at a wrong offset (1320; correct: 1328). Thus each Ruby stack shows only <code>(garbage collection)</code> → <code>(running)</code>. On amd64 the offset is correct. <b>Not fixed:</b> this needs a change in the library (upstream or a fork).</li>
-      <li>When the top Ruby frame is a C method (<code>IO#fsync</code>, <code>PG::Connection#exec</code>), the unwinder goes back to native unwinding and does not return. Thus all Ruby frames are lost. <b>Fixed in fwcollector:</b> <code>main.go</code> sets the library option <code>Ruby.SkipNativeResume</code>. The stock agent has no flag for it.</li>
+      <li>For Ruby 3.3 on arm64, the library read the garbage-collection flag at a wrong offset (1320; correct: 1328). Thus each Ruby stack showed only <code>(garbage collection)</code> → <code>(running)</code>. <b>Fixed</b> in our vendored copy (<code>third_party/</code>, one line). The stock agent still has the wrong offset.</li>
+      <li>When the top Ruby frame is a C method (<code>IO#fsync</code>, <code>PG::Connection#exec</code>), the unwinder went back to native unwinding and did not return. <b>Fixed</b> in <code>main.go</code>: the library option <code>Ruby.SkipNativeResume</code>. The stock agent has no flag for it.</li>
     </ol>
-    A test build with both fixes named <code>save_receipt_sync</code>, <code>list_products</code> and <code>get_shipping_quote</code> (70–99% of the true time). On amd64, fix 2 is probably sufficient (not tested). Details: NOTES.md, section "Ruby track".</li>
-  <li><b>Tested only on arm64</b> (Docker Desktop, kernel 7.0). Not tested on x86_64, on a second kernel or on a production node. Kernel minimum: 5.10.</li>
+    With both fixes the collector names <code>save_receipt_sync</code>, <code>list_products</code> and <code>get_shipping_quote</code> (79%, 84%, 99% of the true time). Ruby 3.3 on amd64 and other Ruby versions: not tested. Details: NOTES.md, sections "Ruby track" and "P4".</li>
+  <li><b>Tested only on arm64</b> (Docker Desktop, kernel 7.0). The x86_64 image builds but was not run on an x86_64 kernel. Not tested on a second kernel or on a production node. Kernel minimum: 5.10.</li>
   <li><b>Client sockets only by port range.</b> A client that binds a fixed local port is not seen.</li>
-  <li><b>Depends on internal parts of the fork</b> (<code>tracer.Probe</code>, <code>RegisterCollectTrampoline</code>, the reporter interfaces). Each fork upgrade needs a rebuild and a judge run.</li>
+  <li><b>Depends on internal parts of the library</b> (<code>tracer.Probe</code>, <code>RegisterCollectTrampoline</code>, the reporter interfaces). Each library upgrade needs a rebuild and a judge run.</li>
   <li><b>Licenses:</b> our eBPF C and the profiler eBPF are GPL-2.0, the library Go code is Apache-2.0. Obligations start when we distribute the binary (see NOTES.md, Phase 8).</li>
 </ul>
 
 <h2 id="bun">7. Bun: why the function is not named</h2>
-<p class="sec">Test of 2026-12-15, Bun 1.4.5 (arm64). The profiler library stops each Bun stack at the first frame in the <code>bun</code> binary, because the binary has no unwind tables. Thus the stack never gets to the JavaScript code, and names for that code do not help. Bun stays an accepted gap. Bun has two separate gaps: the names (a fix needs a change in the profiler library) and the async database and HTTP calls (no fix: at wait time no stack holds the function, the same as Node.js). fwcollector gives Bun data for each app: the count and the time of database and network calls for each port, and the exact fsync count.</p>
+<p class="sec">Test of 2026-12-15, Bun 1.4.5 (arm64). The profiler library stops each Bun stack at the first frame in the <code>bun</code> binary, because the binary has no unwind tables. Thus the stack never gets to the JavaScript code, and names for that code do not help. Bun stays an accepted gap. Bun has two separate gaps: the names (a fix needs a change in the profiler library) and the async database and HTTP calls (no fix: at wait time no stack holds the function, the same as Node.js). prioby gives Bun data for each app: the count and the time of database and network calls for each port, and the exact fsync count.</p>
 <figure>
 <svg viewBox="0 0 1000 400" role="img" aria-labelledby="bunT bunD">
   <title id="bunT">Bun fsync stack: profiler library compared with a frame-pointer walk</title>
@@ -400,7 +400,7 @@
   <defs>
     <marker id="b-k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--t2)"/></marker>
   </defs>
-  <text x="20" y="24" class="h" font-size="14">Profiler library (fwcollector and stock agent)</text>
+  <text x="20" y="24" class="h" font-size="14">Profiler library (prioby and stock agent)</text>
   <text x="20" y="42" class="t2" font-size="12">tested: every Bun stack, fsync and CPU</text>
   <text x="520" y="24" class="h" font-size="14">Frame-pointer walk (raw eBPF, bpftrace)</text>
   <text x="520" y="42" class="t2" font-size="12">earlier test, 2026-12-14</text>
@@ -434,7 +434,7 @@
 
   <text x="20" y="330" font-size="12.5" class="h">Result</text>
   <text x="20" y="350" font-size="12.5">The library gets 1 Bun frame. A frame-pointer walk gets the JIT frames, and the dump file names them.</text>
-  <text x="20" y="370" font-size="12.5">But fwcollector uses the library. To use the right side, we must change the library (see the table below).</text>
+  <text x="20" y="370" font-size="12.5">But prioby uses the library. To use the right side, we must change the library (see the table below).</text>
 </svg>
 </figure>
 <div class="scroll" style="margin-top:12px"><table>

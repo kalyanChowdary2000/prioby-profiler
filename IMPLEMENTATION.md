@@ -52,7 +52,7 @@ Written 2026-12-16 against `prioby-profiler` `3972f88` and `ebpf.git` `308dfa9`;
 | B9 | D22 open items (plan §3.2): Go network, real async Rust network, Bun CPU/disk names, Bun memory. Add Go/Rust SDKs, unblock P5, or amend D22 | v1.0 scope | **Decided: D23** (no layer planned; no Go/Rust SDK; P5 stays blocked) |
 | B10 | `lab/coroot` after D21: keep as frozen config or delete | Step 1b | **Decided: D24** (delete `lab/coroot/`, keep the frozen results) |
 | B11 | Pyroscope SDK code in the 8 apps: leave dormant (no baseline change) or strip it (rerun the baseline) | Step 1b | **Decided: D25** (dormant for v0.1.0; README line; clean up in v1.1) |
-| B12 | SDKs: build new or wrap existing open-source SDKs | Step 10 (P12) | Deferred to P12's first half-day by design: per language, can an existing in-process profiler's pprof be sent to Parca? Yes → wrap, no → build |
+| B12 | SDKs: build new or wrap existing open-source SDKs | Step 10 (P12) | Evidence in `docs/sdk-spec.md` §7: Parca has no Pyroscope `/ingest`, so the Pyroscope SDKs cannot be repointed; no engine reports the initiating function of an async call. **Proposed:** build; reuse each runtime's heap profiler for memory. Owner review |
 
 (The separate fork repo that P4 used to need is gone: D17 vendors the patch in `third_party/`.)
 
@@ -68,13 +68,13 @@ Step 2   P1 finish ................................... done
 Step 3   P4 Ruby, vendored patch ...... done ─────────┐
 Step 4   Build: x86 + version ... done ──┐              │
          Step 5  P10 release files ... done (image push at the v0.1.0 tag)            │
-                         Step 6  P9 real nodes (2.5 d) │
-                         Step 7  P7 judge rerun (1 d) ◄┘
-                         Step 8  P8 docs + page (1.5 d) ──► v0.1.0
+                         Step 6  P9 real nodes ... OPEN (needs nodes) │
+                         Step 7  P7 judge rerun ... done ◄┘
+                         Step 8  P8 docs + page ... done ──► v0.1.0 (after Step 6)
 
 v1.0.0 — L2 + L3
 Step 9   P11 sampling rate (2–3 d)
-Step 10  P12 SDK spec (1 d; B12)
+Step 10  P12 SDK spec ........ drafted; waits for review (B12)
 Step 11  P13 Node SDK (3–5 d)
 Step 12  P14 Python SDK (5–8 d)
 Step 13  P15 Ruby SDK (3–5 d)
@@ -171,7 +171,7 @@ As built: third-party licenses are in `licenses/`, not `THIRD_PARTY/` (on macOS 
 - Push the image (B4) with tags `v0.1.0` and the commit.
 - **Done when:** someone with no context follows `docs/install.md` against their own Parca server and sees `fireweave_net` / `fireweave_fsync` (plan P10 gate).
 
-### Step 6 — P9 real nodes (2.5 d; needs Step 4)
+### Step 6 — P9 real nodes — **open**: needs an arm64 and an x86_64 node with kernels other than 7.0 (not available in this lab)
 
 1. Deploy form for customers: DaemonSet (`deploy/daemonset.yaml`) if the first customers run Kubernetes; the `docker run` from Step 5 covers plain hosts.
 2. Nodes: one arm64, one **x86_64**, kernels other than 7.0 (one near 5.10, e.g. a 5.15 or 6.1 LTS kernel).
@@ -179,13 +179,13 @@ As built: third-party licenses are in `licenses/`, not `THIRD_PARTY/` (on macOS 
 4. Overhead with the NOTES Phase 9 method.
 - **Done when:** plan P9 gate; numbers in NOTES; plan §4.4 moves x86_64 and the kernels to "tested".
 
-### Step 7 — P7 judge rerun (1 d)
+### Step 7 — P7 judge rerun — **done** (NOTES "P7": 71/76 same, 5 expected changes, no regression)
 
 - `node lab/tool-matrix/fw-judge.mjs` on all 8 targets, all five kinds (after Step 1b it also scores the Ruby CPU cell).
 - Expected change vs `fw-2026-12-16T08-53-55-742Z.json`: Ruby disk/DB/network named; everything else within a few points.
 - **Done when:** plan P7 gate; delta table in NOTES.
 
-### Step 8 — P8 docs and results page (1.5 d)
+### Step 8 — P8 docs and results page — **done** except the tag (NOTES "Step 8"; `v0.1.0` waits for Step 6)
 
 - NOTES and `docs/architecture.html`: Prioby name, prefix rule, Ruby cells, gap map (plan §3), P9 numbers.
 - Results page: fix `build-table.mjs:89` (Java network: off-CPU, not Pyroscope's lock hook); mark the Pyroscope and Coroot rows as frozen 2026-12 results (D21, B8); footnote every Parca disk/DB/network cell with the off-CPU setting; state the tested arches and kernels.
@@ -197,7 +197,7 @@ As built: third-party licenses are in `licenses/`, not `THIRD_PARTY/` (on macOS 
 - Pick the default and the opt-in tier; write them into `docs/install.md` and plan §4.4.
 - **Done when:** plan P11 gate.
 
-### Step 10 — P12 SDK spec (1 d; B12)
+### Step 10 — P12 SDK spec — **drafted** (`docs/sdk-spec.md`); gate "spec reviewed" waits for the owner
 
 - `docs/sdk-spec.md` per plan P12: WriteRaw JSON, `prioby_async` / `prioby_memory` / `prioby_calls`, labels incl. `version`, `PRIOBY_SDK_ENABLED`, no overlap with the eBPF-only signals.
 - Decide B12 first: look at what the Pyroscope SDKs already in the apps do and under which license; whether Parca can ingest their output directly is not known — check before deciding.

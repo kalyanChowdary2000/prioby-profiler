@@ -86,7 +86,8 @@ const NOTES = {
   "Node.js|Coroot|cpu": CALLER("timed", "Node"),
   "Rust|Coroot|cpu": CALLER("handle", "The Rust compiler"),
   "Rust|Coroot|disk": CALLER("handle", "The Rust compiler"),
-  "Java|Parca|net": { verdict: "p", force: true, why: "Found <code>getShippingQuote</code> only when Pyroscope was also in the app. The Pyroscope lock hook lets Parca read the waiting thread. Without Pyroscope, Parca did not find it." },
+  // Corrected 2026-12-16 (plan.md §1.2 footnote 2): the found share comes from off-CPU data of the blocked caller thread, not from Pyroscope.
+  "Java|Parca|net": "Found <code>getShippingQuote</code> in the wait (off-CPU) data of the waiting thread: 83–86% with Pyroscope in the app, and 87% without it in the later runs of the collector test. One early run without Pyroscope found 0%.",
   "Python|Coroot|cpu": "Coroot finds the Python app, but records no processor data for it. This occurs with and without Pyroscope.",
   "Node.js|Pyroscope|db": BG, "Node.js|Pyroscope|net": BG, "Node.js|Parca|db": BG, "Node.js|Parca|net": BG,
   "Go|Parca|db": GO, "Go|Parca|net": GO,
@@ -603,6 +604,7 @@ const html = `<!DOCTYPE html>
 
 <h2 id="results">Results</h2>
 <p class="status">${testedCells} of ${ROWS.length * 5 * TOOLS.length} boxes tested · ${changed} are different from the result before the test${pending.length ? ` · not tested: ${pending.join(", ")}` : " · all boxes tested"} · updated ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC</p>
+<p class="sec"><b>Frozen results.</b> The Pyroscope, Parca and Coroot results in this table come from runs on 2026-12-14. We do not run Pyroscope and Coroot in the lab again. Pyroscope and Coroot are the names of their owners' projects. The newer Parca results are in the section about our collector.</p>
 <div class="legend">
   <span><b style="color:var(--goodtx)">✓ Found</b>: the tool identifies the correct function.</span>
   <span><b style="color:var(--warntx)">~ Partially found</b>: only in some configurations, only a very small part, or only "the app is slow".</span>
@@ -650,8 +652,8 @@ const html = `<!DOCTYPE html>
   <li><b>Pyroscope was in the apps</b> during this test. It does not change the database and network traffic. The judge ignores the Pyroscope uploads.</li>
 </ul>
 
-<h2 id="fw">Test of our companion collector (fwcollector)</h2>
-<p class="sec">fwcollector runs on the machine, next to the stock Parca agent. It adds our own eBPF probes for database calls, network calls and disk writes (fsync). It uses the profiler library of Parca to find the function names. It sends the data to the same Parca server. The apps have no settings for it. We tested it in the same run as stock Parca, with the same judge. Thus each box also gives the stock Parca result and the raw eBPF result. fwcollector does not measure processor or memory problems. The stock Parca agent continues to do that.</p>
+<h2 id="fw">Test of our collector (prioby)</h2>
+<p class="sec">The Prioby collector (<code>prioby</code>, earlier name <code>fwcollector</code>) runs on the machine, next to the stock Parca agent. It adds our own eBPF probes for database calls, network calls and disk writes (fsync). It uses the profiler library of Parca to find the function names. It sends the data to the same Parca server. The apps have no settings for it. We tested it in the same run as stock Parca, with the same judge. Thus each box also gives the stock Parca result and the raw eBPF result. fwcollector does not measure processor or memory problems. The stock Parca agent continues to do that.</p>
 <div class="legend">
   <span><b style="color:var(--goodtx)">✓ Found</b>: the time in the correct function is 10% or more of the real time.</span>
   <span><b style="color:var(--warntx)">~ Partially found</b>: the calls are timed, but only for the app, not for the function.</span>
@@ -661,11 +663,12 @@ const html = `<!DOCTYPE html>
 <thead><tr><th>Language</th><th><span class="ico">⏳</span>Slow database<small>listProducts</small></th><th><span class="ico">🌐</span>Slow network call<small>getShippingQuote</small></th><th><span class="ico">💾</span>Slow disk write<small>saveReceiptSync</small></th></tr></thead>
 <tbody>${fwRows}</tbody></table></div>
 <ul class="notes">
-  <li><b>New limits:</b> fwcollector does not find the network function in Java and in async Rust. The call goes out from a different thread (the JDK HttpClient thread, the hyper worker thread). Stock Parca and raw eBPF find these two from the off-CPU wait of the calling thread. The Parca agent records off-CPU waits only with the setting <code>--off-cpu-threshold</code>. It is off by default. Our test agent recorded all off-CPU events.</li>
-  <li><b>fsync counts are almost exact.</b> In all 8 languages, the number of fsync calls in the app agrees with the real number (for example 2,242 of 2,244 in Go). In Ruby and Bun, fwcollector counts the calls but cannot find the function.</li>
-  <li><b>Minimum permissions:</b> the container runs without <code>--privileged</code> and without SYS_ADMIN. It needs BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG and CHECKPOINT_RESTORE. Without CHECKPOINT_RESTORE, the data continues, but the Java, .NET and Python names are missing. No error shows this.</li>
-  <li><b>Cost:</b> fwcollector used 4–9% of one processor core and approximately 220 MiB of memory. The stock agent used 8–28% and approximately 470 MiB, with off-CPU recording on. The request rate of the apps did not decrease (Go +0.8%, .NET +1.5%).</li>
-  <li><b>Rollback:</b> when we stopped fwcollector, the stock agent continued to send data. When we started it again, it connected again.</li>
+  <li><b>New limits:</b> the collector does not find the network function in Java and in async Rust. The call goes out from a different thread (the JDK HttpClient thread, the hyper worker thread). Stock Parca and raw eBPF find these two from the off-CPU wait of the calling thread. The Parca agent records off-CPU waits only with the setting <code>--off-cpu-threshold</code>. It is off by default. Our test agent recorded all off-CPU events.</li>
+  <li><b>fsync counts are almost exact.</b> In all 8 languages, the number of fsync calls in the app agrees with the real number (for example 2,242 of 2,244 in Go). In Bun, the collector counts the calls but cannot find the function. In Ruby, it finds the function since a fix in the profiler library (Ruby 3.3 on arm64). Stock Parca does not have this fix.</li>
+  <li><b>Minimum permissions:</b> the container runs without <code>--privileged</code> and without SYS_ADMIN. It needs BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG and CHECKPOINT_RESTORE. Without CHECKPOINT_RESTORE, the Java, .NET and Python names would be missing with no error, so the collector stops with an error message.</li>
+  <li><b>Cost:</b> the collector used 4–9% of one processor core and approximately 220 MiB of memory. The stock agent used 8–28% and approximately 470 MiB, with off-CPU recording on. The request rate of the apps did not decrease (Go +0.8%, .NET +1.5%).</li>
+  <li><b>Tested on:</b> Linux 7.0 on arm64 (Docker on an Apple Silicon Mac). The x86_64 image builds, but we did not run it on an x86_64 kernel.</li>
+  <li><b>Rollback:</b> when we stopped the collector, the stock agent continued to send data. When we started it again, it connected again.</li>
   <li><b>Stock Parca stopped once</b> during the first full run, for approximately 3 minutes, for all apps. The table uses a later run without this problem.</li>
 </ul>
 

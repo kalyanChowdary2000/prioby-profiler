@@ -82,9 +82,9 @@ Source: the `judge.mjs` runs shown on `tools-by-language.html` (not re-checked i
 
 | Signal | Languages now named |
 |---|---|
-| DB wait | **Java, .NET (blocking + async), Go, Python (normal + asyncio), Rust (blocking + async)** — 5 / 8 |
-| Network wait | **.NET (blocking + async), Python (normal + asyncio), Rust (blocking)** — 3 / 8. Java and the lab's async Rust: per app only in the collector; named only by the stock agent's off-CPU recording (NOTES Phase 6 + 7) |
-| Exact fsync count | Java 1,095/1,097 · .NET 1,109/1,110 · Go 2,258/2,260 · Python 1,083/1,085 · Node 2,286/2,286 · Rust 1,143/1,143 |
+| DB wait | **Java, .NET (blocking + async), Go, Python (normal + asyncio), Rust (blocking + async), Ruby (after P4: 84%)** — 6 / 8 |
+| Network wait | **.NET (blocking + async), Python (normal + asyncio), Rust (blocking), Ruby (after P4: 99%)** — 4 / 8. Java and the lab's async Rust: per app only in the collector; named only by the stock agent's off-CPU recording (NOTES Phase 6 + 7) |
+| Exact fsync count | Java 1,095/1,097 · .NET 1,109/1,110 · Go 2,258/2,260 · Python 1,083/1,085 · Node 2,286/2,286 · Rust 1,143/1,143 (`fw-2026-12-16T08-53-55-742Z.json`) · Ruby 1,040/1,053, named since P4 (`fw-2026-12-16T11-11-03-359Z.json`) |
 
 ### 1.4 Cost of the companion collector (measured)
 
