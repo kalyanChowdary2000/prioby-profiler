@@ -1,0 +1,266 @@
+{
+  "seconds": 45,
+  "kinds": [
+    "disk",
+    "db",
+    "net"
+  ],
+  "results": [
+    {
+      "name": "python-plain",
+      "lang": "Python",
+      "container": "tm-python-plain",
+      "id": "d645f6c9470a82da10ee63703de2bb7bf8cf289d48ca00b9720773fb285547a6",
+      "window": [
+        1797419322241,
+        1797419390298
+      ],
+      "counts": {
+        "POST /disk": 1016,
+        "GET /db": 1838,
+        "GET /db-async": 1784,
+        "GET /net": 1823,
+        "GET /net-async": 1796
+      },
+      "errors": {},
+      "stats": {
+        "save_receipt_sync": {
+          "calls": 1016,
+          "totalMs": 1335.4534819918626
+        },
+        "list_products": {
+          "calls": 1838,
+          "totalMs": 64130.813231013235
+        },
+        "list_products_async": {
+          "calls": 1784,
+          "totalMs": 64023.24266798132
+        },
+        "get_shipping_quote": {
+          "calls": 1823,
+          "totalMs": 111200.8328560205
+        },
+        "get_shipping_quote_async": {
+          "calls": 1796,
+          "totalMs": 111431.24740097483
+        }
+      },
+      "cells": {
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 1016,
+            "totalMs": 1335.4534819918626
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.8270127375404378,
+            "evidence": "83% of the true 1335 ms (fsync timing)",
+            "calls": 1016,
+            "appCalls": 1016,
+            "trueCalls": 1016
+          },
+          "parca": {
+            "verdict": "y",
+            "ratio": 0.49365415036150023,
+            "evidence": "49% of the true 1335 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.8924989151693927,
+            "evidence": "89% of the true 2334 ms (raw: off-CPU wait) [run python-perf]"
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 1838,
+            "totalMs": 64130.813231013235
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.9382359016757684,
+            "evidence": "94% of the true 64131 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "y",
+            "ratio": 0.5562782579645819,
+            "evidence": "56% of the true 64131 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9247242651108943,
+            "evidence": "92% of the true 57396 ms (raw: off-CPU wait) [run python-perf]"
+          }
+        },
+        "db-async": {
+          "fn": "listProductsAsync",
+          "truth": {
+            "calls": 1784,
+            "totalMs": 64023.24266798132
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.8876926425724879,
+            "evidence": "89% of the true 64023 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0.004624918008848117,
+            "evidence": "0% of the true 64023 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.7003339879343659,
+            "evidence": "70% of the true 70178 ms (raw: send-to-reply timing) [run python-perf]"
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "calls": 1823,
+            "totalMs": 111200.8328560205
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.991852430923844,
+            "evidence": "99% of the true 111201 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "y",
+            "ratio": 0.5711000320944242,
+            "evidence": "57% of the true 111201 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.9878043382315695,
+            "evidence": "99% of the true 91790 ms (raw: off-CPU wait) [run python-perf]"
+          }
+        },
+        "net-async": {
+          "fn": "getShippingQuoteAsync",
+          "truth": {
+            "calls": 1796,
+            "totalMs": 111431.24740097483
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.975314625420313,
+            "evidence": "98% of the true 111431 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0.0011461098837064866,
+            "evidence": "0% of the true 111431 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "y",
+            "ratio": 0.8825003816196064,
+            "evidence": "88% of the true 96672 ms (raw: send-to-reply timing) [run python-perf]"
+          }
+        }
+      }
+    },
+    {
+      "name": "ruby-plain",
+      "lang": "Ruby",
+      "container": "tm-ruby-plain",
+      "id": "cc98a2c21a856bbd83d711287892938526dffcb5aac6717be5b912e2a137bd58",
+      "window": [
+        1797419369944,
+        1797419438024
+      ],
+      "counts": {
+        "POST /disk": 1053,
+        "GET /db": 1813,
+        "GET /net": 1766
+      },
+      "errors": {},
+      "stats": {
+        "save_receipt_sync": {
+          "calls": 1053,
+          "totalMs": 1410.5520880002587
+        },
+        "list_products": {
+          "calls": 1813,
+          "totalMs": 70580.74383897474
+        },
+        "get_shipping_quote": {
+          "calls": 1766,
+          "totalMs": 108408.89209498891
+        }
+      },
+      "cells": {
+        "disk": {
+          "fn": "saveReceiptSync",
+          "truth": {
+            "calls": 1053,
+            "totalMs": 1410.5520880002587
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.7869470673526779,
+            "evidence": "79% of the true 1411 ms (fsync timing)",
+            "calls": 1040,
+            "appCalls": 1053,
+            "trueCalls": 1053
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 1411 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 5215 ms (raw: off-CPU wait) [run ruby-plain]"
+          }
+        },
+        "db": {
+          "fn": "listProducts",
+          "truth": {
+            "calls": 1813,
+            "totalMs": 70580.74383897474
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.8406429015591667,
+            "evidence": "84% of the true 70581 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 70581 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "p",
+            "ratio": 0,
+            "evidence": "per service only: 5704 calls to port 5432 timed, 47442 ms in all (no function) [run ruby-plain]"
+          }
+        },
+        "net": {
+          "fn": "getShippingQuote",
+          "truth": {
+            "calls": 1766,
+            "totalMs": 108408.89209498891
+          },
+          "fw": {
+            "verdict": "y",
+            "ratio": 0.987709907146533,
+            "evidence": "99% of the true 108409 ms (send-to-reply timing)"
+          },
+          "parca": {
+            "verdict": "n",
+            "ratio": 0,
+            "evidence": "0% of the true 108409 ms (off-CPU)"
+          },
+          "raw": {
+            "verdict": "p",
+            "ratio": 0,
+            "evidence": "per service only: 1148 calls to port 8080 timed, 75359 ms in all (no function) [run ruby-plain]"
+          }
+        }
+      }
+    }
+  ]
+}
