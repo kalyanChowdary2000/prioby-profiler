@@ -22,7 +22,7 @@ Written 2026-12-16 against `prioby-profiler` `3972f88` and `ebpf.git` `308dfa9`;
 | P4 | Half done | `SkipNativeResume` at `main.go:98` (`ebpf.git` `561bd4a`) |
 | P9 | Docker Desktop only | NOTES Phase 9 |
 | P2, P3, P7, P8, P10–P20 | Not started | — |
-| P5 | Waiting for a decision | D9; now a D22 open item |
+| P5 | Blocked (D23) | D9; no layer planned until a customer runs Bun |
 | P6 | Superseded by P12/P13 (D20) | — |
 
 **Facts that shape the order (checked 2026-12-16):**
@@ -49,9 +49,9 @@ Written 2026-12-16 against `prioby-profiler` `3972f88` and `ebpf.git` `308dfa9`;
 | B6 | Off-CPU threshold default 0.1 | install doc, Step 7 | Open |
 | B7 | P5 (Bun) go / no-go | P5 | Open; not needed for v0.1.0 or the SDK track |
 | B8 | How the benchmark page presents Parca, Pyroscope, Coroot (the lab and results become public with the repo); after D21 Pyroscope and Coroot appear only from frozen results | Step 8 | Open |
-| B9 | D22 open items (plan §3.2): Go network, real async Rust network, Bun CPU/disk names, Bun memory. Add Go/Rust SDKs, unblock P5, or amend D22 | v1.0 scope | Open; recommended: amend D22, list them as "no layer planned"; no Go/Rust SDK (async gap needs the app to pass context through); P5 stays blocked until a customer runs Bun |
-| B10 | `lab/coroot` after D21: keep as frozen config or delete | Step 1b | Open; recommended: delete the folder, keep the frozen `results/*.json` |
-| B11 | Pyroscope SDK code in the 8 apps: leave dormant (no baseline change) or strip it (rerun the baseline) | Step 1b | Open; recommended: dormant for v0.1.0, one README line saying the collector does not use Pyroscope; clean up in v1.1 |
+| B9 | D22 open items (plan §3.2): Go network, real async Rust network, Bun CPU/disk names, Bun memory. Add Go/Rust SDKs, unblock P5, or amend D22 | v1.0 scope | **Decided: D23** (no layer planned; no Go/Rust SDK; P5 stays blocked) |
+| B10 | `lab/coroot` after D21: keep as frozen config or delete | Step 1b | **Decided: D24** (delete `lab/coroot/`, keep the frozen results) |
+| B11 | Pyroscope SDK code in the 8 apps: leave dormant (no baseline change) or strip it (rerun the baseline) | Step 1b | **Decided: D25** (dormant for v0.1.0; README line; clean up in v1.1) |
 | B12 | SDKs: build new or wrap existing open-source SDKs | Step 10 (P12) | Deferred to P12's first half-day by design: per language, can an existing in-process profiler's pprof be sent to Parca? Yes → wrap, no → build |
 
 (The separate fork repo that P4 used to need is gone: D17 vendors the patch in `third_party/`.)
@@ -63,7 +63,7 @@ Written 2026-12-16 against `prioby-profiler` `3972f88` and `ebpf.git` `308dfa9`;
 ```
 v0.1.0 — L1, the eBPF product (D18)
 Step 1   Consolidate into prioby-profiler ............ done
-Step 1b  D21: one judge, reproducible lab (2.5 d; B10, B11)
+Step 1b  D21: one judge, reproducible lab (2.5 d)
 Step 2   P1 finish (0.5 d)
 Step 3   P4 Ruby, vendored patch (1.5 d) ─────────────┐
 Step 4   Build: x86 + version (1.5 d) ──┐              │
@@ -119,12 +119,12 @@ Kept as the record of what was done. Differences from the list below: `OLD/pyros
 10. **After the check:** commit `ebpf.git` a README that points to `prioby-profiler`, push, then archive `ebpf.git` on GitHub (owner action). Remove the `OLD` copies only when you are satisfied.
 - **Done when:** the step 9 check passes using only `prioby-profiler` + `upstream/`; nothing reads from `OLD`. **Passed** 2026-12-16.
 
-### Step 1b — D21: one judge, a reproducible lab (2.5 d; B10, B11)
+### Step 1b — D21: one judge, a reproducible lab (2.5 d)
 
 1. **Write the plain variants down** (first, before anything is removed): for each judged container, read `docker inspect <name>` (`Config.Entrypoint`, `Config.Cmd`, `Config.Env`, image, network) and add it as a service in `lab/tool-matrix/docker-compose.yml` (a `plain` profile), with the same container name. Recreate the containers from the repo and rerun `fw-judge.mjs --targets go-plain,python-plain`: same verdicts as the Step 1 check. This also recreates the lab from the new paths.
 2. **Port CPU and memory into `fw-judge.mjs`:** add `/cpu` and `/memory` to its load table `W`; port `judge.mjs`'s Parca CPU-share and memory scoring (and the query code: `parcaCall("ProfileTypes")`, `parca_agent:samples:count:cpu:nanoseconds:delta`) — Parca rows only, no Pyroscope or Coroot. Thresholds from plan §9 (CPU ≥ 10% share, memory ≥ 30%). `--kinds` gains `cpu,memory`.
 3. **Check the port:** run both judges on the same targets once. Parca CPU and memory verdicts must match `judge.mjs`'s Parca row from that run; record both in NOTES. (The frozen CPU results came from apps with perf-map settings, plan §1.2 footnote ³, so compare against a fresh `judge.mjs` run, not the frozen file.)
-4. **Remove:** delete `lab/tool-matrix/judge.mjs`; remove the `tm-pyroscope` service; Pyroscope SDK code in the apps per B11 (dormant: leave it, with the server gone; check each app still starts and serves `/stats` with no Pyroscope server). `lab/coroot` per B10. Keep every `results/judge-*.json` (frozen; `build-table.mjs` reads them).
+4. **Remove:** delete `lab/tool-matrix/judge.mjs`; remove the `tm-pyroscope` service; Pyroscope SDK code stays in the apps (D25): check each app still starts and serves `/stats` with no Pyroscope server. Delete `lab/coroot/` (D24). Keep every `results/judge-*.json` (frozen; `build-table.mjs` reads them).
 5. **Paths:** `build-table.mjs:722` old path → `lab/tool-matrix/results/`; plan §9 and NOTES commands no longer mention `judge.mjs`.
 - **Done when:** `fw-judge.mjs` scores DB, network, disk, CPU and memory for stock Parca and fwcollector on all 8 targets; the judged lab comes up from `lab/` alone; `judge.mjs` and `tm-pyroscope` are gone; `tools-by-language.html` rebuilds.
 

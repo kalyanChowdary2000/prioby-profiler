@@ -126,11 +126,11 @@ Docker Desktop VM, kernel 7.0, load on 2 apps (NOTES Phase 9) — not a real nod
 | **Call counts for JIT functions** (Metric B2) | L3 SDKs | P13–P18 | Call counts do not exist in a CPU profile (D11) |
 | **Short CPU bursts** (a few ms, rare) | L2 sampling rate | P11 | Not measured yet |
 
-### 3.2 Not closed by any planned layer (D22 open items — owner decision)
+### 3.2 No layer planned (D23)
 
-D22 says no gap stays "accepted", but the SDK list in D20 does not reach these. Each needs one of: add an SDK, unblock P5, or amend D22.
+The SDK list in D20 does not reach these. D23 amends D22: they are listed as "no layer planned", stated up front, and not chased. The right column says what would reopen each.
 
-| Gap | Why no layer closes it | What would |
+| Gap | Why no layer closes it | What would reopen it |
 |---|---|---|
 | **Go network (HTTP)** | The Go HTTP client sends from a separate goroutine; no Go SDK is planned. Collector and raw eBPF: per app only; stock Parca ✕ (NOTES Phase 6 + 7). Go **DB** is named (100%) | A Go SDK (context propagation in `net/http`), or amend D22 |
 | **Real async Rust network** | No blocked thread to watch; no Rust SDK is planned. Only the lab's `block_on` harness showed a result | A Rust SDK (tokio task-local), or amend D22 |
@@ -317,7 +317,7 @@ Every decision that shaped the project. Do not re-litigate without a new entry.
 | D6 | — | Startup capability check: exit 1 if `CHECKPOINT_RESTORE` missing | Silent name loss is worse than failure |
 | D7 | — | No memory probe in the collector | Page faults miss heap the runtime reuses; Pyroscope found memory but requires code |
 | D8 | — | Track B: Go memory via Parca pull mode only | The one-line import (`net/http/pprof`) is the smallest path; it is a code change, so it is an explicit exception to rule 4 |
-| D9 | — | Bun stays an accepted gap (now a D22 open item, §3.2) | `bun` binary has no unwind tables; fix requires profiler-library fork |
+| D9 | — | Bun stays an accepted gap (now "no layer planned", D23, §3.2) | `bun` binary has no unwind tables; fix requires profiler-library fork |
 | D10 | — | ~~Reject high-speed sampling port from Coroot~~ **Superseded by D19** for the rate; still no Coroot code or agent patch | No naming failure is caused by sample rate; adds eBPF cost without fixing any cell |
 | D11 | — | Metric B defined as B1 (waits, free) + B2 (CPU functions, needs work) | Call counts don't exist in CPU profiles |
 | D12 | — | Metric C free; automation is a script | Query API already supports it |
@@ -331,6 +331,9 @@ Every decision that shaped the project. Do not re-litigate without a new entry.
 | D20 | 2026-12-16 | A full SDK per language (Node, Python, Ruby, Java, .NET, Bun) is a first-class layer (L3) | Async attribution, memory and JIT call counts are invisible to the kernel. Note: this is the kind of in-app SDK D2 excluded Pyroscope for; L3 is opt-in and L1 stays zero-code |
 | D21 | 2026-12-16 | Drop Pyroscope from the lab: delete `judge.mjs` after porting its CPU and memory scoring into `fw-judge.mjs`; remove `tm-pyroscope`. Pyroscope numbers stay in the frozen `results/judge-*.json` | One judge to maintain; the collector never used Pyroscope |
 | D22 | 2026-12-16 | The gap list becomes "closed by a layer" vs "eBPF-only signal"; no item stays "accepted" | §3. Four items are not reached by the planned layers (§3.2) and need a decision |
+| D23 | 2026-12-16 | Amends D22: Go network, real async Rust network, Bun CPU/disk names and Bun memory are "no layer planned" (§3.2). No Go or Rust SDK; P5 stays blocked until a customer runs Bun | Go and async Rust need the app to pass its context through, so an SDK alone does not close them; P5 is a library fork plus a JITDUMP reader |
+| D24 | 2026-12-16 | Delete `lab/coroot/`; keep the frozen Coroot results in `lab/tool-matrix/results/` | Nothing runs Coroot after D21; the folder is only needed to rerun the comparison, which is not planned |
+| D25 | 2026-12-16 | The Pyroscope SDK code stays in the 8 lab apps, unused, for v0.1.0; the README says the collector does not use Pyroscope. Clean up in v1.1 | Removing it touches all 8 apps and needs a new baseline; it buys nothing for v0.1.0 |
 
 ---
 
@@ -634,7 +637,7 @@ Update NOTES.md and the architecture page with:
 1. New project name (Prioby) and profile-type prefix rule
    (fireweave_* preserved; new types use prioby_*).
 2. Updated coverage table with the Ruby/Bun/SDK cells.
-3. Updated gap map (plan §3: what each layer closed, the D22 open items).
+3. Updated gap map (plan §3: what each layer closed, the "no layer planned" items).
 4. Updated overhead numbers if Phase P9 ran.
 5. License section (exists in NOTES Phase 8): add any fork's changed
    files (GPL-2.0 for eBPF C, Apache-2.0 for Go; modified GPL files
@@ -914,7 +917,7 @@ Hard rules:
 After P0–P20, by D22 nothing is an "accepted gap". What remains:
 
 - **eBPF-only signals** (§3.3): by design, not gaps.
-- **D22 open items** (§3.2), until decided: Go network, real async Rust network, Bun CPU/disk names, Bun memory.
+- **No layer planned** (§3.2, D23): Go network, real async Rust network, Bun CPU/disk names, Bun memory.
 - **Coverage not yet tested**: x86_64 and a second kernel (P9).
 
 ---
@@ -932,6 +935,7 @@ After P0–P20, by D22 nothing is an "accepted gap". What remains:
 | 2026-12-16 | D16 customer-facing; P0 closed; §4.4 support matrix; P10 publish readiness (NOTICE owed for go-freelru and grpc) |
 | 2026-12-16 | D17 one repo: layout, vendored profiler instead of a fork repo, rule 10 exception |
 | 2026-12-16 | D18 release cuts; D19 sampling rate (overturns D10's rate part); D20 SDK per language (overturns D14); D21 drop Pyroscope / one judge; D22 gap map; new phases P11–P20; P6 superseded |
+| 2026-12-16 | D23 amends D22 (no layer planned for Go/Rust network, Bun); D24 delete `lab/coroot`; D25 Pyroscope SDK code stays dormant in the apps |
 
 ---
 
