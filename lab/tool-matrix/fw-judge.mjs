@@ -79,7 +79,8 @@ const ASYNC_T = "prioby_async:async_wait:nanoseconds:calls:count:delta"
 const verdict = (ratio) => (ratio >= 0.1 ? "y" : ratio >= 0.01 ? "p" : "n")
 const shareVerdict = (s, found, partly) => (s >= found ? "y" : s > partly ? "p" : "n")
 console.assert(shareVerdict(0.1, 0.1, 0.005) === "y" && shareVerdict(0.006, 0.1, 0.005) === "p" && shareVerdict(0.29, 0.3, 0.02) === "p" && shareVerdict(0.02, 0.3, 0.02) === "n", "share self-check")
-let memTypes // Parca memory profile types, fetched once
+let profTypes // Parca profile types as query strings, fetched once
+const typesMatching = async (re) => (profTypes ??= (await call("ProfileTypes", {})).types.map((x) => `${x.name}:${x.sampleType}:${x.sampleUnit}:${x.periodType}:${x.periodUnit}${x.delta ? ":delta" : ""}`)).filter((x) => re.test(x))
 // Share of a profile through `fn`: the best of several profile types (judge.mjs rule). null if no type has data.
 async function bestShare(queries, win, f, fns) {
   let best = null
@@ -139,8 +140,7 @@ for (const r of runs) {
     if (kind === "cpu" || kind === "memory") { // share of the app's own profile; no answer key needed, no collector cell
       let queries = [`${CPU}{${pa}}`], found = 0.1, partly = 0.005
       if (kind === "memory") {
-        memTypes ??= (await call("ProfileTypes", {})).types.map((x) => `${x.name}:${x.sampleType}:${x.sampleUnit}:${x.periodType}:${x.periodUnit}${x.delta ? ":delta" : ""}`).filter((x) => /^memory:/.test(x))
-        queries = r.parcaScrape ? memTypes.map((x) => `${x}{job="${r.parcaScrape}"}`) : []
+        queries = r.parcaScrape ? (await typesMatching(/^memory:/)).map((x) => `${x}{job="${r.parcaScrape}"}`) : []
         found = 0.3; partly = 0.02
       }
       // judge.mjs window: the agent needs no early start (only the collector stamps flushes with the interval start),
@@ -149,6 +149,10 @@ for (const r of runs) {
       cell.parca = b ? { verdict: shareVerdict(b.share, found, partly), share: b.share, evidence: `${Math.round(100 * b.share)}% of ${b.type}` }
         : { verdict: "n", evidence: `no ${kind} profile` }
       cell.note = "— (waits only)"
+      if (r.sdk && kind === "memory") { // SDK (L3): the runtime's own heap profile, same share rule as Parca memory
+        const s = await bestShare((await typesMatching(/^prioby_memory:/)).map((x) => `${x}{${fw}}`), [r.startedAt - 1000, r.endedAt + 12000], f, fns)
+        cell.sdk = s ? { verdict: shareVerdict(s.share, found, partly), share: s.share, evidence: `${Math.round(100 * s.share)}% of ${s.type.split("{")[0]}` } : { verdict: "n", evidence: "no prioby_memory profile" }
+      }
       const raw = RAW[r.raw]?.cells?.[kind]?.raw
       if (raw) cell.raw = { verdict: raw.verdict, share: raw.share, evidence: `${raw.evidence} [run ${r.raw}]` }
       cells[kind] = cell

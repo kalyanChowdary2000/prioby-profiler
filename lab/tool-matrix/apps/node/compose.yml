@@ -20,7 +20,7 @@ services:
     build: .
     image: node-node
     container_name: tm-node-sdk
-    command: ["sh", "-c", "exec node --require /sdk/index.cjs src/server.ts"]
+    command: ["sh", "-c", "exec node ${NODE_SDK_FLAGS-} --require /sdk/index.cjs src/server.ts"]
     environment: { PRIOBY_SDK_ENABLED: "1", PRIOBY_SERVER: "http://host.docker.internal:7070" }
     volumes: ["../../../../sdk/node:/sdk:ro"]
     networks: [toolmatrix]

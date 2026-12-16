@@ -420,5 +420,20 @@ Result `lab/tool-matrix/results/fw-2026-12-16T11-36-43-523Z.json` (`--targets no
 
 - The gate passes for Node: the async functions are named, and the eBPF cells did not change.
 - "100%" means the SDK time under the named function matches `/stats`. Both measure the same `await` from the app side, so this shows that the SDK names the function. It does not show the timing is independent.
-- **Limits (prototype):** `pg` and `fetch` only (no `mysql2`, `undici` direct, `http.request`); no `prioby_memory`; `build-table.mjs` does not show SDK rows yet (Step 17 partial). One run, on one machine.
+- **Limits (prototype):** `pg` and `fetch` only (no `mysql2`, `undici` direct, `http.request`); memory below; `build-table.mjs` does not show SDK rows yet (Step 17 partial). One run, on one machine.
+### Node memory (`prioby_memory`)
+
+The SDK starts V8's sampling heap profiler in-process (`node:inspector`, `HeapProfiler.startSampling`, one sample per ~32 KiB, live objects only) and sends the tree each flush as `prioby_memory` (`inuse_space/bytes`, duration 0 = a snapshot; Parca treats duration ≠ 0 as delta, `upstream/parca/pkg/parcacol/querier.go`). `fw-judge.mjs` scores it with the Parca memory rule (≥30% of the profile through the function = found).
+
+| Run (fresh container each, results in `lab/tool-matrix/results/`) | Load | Requests | `renderCatalogRows` share |
+|---|---|---|---|
+| `fw-2026-12-16T11-56-07-575Z.json` (all 5 kinds) | mixed | 11,214 (SDK off: 11,361, −1.3%) | **✓ 95%** |
+| `sdk/node-cpu-memory-default.json` | `/cpu` + `/memory` | 7,446 | ✓ 95% |
+| `sdk/node-cpu-memory-no-inlining.json` | same, `--no-turbo-inlining --no-maglev-inlining` | 7,282 (−2.2%) | ✓ 96% |
+| `sdk/node-memory-only-30s-default.json`, `sdk/node-memory-only-45s-default.json` | `/memory` only | 22,337 / 38,724 | ! 24% / ! 29% |
+| `sdk/node-memory-only-45s-no-inlining.json` | same, inlining off | 35,448 (−8.5%) | ✓ 96% |
+
+- **Finding (V8):** the sampling heap profiler records only the outermost function of an optimized frame; a function inlined into its caller is lost. With `/memory` hot, V8 inlines `renderCatalogRows` into the route arrow `POST /memory`, which then gets the bytes. Reproduced outside the lab: Node 24.24 (lab image), async caller, 20,000 calls: 0% with default flags, 100% with inlining off (script in the session scratchpad, not kept).
+- **Decision:** the SDK does not change V8 flags. A user who needs exact memory names on hot paths can run with `--no-turbo-inlining --no-maglev-inlining` (cost measured above: −2% mixed, −8.5% memory-only).
+
 - `fw-judge.mjs` now includes `node-sdk` in its default targets, so `tm-node-sdk` must be running (`docker compose --profile plain up -d` in `apps/node`).

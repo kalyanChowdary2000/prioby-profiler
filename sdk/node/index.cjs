@@ -3,7 +3,8 @@
 // Load with `node --require @prioby/sdk app.js`. Does nothing unless PRIOBY_SDK_ENABLED=1.
 // Reports prioby_async: for each async DB (pg) or HTTP (fetch) call, the stack of the function that
 // STARTED it and the time until it completed, sent to Parca's WriteRaw like the collector does.
-// shortcut: hooks pg (Pool/Client .query) and global fetch only; no memory or call counts yet (spec §6).
+// Also reports prioby_memory: live heap bytes by allocation stack, from V8's sampling heap profiler (in-process inspector).
+// shortcut: hooks pg (Pool/Client .query) and global fetch only; no call counts yet (spec §6).
 if (process.env.PRIOBY_SDK_ENABLED === '1') start()
 
 function start() {
@@ -59,25 +60,51 @@ function start() {
   // cgroup v2 with a private namespace hides the id in /proc/self/cgroup; Docker's /etc/hostname mount still names it
   const containerId = read('/proc/self/cgroup').match(/[0-9a-f]{64}/)?.[0] || read('/proc/self/mountinfo').match(/containers\/([0-9a-f]{64})\//)?.[1] || ''
 
+  // V8 sampling heap profiler: samples one allocation per ~32 KiB and keeps only objects still alive (in-use)
+  const session = new (require('node:inspector').Session)()
+  session.connect()
+  session.post('HeapProfiler.startSampling', { samplingInterval: 32768 })
+
   setInterval(flush, flushMs).unref()
+
+  function series(name, extra, prof) {
+    const labels = { __name__: name, comm, pid: String(process.pid), ...extra }
+    if (containerId) labels.container_id = containerId
+    if (process.env.PRIOBY_VERSION) labels.version = process.env.PRIOBY_VERSION
+    return {
+      labels: { labels: Object.keys(labels).sort().map((name) => ({ name, value: labels[name] })) },
+      samples: [{ rawProfile: gzipSync(Buffer.from(pprof(prof))).toString('base64') }],
+    }
+  }
+
+  function heapCells() {
+    let profile
+    session.post('HeapProfiler.getSamplingProfile', (err, r) => { if (!err) profile = r.profile }) // in-process: answers synchronously
+    const cells = []
+    const walk = (n, stack) => {
+      const c = n.callFrame
+      const st = c.functionName === '(root)' ? stack : [{ fn: c.functionName || '<anonymous>', file: c.url, line: c.lineNumber + 1 }, ...stack]
+      if (n.selfSize) cells.push({ frames: st, values: [n.selfSize] })
+      for (const k of n.children) walk(k, st)
+    }
+    if (profile) walk(profile.head, [])
+    return cells
+  }
 
   async function flush() {
     const data = agg, start = since
     agg = new Map(); since = Date.now()
     const byKind = {}
-    for (const e of data.values()) (byKind[e.kind] ||= []).push(e)
-    const series = Object.entries(byKind).map(([kind, cells]) => {
-      const labels = { __name__: 'prioby_async', comm, pid: String(process.pid), kind }
-      if (containerId) labels.container_id = containerId
-      if (process.env.PRIOBY_VERSION) labels.version = process.env.PRIOBY_VERSION
-      return {
-        labels: { labels: Object.keys(labels).sort().map((name) => ({ name, value: labels[name] })) },
-        samples: [{ rawProfile: gzipSync(Buffer.from(pprof(cells, start, Date.now() - start))).toString('base64') }],
-      }
-    })
-    if (!series.length) return
+    for (const e of data.values()) (byKind[e.kind] ||= []).push({ frames: e.frames, values: [Math.round(e.ns), e.n] })
+    const out = Object.entries(byKind).map(([kind, cells]) =>
+      series('prioby_async', { kind }, { types: [['async_wait', 'nanoseconds'], ['calls', 'count']], period: ['calls', 'count'], cells, startMs: start, durMs: Date.now() - start }))
+    const mem = heapCells()
+    // duration 0: Parca stores it as a snapshot (gauge), not a delta (upstream/parca pkg/parcacol/querier.go)
+    if (mem.length) out.push(series('prioby_memory', {}, { types: [['inuse_space', 'bytes']], period: ['space', 'bytes'], cells: mem, startMs: Date.now(), durMs: 0 }))
+    const body = { series: out }
+    if (!out.length) return
     try {
-      const r = await origFetch(server + '/api/profiles/writeraw', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ series }) })
+      const r = await origFetch(server + '/api/profiles/writeraw', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
       if (!r.ok) warn(`writeraw: ${r.status} ${(await r.text()).slice(0, 200)}`)
     } catch (e) { warn(`writeraw: ${e.message}`) } // drop the batch; never block the app
   }
@@ -95,13 +122,12 @@ function bytes(no, b, o) { key(no, 2, o); varint(b.length, o); for (const x of b
 function packed(no, ns, o) { const t = []; for (const n of ns) varint(n, t); bytes(no, t, o) }
 function msg(build) { const o = []; build(o); return o }
 
-function pprof(cells, startMs, durMs) {
+function pprof({ types, period, cells, startMs, durMs }) {
   const strings = [''], sidx = new Map([['', 0]])
   const s = (x) => { if (!sidx.has(x)) { sidx.set(x, strings.length); strings.push(x) } return sidx.get(x) }
   const funcs = new Map(), locs = new Map(), out = []
   const valueType = (t, unit) => msg((o) => { u(1, s(t), o); u(2, s(unit), o) })
-  bytes(1, valueType('async_wait', 'nanoseconds'), out)
-  bytes(1, valueType('calls', 'count'), out)
+  for (const [t, unit] of types) bytes(1, valueType(t, unit), out)
   for (const c of cells) {
     const ids = c.frames.map((f) => {
       const lk = `${f.fn}|${f.file}|${f.line}`
@@ -112,11 +138,11 @@ function pprof(cells, startMs, durMs) {
       }
       return locs.get(lk).id
     })
-    bytes(2, msg((o) => { packed(1, ids, o); packed(2, [Math.round(c.ns), c.n], o) }), out)
+    bytes(2, msg((o) => { packed(1, ids, o); packed(2, c.values, o) }), out)
   }
   for (const l of locs.values()) bytes(4, msg((o) => { u(1, l.id, o); bytes(4, msg((p) => { u(1, l.fn, p); u(2, l.line, p) }), o) }), out)
   for (const f of funcs.values()) bytes(5, msg((o) => { u(1, f.id, o); u(2, f.name, o); u(3, f.name, o); u(4, f.file, o) }), out)
-  const pt = valueType('calls', 'count')
+  const pt = valueType(...period)
   for (const x of strings) bytes(6, Buffer.from(x), out)
   u(9, startMs * 1e6, out)
   u(10, durMs * 1e6, out)
@@ -128,7 +154,7 @@ function pprof(cells, startMs, durMs) {
 if (require.main === module) { // self-check: node sdk/node/index.cjs
   const assert = require('node:assert')
   const o = []; varint(300, o); assert.deepStrictEqual(o, [0xac, 0x02])
-  const p = pprof([{ frames: [{ fn: 'listProducts', file: 'a.ts', line: 3 }], ns: 5e6, n: 2 }], 1000, 10000)
-  assert.ok(Buffer.from(p).includes(Buffer.from('listProducts')))
+  const p = pprof({ types: [['async_wait', 'nanoseconds'], ['calls', 'count']], period: ['calls', 'count'], cells: [{ frames: [{ fn: 'listProducts', file: 'a.ts', line: 3 }], values: [5e6, 2] }], startMs: 1000, durMs: 10000 })
+  assert.ok(Buffer.from(p).includes(Buffer.from('listProducts')) && Buffer.from(p).includes(Buffer.from('async_wait')))
   console.log('self-check ok')
 }

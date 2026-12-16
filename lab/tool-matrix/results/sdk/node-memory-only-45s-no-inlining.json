@@ -1,0 +1,52 @@
+{
+  "seconds": 45,
+  "kinds": [
+    "memory"
+  ],
+  "results": [
+    {
+      "name": "node-sdk",
+      "lang": "Node.js",
+      "container": "tm-node-sdk",
+      "id": "4a85d1a9a8b4785fb144bcd70982ca426c292394936b98d612e77a49bbfddaf6",
+      "window": [
+        1797422520457,
+        1797422588462
+      ],
+      "counts": {
+        "POST /memory": 35448
+      },
+      "errors": {},
+      "stats": {
+        "renderCatalogRows": {
+          "calls": 35448,
+          "totalMs": 36385.58120699962
+        }
+      },
+      "cells": {
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "calls": 35448,
+            "totalMs": 36385.58120699962
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "note": "— (waits only)",
+          "sdk": {
+            "verdict": "y",
+            "share": 0.9622438978925757,
+            "evidence": "96% of prioby_memory:inuse_space:bytes:space:bytes"
+          },
+          "raw": {
+            "verdict": "n",
+            "share": 0.017533774073009486,
+            "evidence": "2% of memory:page faults (raw) [run node]"
+          }
+        }
+      }
+    }
+  ]
+}

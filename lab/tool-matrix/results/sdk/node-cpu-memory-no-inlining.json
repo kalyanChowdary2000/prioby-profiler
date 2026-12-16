@@ -1,0 +1,76 @@
+{
+  "seconds": 45,
+  "kinds": [
+    "cpu",
+    "memory"
+  ],
+  "results": [
+    {
+      "name": "node-sdk",
+      "lang": "Node.js",
+      "container": "tm-node-sdk",
+      "id": "d9318f598719fadca542923fc668710c3616ba1e1ed72a07df21365dcf97c74d",
+      "window": [
+        1797422263200,
+        1797422331263
+      ],
+      "counts": {
+        "GET /cpu": 3626,
+        "POST /memory": 3656
+      },
+      "errors": {},
+      "stats": {
+        "scoreOrders": {
+          "calls": 3626,
+          "totalMs": 39286.78058200032
+        },
+        "renderCatalogRows": {
+          "calls": 3656,
+          "totalMs": 2751.0154940001266
+        }
+      },
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 3626,
+            "totalMs": 39286.78058200032
+          },
+          "parca": {
+            "verdict": "y",
+            "share": 0.6374881065651761,
+            "evidence": "64% of parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-node-sdk\"}"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "p",
+            "share": 0.007328605200945627,
+            "evidence": "1% of the app's CPU (raw: processor samples) [run node]"
+          }
+        },
+        "memory": {
+          "fn": "renderCatalogRows",
+          "truth": {
+            "calls": 3656,
+            "totalMs": 2751.0154940001266
+          },
+          "parca": {
+            "verdict": "n",
+            "evidence": "no memory profile"
+          },
+          "note": "— (waits only)",
+          "sdk": {
+            "verdict": "y",
+            "share": 0.9555010859141032,
+            "evidence": "96% of prioby_memory:inuse_space:bytes:space:bytes"
+          },
+          "raw": {
+            "verdict": "n",
+            "share": 0.017533774073009486,
+            "evidence": "2% of memory:page faults (raw) [run node]"
+          }
+        }
+      }
+    }
+  ]
+}
