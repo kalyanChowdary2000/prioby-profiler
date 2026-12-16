@@ -1,7 +1,7 @@
 # `plan.md` — Prioby profiler master plan
 
 > **This file is the master plan** (decided 2026-12-16, D15). `NOTES.md` holds the measurements and evidence; this plan cites it.
-> `Fireweave_ebpf/plan.md` is superseded. Phase numbers here (P0–P9) are **not** NOTES' "Phase 0–9" (those are the original build); cite those as "NOTES Phase N".
+> **One repo** (D17): everything we own lives in `prioby-profiler`; paths below are relative to its root. The old `Fireweave_ebpf/plan.md` is superseded. Phase numbers here (P0–P9) are **not** NOTES' "Phase 0–9" (those are the original build); cite those as "NOTES Phase N".
 
 ---
 
@@ -10,29 +10,36 @@
 | Field | Value |
 |---|---|
 | **Umbrella name** | **Prioby** |
-| **Repository** | `prioby-profiler` (collector moves here in P10; the lab stays in `Fireweave_ebpf`) |
+| **Repository** | `prioby-profiler` — the **only** repo (D17): collector, docs, lab, and any patched upstream code |
 | **Audience** | **Customer-facing — published** (D16). Everything in the repo is public; GPL and Apache obligations apply |
 | **What it is** | A companion eBPF collector + gap-filling SDK that runs next to stock Parca and closes the function-attribution gaps stock Parca leaves |
 | **What it is not** | A new profiler backend, a new UI, a Parca replacement, or a forked Parca |
 | **Primary backend** | Stock Parca server `v0.30.1` |
 | **Stock agent version** | `parca-agent v0.52.1` |
 | **Profiler library** | Parca's fork of the OpenTelemetry eBPF profiler, commit `e145e0e5` |
-| **Test harness** | `~/Projects/fireweave/research/profiling-lab/basic_test/research/tool-matrix-lab/fw-judge.mjs` (fwcollector + stock Parca; 8 languages; DB, network, disk only — CPU and memory are scored only by `judge.mjs`) |
-| **Collector binary** | `fwcollector` (built from `companion/`) |
+| **Test harness** | `lab/tool-matrix/fw-judge.mjs` (fwcollector + stock Parca; 8 languages; DB, network, disk only — CPU and memory are scored only by `judge.mjs`) |
+| **Collector binary** | `fwcollector` (built from `collector/`) |
 | **Profile-type prefix** | `fireweave_*` **kept as-is** (already stored, already queried; do not rename retroactively) |
 | **New profile-type prefix** | `prioby_*` for **every** new type, from the collector or an SDK (e.g. P3 `prioby_calls`, P6 `prioby_async`). Existing `fireweave_*` types keep their names (D4) |
 
-### Paths (real locations)
+### Repo layout (D17)
 
-| What | Path |
-|---|---|
-| This plan | `~/Projects/fireweave/research/prioby-profiler/plan.md` |
-| Companion collector code (Go + `bpf/*.bpf.c`) | `~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/companion` |
-| Parca server (`v0.30.1`, d9b8bc4f) | `~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/parca` |
-| parca-agent (`v0.52.1`, 37014a9f) | `~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/parca-agent` |
-| OTel eBPF profiler (`e145e0e5`) | `~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/opentelemetry-ebpf-profiler` |
-| `NOTES.md` | `~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/NOTES.md` |
-| Judge harness + results | `~/Projects/fireweave/research/profiling-lab/basic_test/research/tool-matrix-lab`: `fw-judge.mjs` (fwcollector + stock Parca, writes `results/fw-*.json`), `judge.mjs` (Pyroscope, Parca, Coroot), `results/` |
+Target layout of `prioby-profiler`. Until the consolidation (IMPLEMENTATION.md Step 1) is done, the "Today" column is where things are.
+
+| What | In `prioby-profiler` | Today | In git? |
+|---|---|---|---|
+| Plans | `plan.md`, `IMPLEMENTATION.md` | same | yes |
+| Collector (Go, `bpf/*.bpf.c`, `Dockerfile`, `scripts/`, `sdk/` if P6) | `collector/` | `~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/companion` (repo `ebpf.git`) | yes |
+| Evidence and architecture | `docs/NOTES.md`, `docs/architecture.html` | `~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/` | yes |
+| Lab deploy of the collector | `deploy/compose.lab.yml` | `companion/compose.yml` | yes |
+| Judge, apps, load, results, results page | `lab/tool-matrix/` (+ `lab/tools-by-language.html`) | `~/Projects/fireweave/research/profiling-lab/basic_test/research/tool-matrix-lab`, `~/Projects/fireweave/research/profiling-lab/basic_test/research/tools-by-language.html` (not in git) | yes |
+| Lab Parca server + agent | `lab/parca/` | `~/Projects/fireweave/research/profiling-lab/basic_test/parca-lab` (not in git) | yes |
+| Lab Pyroscope, Coroot (only for `judge.mjs`) | `lab/pyroscope/`, `lab/coroot/` | `~/Projects/fireweave/research/profiling-lab/basic_test/pyroscope-lab`, `~/Projects/fireweave/research/profiling-lab/basic_test/coroot-lab` (not in git) | yes, except `pyroscope.jar` (fetched) |
+| Judge's gRPC client + Parca protos | `lab/package.json` (`@grpc/grpc-js`, `@grpc/proto-loader`); protos from `upstream/parca` | borrowed from `~/Projects/fireweave/research/profiling-lab/basic_test/custom_ui` | `package.json` yes; `node_modules` no |
+| Patched profiler (from P4 on) | `third_party/opentelemetry-ebpf-profiler/` (vendored copy of Parca's fork + our commits) | — | yes |
+| Upstream reference checkouts at the pins | `upstream/parca`, `upstream/parca-agent`, `upstream/opentelemetry-ebpf-profiler` | `~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/*` | **no** (`.gitignore`; `scripts/fetch-upstream.sh` checks out the pins) |
+
+Pins: Parca server `v0.30.1` (d9b8bc4f), parca-agent `v0.52.1` (37014a9f), profiler `e145e0e5`.
 
 ### Product statement
 
@@ -100,7 +107,7 @@ Docker Desktop VM, kernel 7.0, load on 2 apps (NOTES Phase 9) — not a real nod
 7. **Accepted gaps are stated up front** — never implied as "works."
 8. **The judge harness is the acceptance test** — not "it compiles."
 9. **Do not invent APIs, flags, or file paths.** If a fact isn't in the repo, say "not sure."
-10. **Version pins are verified against `go.sum`** — no moving clones, no floating branches.
+10. **Version pins are verified against `go.sum`** — no moving clones, no floating branches. **One exception (D17):** from P4 on, the profiler is `replace`d by the in-repo `third_party/opentelemetry-ebpf-profiler`; that copy is pinned by its git history in this repo, and its upstream base commit is recorded in `docs/NOTES.md`. No other local-path `replace`.
 
 ---
 
@@ -288,6 +295,7 @@ Every decision that shaped the project. Do not re-litigate without a new entry.
 | D14 | — | SDK scope: tiny preload for Node async only (if chosen) | Larger SDK for memory is a separate decision |
 | D15 | 2026-12-16 | This `plan.md` is the master plan; `NOTES.md` holds evidence; `Fireweave_ebpf/plan.md` is superseded | Two plans had drifted apart |
 | D16 | 2026-12-16 | **Customer-facing** — Prioby will be published | Owner decision. Drives license files, install docs, support matrix, and the README split of what is ours vs reused (P10) |
+| D17 | 2026-12-16 | **One repo: `prioby-profiler`.** Collector, docs and lab move in; `ebpf.git` is archived. Upstream clones are not committed (fetched at the pins). A patched profiler is vendored in `third_party/`, not a separate fork repo | Owner does not want to maintain several repos |
 
 ---
 
@@ -297,18 +305,17 @@ Each phase has a **prompt** (paste to Claude) and a **gate** (must pass before n
 
 ### Phase P0 — Repo setup and pins
 
-**Status: done** (2026-12-16). Pins and the `replace` line are in NOTES Phase 0; `companion/go.mod` uses the same `replace` line. Decision: customer-facing (D16), recorded in NOTES "Who the collector is for".
+**Status: done** (2026-12-16). Pins and the `replace` line are in NOTES Phase 0; `collector/go.mod` uses the same `replace` line. Decision: customer-facing (D16), recorded in NOTES "Who the collector is for".
 
 **To re-check (do this yourself, not Claude):**
 
 ```bash
-# all four checkouts already exist under Fireweave_ebpf/
-cd ~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf
-for d in parca parca-agent opentelemetry-ebpf-profiler; do echo "$d $(git -C $d rev-parse --short HEAD)"; done
-grep -n "opentelemetry\|ebpf-profiler" parca-agent/go.mod companion/go.mod
+# from the prioby-profiler root; upstream/ is filled by scripts/fetch-upstream.sh
+for d in parca parca-agent opentelemetry-ebpf-profiler; do echo "$d $(git -C upstream/$d rev-parse --short HEAD)"; done
+grep -n "opentelemetry\|ebpf-profiler" upstream/parca-agent/go.mod collector/go.mod
 ```
 
-Record in `~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/NOTES.md`:
+Record in `docs/NOTES.md`:
 - Parca server tag: `v0.30.1` (d9b8bc4f)
 - parca-agent tag: `v0.52.1` (37014a9f)
 - OTel profiler commit: `e145e0e5`
@@ -324,13 +331,13 @@ Record in `~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf
 **Prompt:**
 
 ```
-Repos: ~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/companion (companion code),
-~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/parca (server v0.30.1), ~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/parca-agent (v0.52.1),
-and the OTel eBPF profiler at ~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/opentelemetry-ebpf-profiler (e145e0e5).
+Repo: prioby-profiler. Collector: collector/.
+upstream/parca (server v0.30.1), upstream/parca-agent (v0.52.1),
+and the OTel eBPF profiler at upstream/opentelemetry-ebpf-profiler (e145e0e5).
 
 Produce a written verification, no code changes:
 
-1. Confirm companion/go.mod pins the OTel profiler via replace
+1. Confirm collector/go.mod pins the OTel profiler via replace
    with the same commit as parca-agent v0.52.1. Quote both lines.
 2. List the eBPF C files and confirm each has a GPL-compatible license
    string. Quote the license line from each.
@@ -362,10 +369,10 @@ This phase closes the three "free" metrics. No fork needed.
 **Prompt:**
 
 ```
-Repo: ~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/companion.
+Repo: prioby-profiler (collector/).
 Data source: the Parca query API the UI uses. Working query code to reuse
 (not a harness for this phase):
-~/Projects/fireweave/research/profiling-lab/basic_test/research/tool-matrix-lab/judge.mjs
+lab/tool-matrix/judge.mjs
 (parcaCall("ProfileTypes"), parca_agent:samples:count:cpu:nanoseconds:delta,
 parca_agent:wallclock:nanoseconds:samples:count:delta) and fw-judge.mjs
 (fireweave_net / fireweave_fsync).
@@ -385,7 +392,7 @@ Task 1 — version label check:
     "not sure" where the code does not answer it.
 
 Task 2 — compare script (Metric A + C + B1):
-  Write ~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/companion/scripts/compare.mjs that:
+  Write collector/scripts/compare.mjs that:
   - takes two windows (before commit X, after commit Y) and a profile type
   - queries the Parca server query API for both windows
   - for fireweave_net / fireweave_fsync: prints per function:
@@ -451,12 +458,12 @@ script prints CPU-per-call for two windows; probe cost reported.
 
 ---
 
-### Phase P4 — Ruby offset fix (profiler-library fork)
+### Phase P4 — Ruby offset fix (patched profiler, vendored in `third_party/`)
 
 Small, concrete. Closes Ruby names. Root cause and evidence: NOTES "Ruby track (2026-12-16)".
 
 Two bugs; one is already fixed:
-- **Done:** top C-function frame lost → `interp.Ruby.SkipNativeResume = true` in `companion/main.go:98` (deployed image `sha256:e8cabfc7…`).
+- **Done:** top C-function frame lost → `interp.Ruby.SkipNativeResume = true` in `collector/main.go:98` (deployed image `sha256:e8cabfc7…`).
 - **Left:** for Ruby 3.3 on arm64 the library reads `during_gc` from `rb_vm_t.gc.objspace` at offset **1320**; the real offset is **1328** (`interpreter/ruby/ruby.go:1682`). With the wrong offset every stack is `(garbage collection)` → `(running)`.
 
 **Prompt:**
@@ -466,33 +473,37 @@ The pinned OTel eBPF profiler (Parca fork e145e0e5) uses offset 1320 for
 rb_vm_t.gc.objspace (the during_gc read) for Ruby 3.3 on arm64; the real
 offset is 1328 (measured in ruby:3.3.0, 3.3.6, 3.3.9, 3.3.11, 3.3.14
 arm64 images; see NOTES "Ruby track"). SkipNativeResume is already set
-in companion/main.go.
+in collector/main.go.
 
-0. First, in companion (our code): count the GC placeholder frames
+0. First, in collector/ (our code): count the GC placeholder frames
    ("(garbage collection)", "(running)") separately in the 60 s frame
    log line. Today they count as named, which hid this bug. Check the
    line shows them on the current build (it should: Ruby is broken).
 1. Quote the line in interpreter/ruby/ruby.go (expected near 1682).
 2. Show the minimal fix (1320 -> 1328, Ruby 3.3, arm64 only). This is Go
    code, not eBPF C.
-3. Make it work through our own fork first: push the one-line change
-   to a fork branch and point the companion go.mod replace line at that
-   commit (a pushed commit, so go.sum checks it; no local-path replace).
-   An upstream PR is optional, after the gate. Show the replace line
-   change
-   (~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/companion/go.mod).
+3. Vendor the profiler into this repo (D17): git subtree add --squash
+   of Parca's fork at e145e0e53748 into
+   third_party/opentelemetry-ebpf-profiler (one commit: unmodified),
+   then the one-line change as its own commit. Point collector/go.mod at
+   it: replace go.opentelemetry.io/ebpf-profiler =>
+   ../third_party/opentelemetry-ebpf-profiler (the only local-path
+   replace allowed, rule 10). The Docker build context must include
+   third_party/. Record the base commit in docs/NOTES.md. An upstream PR
+   is optional, after the gate. Show the replace line change
+   (collector/go.mod).
 4. Test: run tm-ruby-plain, check the deployed collector names
    save_receipt_sync (disk), list_products (DB), get_shipping_quote
    (network); compare with the throwaway-image results in NOTES
    (70% / 83% / 99% of /stats).
 
 Rules:
-- A fork needs its pin documented in NOTES.md.
+- Record the vendored base commit and our patch commit in docs/NOTES.md.
 - No change to parca-agent.
 - Report the rebase cost: which file(s) need re-applying per release.
 ```
 
-**Gate**: the frame log line's GC-placeholder count for Ruby drops from most frames to near 0 (only real GC samples remain), and Ruby disk, DB and network functions are named by the deployed collector, built with the `replace` pointing at the pushed fork commit, within a few points of the NOTES throwaway-image results. An upstream PR is not part of the gate. Ruby CPU: report what Parca shows; it was not measured before, so it is not part of the gate.
+**Gate**: the frame log line's GC-placeholder count for Ruby drops from most frames to near 0 (only real GC samples remain), and Ruby disk, DB and network functions are named by the deployed collector, built with the `replace` pointing at the vendored `third_party/` copy, within a few points of the NOTES throwaway-image results. An upstream PR is not part of the gate. Ruby CPU: report what Parca shows; it was not measured before, so it is not part of the gate.
 
 ---
 
@@ -513,7 +524,7 @@ JITDUMP output itself works (NOTES B1 passed); what failed was the library unwin
 **Prompt (only after the decision):**
 
 ```
-Fork: the OTel eBPF profiler (Parca fork e145e0e5). bun 1.4.5 (arm64) has
+Code: third_party/opentelemetry-ebpf-profiler (vendored in P4; Parca fork e145e0e5 + our commits). bun 1.4.5 (arm64) has
 no .eh_frame/.debug_frame (84 MB of code) but keeps frame pointers.
 JITDUMP output works with BUN_JSC_useJITDump=1 and
 BUN_JSC_jitDumpDirectory=/tmp. See NOTES "Bun track".
@@ -528,7 +539,7 @@ Design only (no code):
 5. Risks: wrong unwind = bad stacks = worse than no names.
 6. What is upstreamable, what is Bun-only.
 
-If the design is sound: implement behind a flag in the fork, test on the
+If the design is sound: implement behind a flag in third_party/opentelemetry-ebpf-profiler, test on the
 Bun lab app (CPU + fsync), confirm the fsync count still matches
 (2,266 / 2,266 in fw-2026-12-16T08-53-55-742Z.json).
 
@@ -556,7 +567,7 @@ Rules:
 
 ```
 Write a minimal Node.js preload module in
-~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/companion/sdk/node.
+collector/sdk/node.
 
 Requirements:
 - Started via NODE_OPTIONS="--require ./sdk/node/index.js" (one line).
@@ -569,7 +580,7 @@ Requirements:
     labels: comm, pid, container_id, function
 - Sends to the Parca server WriteRaw endpoint the collector uses
   (POST /api/profiles/writeraw, JSON over the HTTP gateway; see
-  companion/writer.go).
+  collector/writer.go).
 - PRIOBY_SDK_ENABLED=1 (default off).
 
 Rules:
@@ -592,7 +603,7 @@ Rules:
 **Prompt:**
 
 ```
-Harness: ~/Projects/fireweave/research/profiling-lab/basic_test/research/tool-matrix-lab/fw-judge.mjs
+Harness: lab/tool-matrix/fw-judge.mjs
 (usage: node fw-judge.mjs [--seconds 45] [--targets java-plain,...]
 [--kinds db,net,disk] [--no-restart]). It scores fwcollector and stock
 Parca from the same run; raw eBPF comes from the latest results/raw-*.json.
@@ -619,7 +630,7 @@ Report the delta table. Flag any unexpected regression immediately.
 
 ### Phase P8 — Docs, licenses, and the results page
 
-**Status:** NOTES Phase 8 already has the license section (our eBPF C GPL-2.0, profiler Go Apache-2.0, what is owed internal vs distribution). This phase updates it for any fork (P4/P5) and SDK (P6). Architecture page: `Fireweave_ebpf/architecture.html`. Results page: `tools-by-language.html` (built by `tool-matrix-lab/build-table.mjs`, which reads `results/judge-*.json`; check how the fwcollector rows get in).
+**Status:** NOTES Phase 8 already has the license section (our eBPF C GPL-2.0, profiler Go Apache-2.0, what is owed internal vs distribution). This phase updates it for any fork (P4/P5) and SDK (P6). Architecture page: `docs/architecture.html`. Results page: `lab/tools-by-language.html` (built by `lab/tool-matrix/build-table.mjs`, which reads `results/judge-*.json`; check how the fwcollector rows get in).
 
 **Prompt:**
 
@@ -645,13 +656,13 @@ Then rebuild the results page from the latest judge run; ensure the
 
 ### Phase P9 — Deploy and measure overhead
 
-**Status: done on Docker Desktop** (NOTES Phase 9): `companion/compose.yml` deploy and rollback, the six capabilities, `-ping` healthcheck, `probe … attached` / `failed` log lines, measured overhead (§1.4). **Left:** a real node, and a DaemonSet or systemd unit. **This phase also owns x86_64 and a second kernel** (§11): at least one real node is x86_64 with a kernel other than 7.0.
+**Status: done on Docker Desktop** (NOTES Phase 9): `deploy/compose.lab.yml` (today `companion/compose.yml`) deploy and rollback, the six capabilities, `-ping` healthcheck, `probe … attached` / `failed` log lines, measured overhead (§1.4). **Left:** a real node, and a DaemonSet or systemd unit. **This phase also owns x86_64 and a second kernel** (§11): at least one real node is x86_64 with a kernel other than 7.0.
 
 **Prompt:**
 
 ```
 Deployment for fwcollector + stock agent + server on a real node.
-Existing: companion/Dockerfile, companion/compose.yml (caps, healthcheck,
+Existing: collector/Dockerfile, deploy/compose.lab.yml (caps, healthcheck,
 log lines; see NOTES Phase 9). Add only what a real node needs:
 - DaemonSet or systemd unit with the six required capabilities,
   pid/cgroup host, /sys/kernel/debug mounted
@@ -671,26 +682,26 @@ Output measured numbers; do not quote upstream figures.
 
 ### Phase P10 — Publish readiness (customer-facing, D16)
 
-**Why:** P0–P9 make the code work; nothing yet makes it publishable. Run after P1; the repo move comes first because every later item lands in the moved repo.
+**Why:** P0–P9 make the code work; nothing yet makes it publishable. Run after P1. The consolidation into this repo (D17) happens before everything else (IMPLEMENTATION.md Step 1).
 
 **Decisions needed first (owner):**
 1. License for **our Go code** (NOTES: "none chosen yet"). Our eBPF C stays **GPL-2.0** (it must: GPL-only helpers and the tail call into the profiler's GPL program), so it cannot take the Go license.
 2. Image registry and name, and whether the binary keeps the name `fwcollector` (D4 covers profile types only).
-3. Whether the benchmark page (`tools-by-language.html`) is published as evidence.
+3. The lab is in the public repo (D17), so its results are published with it. Decide how the benchmark page presents Parca, Pyroscope and Coroot (their names, our measurements).
 4. Name check for "Prioby" (trademark/collision) — owner to search; not done here.
 
 **Checklist:**
 
 | Item | What it must contain |
 |---|---|
-| Repo move | `companion/` → `prioby-profiler` (Go, `bpf/*.bpf.c`, `go.mod`, `Dockerfile`, `scripts/`, SDK if P6). `Fireweave_ebpf` stays the lab (clones, NOTES, judge, results). Update paths in `plan.md`, `NOTES.md`, `architecture.html`, `compose.yml` (its build context is `..`) |
-| `LICENSE` (ours) | Go code: the license from decision 1. `bpf/*.bpf.c`: GPL-2.0 text (SPDX headers already say GPL-2.0) |
+| Consolidation | Done first (IMPLEMENTATION.md Step 1, D17): collector, docs and lab in `prioby-profiler`; `ebpf.git` archived. P10 only checks nothing outside the repo is needed to build, deploy or judge |
+| `LICENSE` (ours) | Go code and lab: the license from decision 1. `collector/bpf/*.bpf.c`: GPL-2.0 text (SPDX headers already say GPL-2.0). `third_party/` keeps its upstream licenses |
 | Third-party licenses | Generated from the modules **linked into the binary** (`GOOS=linux GOARCH=arm64 go list -deps`: 43 modules on 2026-12-16), not by hand. Includes the Parca OTel fork (Apache-2.0 + its `LICENSES/`), cilium/ebpf (MIT), google/pprof (Apache-2.0) |
 | `NOTICE` | **Owed**: `github.com/elastic/go-freelru` and `google.golang.org/grpc` ship NOTICE files and are linked in. (NOTES Phase 8 says no NOTICE is owed; that checked only the fork — correct NOTES.) The OTel fork has no NOTICE. Parca server and agent are **not** in our binary: nothing owed for them unless we ship their images |
-| GPL source | If we ship a binary or image: the complete source of both GPL-2.0 eBPF parts (our `bpf/*.bpf.c`, and the fork's `support/ebpf` at the pinned commit, which is embedded as `tracer.ebpf.arm64`), with build scripts, or a written offer (3 years). After P4/P5: modified GPL files marked as changed |
+| GPL source | If we ship a binary or image: the complete source of both GPL-2.0 eBPF parts, with build scripts, or a written offer (3 years). Ours: `collector/bpf/`. The profiler's `support/ebpf` (embedded as `tracer.ebpf.<arch>`): after P4 it is in this repo (`third_party/`), so the repo itself is the source; before P4, link the pinned fork commit. Modified GPL files marked as changed |
 | eBPF license lines | Re-check `SEC("license") = "GPL"` in every `.bpf.c` after any P4/P5 change (P1 checks it today) |
 | Trademark | "Parca" not in the product name; README says "runs alongside Parca". Benchmark page: Parca, Pyroscope, Coroot are their owners' names |
-| README: ours vs reused | One paragraph: ours = probes, profile types, collector, judge; reused = Parca server and agent (run unmodified, not shipped), Parca's OTel profiler fork (linked) |
+| README: ours vs reused | One paragraph: ours = probes, profile types, collector, lab and judge; reused = Parca server and agent (run unmodified, not shipped), Parca's OTel profiler fork (linked; vendored with our patches in `third_party/`, which keeps its own licenses) |
 | Security posture | Six capabilities + `pid`/`cgroup` host + `/sys/kernel/debug`, no `--privileged`; kernel ≥ 5.10 with BTF; why `CHECKPOINT_RESTORE` (reads `/proc/<pid>/map_files` to name runtime frames); WriteRaw has no auth, so the Parca server must be on a private network |
 | Version | `fwcollector` has **no** version flag today (`main.go` flags: `-server`, `-fsync`, `-net`, `-flush`, `-ping`). Add `-version`, set at build time |
 | Image | Today `compose.yml` builds `image: fwcollector` locally. Publish a tagged multi-arch image (registry: decision 2) |
@@ -714,7 +725,7 @@ Output measured numbers; do not quote upstream figures.
 ### Running the judge
 
 ```bash
-cd ~/Projects/fireweave/research/profiling-lab/basic_test/research/tool-matrix-lab
+cd lab/tool-matrix
 node fw-judge.mjs                    # fwcollector + stock Parca, all targets
 node fw-judge.mjs --targets ruby-plain --kinds db,net,disk --seconds 45
 node judge.mjs --targets java,go     # Pyroscope, Parca, Coroot
@@ -726,22 +737,22 @@ Flags come from each script's usage line; there are no others.
 
 ## 10. Fork maintenance procedure
 
-Applies to any fork created in Phase P4/P5 (the OTel profiler library).
+Applies once P4 has vendored the profiler into `third_party/opentelemetry-ebpf-profiler` (D17). Before that, a bump is only the `replace` line in `collector/go.mod`.
 
 ### On each upstream release
 
 1. Take the `replace` line from the new parca-agent release: our base is **Parca's fork** at that commit, not upstream OTel (NOTES bump procedure)
-2. Rebase our fork branch onto that Parca-fork commit
-3. `GOOS=linux GOARCH=arm64 go mod tidy` in `~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/companion` (update the `replace` pin)
-4. `docker compose -f companion/compose.yml up -d --build` (runs `go generate`, `go test`, build)
+2. `git subtree pull --prefix third_party/opentelemetry-ebpf-profiler https://github.com/parca-dev/opentelemetry-ebpf-profiler <commit> --squash`; resolve conflicts with our patch commits
+3. `GOOS=linux GOARCH=arm64 go mod tidy` in `collector/`
+4. `docker compose -f deploy/compose.lab.yml up -d --build` (runs `go generate`, `go test`, build)
 5. Run `node fw-judge.mjs` on a subset (at least Ruby + Bun + one native)
 6. Compare with the last results file
-7. Record the new pin **and the fwcollector commit** (`Fireweave_ebpf` repo) in `NOTES.md`
+7. Record the new upstream base commit **and the `prioby-profiler` commit** in `docs/NOTES.md`
 8. If any cell regressed: stop, investigate, do not ship
 
 ### Rebase cost estimate (updated after P4/P5)
 
-- **P4 (Ruby offset)**: 1 line in `interpreter/ruby/ruby.go` (Ruby 3.3, arm64) — trivial rebase; no fork at all if the upstream PR merges
+- **P4 (Ruby offset)**: 1 line in `third_party/…/interpreter/ruby/ruby.go` (Ruby 3.3, arm64) — trivial; if the upstream PR merges, drop `third_party/` and go back to the module pin
 - **P5 (Bun, if decided)**: unwinder rule + eBPF JIT-memory unwinding + a new JITDUMP reader; conflicts likely on upstream unwind changes — not estimated
 
 ---
@@ -755,7 +766,7 @@ Applies to any fork created in Phase P4/P5 (the OTel profiler library).
 | Real-node overhead | Docker Desktop only | Phase P9 |
 | Internal vs customer-facing | **Decided: customer-facing** (D16) | Obligations now apply: P10 |
 | Publish decisions | Our Go license; image registry and binary name; publish the benchmark page or not; "Prioby" name check | Owner; listed in P10 |
-| Code in git / CI job | `companion/` is in the `Fireweave_ebpf` git repo (origin `github.com/kalyanChowdary2000/ebpf.git`); all changes committed (`561bd4a`, not pushed). `prioby-profiler` holds this plan, committed. No CI | Push `561bd4a`. Keep every collector change committed before P4, so each fork pin and judge run maps to a commit. Then `scripts/check.sh` (build + tests + judge subset) |
+| Code in git / CI job | Collector and docs in `ebpf.git` (pushed, `308dfa9`); lab in no repo; plans in `prioby-profiler`. No CI | Consolidate into `prioby-profiler` (D17, IMPLEMENTATION.md Step 1); archive `ebpf.git`. Then `scripts/check.sh` (build + tests + judge subset) |
 | Frame counter | Log line every 60 s (`type=total/unnamed`); no `/metrics`; GC placeholder frames count as named, which hid the Ruby bug | **Scheduled: do it in P4**, before the offset fix, so the fix shows in the counter. Then `/metrics` and alert on ratio, not zero |
 | Off-CPU threshold | The value is a probability, not a time. Measured 1 / 0.1 / 0.01 (NOTES Phase 6 + 7); 0.1 names the same functions at about ¼ the agent CPU | Owner to confirm 0.1; Parca values are then ~10% of the real wait |
 | Results page off-CPU footnote | Conflict found: `build-table.mjs:89` credits Pyroscope's lock hook for Java network; NOTES measured 87% with no Pyroscope (off-CPU). `judge.mjs:307` says Parca keeps "~20–30% of events"; NOTES says threshold 1 records every event | P8: correct both; footnote every Parca disk/DB/network cell with the off-CPU setting |
@@ -768,12 +779,12 @@ Applies to any fork created in Phase P4/P5 (the OTel profiler library).
 
 ```
 Context: Prioby profiler — a companion eBPF collector for stock Parca.
-Plan: ~/Projects/fireweave/research/prioby-profiler/plan.md
-Lab root: ~/Projects/fireweave/research/profiling-lab/basic_test
-Repos: Fireweave_ebpf/companion (collector), Fireweave_ebpf/parca (server),
-Fireweave_ebpf/parca-agent, Fireweave_ebpf/opentelemetry-ebpf-profiler (pinned),
-and research/tool-matrix-lab (fw-judge.mjs; judge.mjs for Pyroscope/Parca/Coroot).
-Versions and evidence are in Fireweave_ebpf/NOTES.md; this plan is the master.
+Repo: ~/Projects/fireweave/research/prioby-profiler (the only repo, D17).
+Plan: plan.md (master), IMPLEMENTATION.md. Evidence: docs/NOTES.md.
+Code: collector/ (collector), lab/tool-matrix (fw-judge.mjs; judge.mjs for
+Pyroscope/Parca/Coroot), lab/parca (lab server + agent), deploy/.
+Patched profiler (from P4): third_party/opentelemetry-ebpf-profiler.
+Upstream reference checkouts at the pins: upstream/ (not in git).
 Collector binary: fwcollector.
 Audience: customer-facing (D16) — anything committed is published.
 
@@ -802,13 +813,13 @@ Hard rules:
 | P1 | To do | Verified collector state | All six items confirmed | Build on a wrong assumption |
 | P2 | To do | App version label + compare script (Metric A + C + B1) | Script produces table; label appears | No old-vs-new comparison possible |
 | P3 | To do | Call counter for native (Metric B2) | Rust `scoreOrders` call count in Parca; probe cost measured | CPU-per-call unmeasurable for native |
-| P4 | Half done (`SkipNativeResume`) | Ruby names fixed; GC frames counted | Ruby disk/DB/network named via pushed fork commit | Ruby stays blind |
+| P4 | Half done (`SkipNativeResume`) | Ruby names fixed; GC frames counted | Ruby disk/DB/network named via the vendored `third_party/` patch | Ruby stays blind |
 | P5 | Blocked on decision (D9) | Bun CPU/disk names fixed | Bun CPU/disk JS functions named | Bun stays blind |
 | P6 | Decision pending | SDK decision; Node async preload if chosen | Decision recorded; preload names Node async | Node async stays blind |
 | P7 | After P4–P6 | Judge delta table | Expected deltas; no regressions | "Works" without evidence |
 | P8 | License section exists | Docs and results page updated | Page and NOTES agree | Stale numbers |
 | P9 | Done on Docker Desktop | Measured overhead on real node; x86_64 + second kernel | Numbers in NOTES | Quoted instead of measured; coverage overstated |
-| P10 | To do (after P1) | Publishable repo: move, licenses, NOTICE, GPL source, image, install doc | A stranger runs the image against their own Parca | Published without license compliance; nothing to run |
+| P10 | To do (after P1) | Publishable repo: licenses, NOTICE, GPL source, image, install doc | A stranger runs the image against their own Parca | Published without license compliance; nothing to run |
 
 ---
 
@@ -837,6 +848,7 @@ Even after P0–P10, these remain accepted gaps — state them, do not chase the
 | 2026-12-16 | This document created; reconciled with NOTES.md and made the master plan (D15) |
 | 2026-12-16 | Second review: Go gap is network, not DB; judge scope (fw-judge = DB/net/disk); Metric A in P2; B2 for JIT not planned; label mapping; rebase base = Parca fork |
 | 2026-12-16 | D16 customer-facing; P0 closed; §4.4 support matrix; P10 publish readiness (NOTICE owed for go-freelru and grpc) |
+| 2026-12-16 | D17 one repo: layout, vendored profiler instead of a fork repo, rule 10 exception |
 
 ---
 
