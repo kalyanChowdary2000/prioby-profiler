@@ -239,7 +239,7 @@ Also required (tested, NOTES Phase 9): `pid: host`, `cgroup: host`, `/sys/kernel
 | parca-agent | v0.52.1 alongside. **Required** for CPU, off-CPU, and native (Rust/C) names: the server symbolizes them from the agent's debuginfo upload (NOTES Phase 6 + 7) | other versions | collector without the agent: native frames unnamed |
 | Privileges | six capabilities, `pid: host`, `cgroup: host`, `/sys/kernel/debug`; no `--privileged` | — | missing `CHECKPOINT_RESTORE`: the collector exits with code 1 |
 | App settings | none (every `fw-judge.mjs` target ran with no profiler settings) | — | Track B Go memory needs `net/http/pprof` (D8) |
-| CPU sampling rate (L2) | 19 Hz (lab default, `AGENT_SAMPLING_HZ`) | 100 / 1000 Hz: P11 | — |
+| CPU sampling rate (L2) | 19, 100, 1000 Hz measured (P11, NOTES): agent memory 317 / 405 / 1,079 MiB, median CPU 9.2 / 9.4 / 13.4%; verdicts unchanged. Proposed: default 19, opt-in 100, 1000 for short investigations (owner decision) | — | — |
 | SDKs (L3) | none yet | Node, Python, Ruby, Java, .NET, Bun: P13–P18 | Go, Rust: no SDK planned (§3.2) |
 | DB wait named | Java, .NET (blocking + async), Go, Python (+ asyncio), Rust (blocking + async), Ruby (P4) | — | Node, Bun: per app only |
 | Network wait named | .NET, Python, Rust blocking, Ruby (P4). Java, lab async Rust: only with agent `--off-cpu-threshold` > 0 | — | Go HTTP, Node, real async Rust, Bun: per app only |

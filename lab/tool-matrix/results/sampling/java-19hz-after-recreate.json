@@ -1,0 +1,64 @@
+{
+  "seconds": 45,
+  "kinds": [
+    "cpu"
+  ],
+  "results": [
+    {
+      "name": "java-plain",
+      "lang": "Java",
+      "container": "tm-java-plain",
+      "id": "1e4762a2e29921c89b22c6a061c035f0769d29737330a900ed9ad30f310ce1ec",
+      "window": [
+        1797420440123,
+        1797420508174
+      ],
+      "counts": {
+        "GET /cpu": 7250
+      },
+      "errors": {},
+      "stats": {
+        "scoreOrders": {
+          "totalMs": 72701.46789,
+          "calls": 7250
+        },
+        "renderCatalogRows": {
+          "totalMs": 0,
+          "calls": 0
+        },
+        "saveReceiptSync": {
+          "totalMs": 0,
+          "calls": 0
+        },
+        "listProducts": {
+          "totalMs": 0,
+          "calls": 0
+        },
+        "getShippingQuote": {
+          "totalMs": 0,
+          "calls": 0
+        }
+      },
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "totalMs": 72701.46789,
+            "calls": 7250
+          },
+          "parca": {
+            "verdict": "n",
+            "share": 0,
+            "evidence": "0% of parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-java-plain\"}"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "y",
+            "share": 0.18709935897435898,
+            "evidence": "19% of the app's CPU (raw: processor samples) [run java-fp]"
+          }
+        }
+      }
+    }
+  ]
+}

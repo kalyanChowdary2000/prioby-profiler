@@ -385,3 +385,20 @@ No regression. Ruby stock Parca stays ✕ everywhere (unpatched agent); Ruby CPU
 - `lab/tools-by-language.html` (rebuilt by `build-table.mjs`): the three-tool table is marked as frozen 2026-12-14 runs (D21); the Java/Parca/network note corrected (it forced "partly" and credited Pyroscope's lock hook; the later runs without Pyroscope found 87% through off-CPU data); the collector section uses the name `prioby`, Ruby found, capability check exits with an error, tested platform stated. The collector table now reads Ruby ✓ ✓ ✓.
 - `plan.md` §1.3 and §4.4: Ruby named after P4.
 - Not done: `v0.1.0` tag and image push. v0.1.0 = Steps 1–8 (D18) and Step 6 (real nodes, x86_64, second kernel) is not done.
+
+## P11: stock agent CPU sampling rate (2026-12-16, IMPLEMENTATION.md Step 9, D19)
+
+No code change: `--profiling-cpu-sampling-frequency` via `AGENT_SAMPLING_HZ` (`lab/parca`). Script `lab/tool-matrix/sampling-rate.mjs`; result `lab/tool-matrix/results/sampling/sampling-2026-12-16T11-26-52-716Z.json`. Per rate: agent recreated, 30 s settle, `fw-judge.mjs --kinds cpu` on go-plain, java-plain, python-plain (45 s each), then a burst test (one `/cpu` request per second for 60 s on tm-go-plain; `scoreOrders` ≈ 16 ms under this load, calibrated to 10 ms at start-up). Off-CPU threshold 1 throughout. Docker Desktop, kernel 7.0, arm64.
+
+| Rate | Agent CPU, % of one core: median (max) | Agent memory, median | Samples sent / s | `scoreOrders` samples per 10 s window (burst test) | Server CPU median |
+|---|---|---|---|---|---|
+| 19 Hz | 9.2 (40.8) | 317 MiB | 45 | 2, 4, 3, 4, 2 | 3.4% |
+| 100 Hz | 9.4 (47.3) | 405 MiB | 235 | 15, 17, 16, 17, 19 | 1.8% |
+| 1000 Hz | 13.4 (46.9) | 1,079 MiB | 2,547 | 151, 153, 148, 152, 148 | 3.4% (max 607%) |
+
+- **Lost samples:** the library defines `agent_errors_perf_event_lost` and `agent_errors_trace_event_lost` (`upstream/opentelemetry-ebpf-profiler/metrics/metrics.json`), but the agent's `:7071/metrics` did not export them at any rate. Not sure whether that means zero; not measured.
+- **Server memory** grew 364 / 411 / 174 MiB during the three passes (in-memory store, 4 GiB limit; includes the judge's other data, so not a per-rate cost).
+- **CPU verdicts:** Go ✓ (95, 96, 96%) and Python ✓ (92, 93%, ✓) at every rate. Java: ✓ 46% at 19 Hz, then ✕ 0% at 100 and 1000 Hz, **and ✕ also at 19 Hz** after the next agent recreate: not the rate. With the JVM restarted before the agent: ✓ 24% at 19 Hz and ✓ 65% at 1000 Hz (`results/sampling/java-*.json`).
+- **Finding (stock agent):** after several agent restarts against the same running JVM, the agent stops naming that JVM's frames until the JVM restarts. Root cause not known. The judge restarts the agent on every run, so restart long-lived Java containers before a judge run if Java CPU shows 0%.
+- **Reading:** 19 Hz still sees a 16 ms-per-second burst (2–4 samples per 10 s) but too few samples for a share in short windows; 100 Hz gives ~17 per window for +28% agent memory and the same median CPU; 1000 Hz gives ~150 for 3.4× memory, +45% median CPU and 56× the samples to store.
+- **Proposed** (owner decision, D19 said "measure first"): default 19 Hz (the agent's own default); opt-in 100 Hz for services where short bursts matter; 1000 Hz only for short investigations.

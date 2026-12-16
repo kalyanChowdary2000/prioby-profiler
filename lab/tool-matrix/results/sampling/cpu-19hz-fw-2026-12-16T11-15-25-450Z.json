@@ -1,0 +1,144 @@
+{
+  "seconds": 45,
+  "kinds": [
+    "cpu"
+  ],
+  "results": [
+    {
+      "name": "go-plain",
+      "lang": "Go",
+      "container": "tm-go-plain",
+      "id": "2d3b9fa7e4ccb3001dad69f5aeb86948a9028a3ce6e2dd4d74c773e8e01b03c8",
+      "window": [
+        1797419541065,
+        1797419609081
+      ],
+      "counts": {
+        "GET /cpu": 26244
+      },
+      "errors": {},
+      "stats": {
+        "scoreOrders": {
+          "calls": 26244,
+          "totalMs": 350196.6090000005
+        }
+      },
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 26244,
+            "totalMs": 350196.6090000005
+          },
+          "parca": {
+            "verdict": "y",
+            "share": 0.9547876389100319,
+            "evidence": "95% of parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-go-plain\"}"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "y",
+            "share": 0.49259660527266164,
+            "evidence": "49% of the app's CPU (raw: processor samples) [run go-plain]"
+          }
+        }
+      }
+    },
+    {
+      "name": "java-plain",
+      "lang": "Java",
+      "container": "tm-java-plain",
+      "id": "1e4762a2e29921c89b22c6a061c035f0769d29737330a900ed9ad30f310ce1ec",
+      "window": [
+        1797419588563,
+        1797419656612
+      ],
+      "counts": {
+        "GET /cpu": 7126
+      },
+      "errors": {},
+      "stats": {
+        "scoreOrders": {
+          "totalMs": 73918.420541,
+          "calls": 7126
+        },
+        "renderCatalogRows": {
+          "totalMs": 0,
+          "calls": 0
+        },
+        "saveReceiptSync": {
+          "totalMs": 0,
+          "calls": 0
+        },
+        "listProducts": {
+          "totalMs": 0,
+          "calls": 0
+        },
+        "getShippingQuote": {
+          "totalMs": 0,
+          "calls": 0
+        }
+      },
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "totalMs": 73918.420541,
+            "calls": 7126
+          },
+          "parca": {
+            "verdict": "y",
+            "share": 0.46277372262773725,
+            "evidence": "46% of parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-java-plain\"}"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "y",
+            "share": 0.18709935897435898,
+            "evidence": "19% of the app's CPU (raw: processor samples) [run java-fp]"
+          }
+        }
+      }
+    },
+    {
+      "name": "python-plain",
+      "lang": "Python",
+      "container": "tm-python-plain",
+      "id": "d645f6c9470a82da10ee63703de2bb7bf8cf289d48ca00b9720773fb285547a6",
+      "window": [
+        1797419636130,
+        1797419704549
+      ],
+      "counts": {
+        "GET /cpu": 4778
+      },
+      "errors": {},
+      "stats": {
+        "score_orders": {
+          "calls": 4778,
+          "totalMs": 78083.02812892907
+        }
+      },
+      "cells": {
+        "cpu": {
+          "fn": "scoreOrders",
+          "truth": {
+            "calls": 4778,
+            "totalMs": 78083.02812892907
+          },
+          "parca": {
+            "verdict": "y",
+            "share": 0.918918918918919,
+            "evidence": "92% of parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-python-plain\"}"
+          },
+          "note": "— (waits only)",
+          "raw": {
+            "verdict": "y",
+            "share": 0.24786576390933177,
+            "evidence": "25% of the app's CPU (raw: processor samples) [run python-perf]"
+          }
+        }
+      }
+    }
+  ]
+}

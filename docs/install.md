@@ -19,6 +19,8 @@ Run `parca-agent` as Parca documents it, with off-CPU recording on. It is off by
 
 The value is the share of off-CPU events recorded. 0.1 named the same functions as 1 at about a quarter of the agent CPU (agent CPU median 2.2% of one core vs 8.2% at 1; Java and Rust, 6 of 6 functions named at both; [NOTES](NOTES.md) "Sampling test"). Parca's wait values are then about 10% of the real time. The lab judge uses 1.
 
+CPU sampling rate: the agent's default, 19 Hz, is what we tested most. `--profiling-cpu-sampling-frequency=100` gives about 5× the samples for about 28% more agent memory and the same median CPU (NOTES "P11"). 1000 Hz used 3.4× the memory; use it only for short investigations.
+
 ## 2. Run prioby
 
 ```sh

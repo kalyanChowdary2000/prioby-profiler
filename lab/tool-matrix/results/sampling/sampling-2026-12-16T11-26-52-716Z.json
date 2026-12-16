@@ -1,0 +1,157 @@
+{
+  "seconds": 45,
+  "targets": [
+    "go-plain",
+    "java-plain",
+    "python-plain"
+  ],
+  "results": [
+    {
+      "hz": 19,
+      "verdicts": {
+        "go-plain": {
+          "verdict": "y",
+          "evidence": "95% of parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-go-plain\"}"
+        },
+        "java-plain": {
+          "verdict": "y",
+          "evidence": "46% of parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-java-plain\"}"
+        },
+        "python-plain": {
+          "verdict": "y",
+          "evidence": "92% of parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-python-plain\"}"
+        }
+      },
+      "burstSamplesPer10s": [
+        2,
+        4,
+        3,
+        4,
+        2
+      ],
+      "agentCpuPct": {
+        "median": 9.19,
+        "mean": 11.102999999999998,
+        "max": 40.81
+      },
+      "agentMemMiB": {
+        "median": 317,
+        "mean": 313.24500000000006,
+        "max": 330.5
+      },
+      "serverCpuPct": {
+        "median": 3.4,
+        "mean": 32.49025,
+        "max": 167.39
+      },
+      "serverMemMiB": {
+        "start": 4074.496,
+        "end": 4438.016
+      },
+      "samplesPerSec": 45.42585302590353,
+      "lost": {
+        "perfEvent": "not exported",
+        "traceEvent": "not exported"
+      },
+      "judgeFile": "results/sampling/cpu-19hz-fw-2026-12-16T11-15-25-450Z.json"
+    },
+    {
+      "hz": 100,
+      "verdicts": {
+        "go-plain": {
+          "verdict": "y",
+          "evidence": "96% of parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-go-plain\"}"
+        },
+        "java-plain": {
+          "verdict": "n",
+          "evidence": "0% of parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-java-plain\"}"
+        },
+        "python-plain": {
+          "verdict": "y",
+          "evidence": "93% of parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-python-plain\"}"
+        }
+      },
+      "burstSamplesPer10s": [
+        15,
+        17,
+        16,
+        17,
+        19
+      ],
+      "agentCpuPct": {
+        "median": 9.43,
+        "mean": 10.721,
+        "max": 47.26
+      },
+      "agentMemMiB": {
+        "median": 404.6,
+        "mean": 409.82750000000004,
+        "max": 500.6
+      },
+      "serverCpuPct": {
+        "median": 1.77,
+        "mean": 18.961750000000002,
+        "max": 153.52
+      },
+      "serverMemMiB": {
+        "start": 4438.016,
+        "end": 4849.664
+      },
+      "samplesPerSec": 235.3913833792856,
+      "lost": {
+        "perfEvent": "not exported",
+        "traceEvent": "not exported"
+      },
+      "judgeFile": "results/sampling/cpu-100hz-fw-2026-12-16T11-20-24-768Z.json"
+    },
+    {
+      "hz": 1000,
+      "verdicts": {
+        "go-plain": {
+          "verdict": "y",
+          "evidence": "95% of parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-go-plain\"}"
+        },
+        "java-plain": {
+          "verdict": "n",
+          "evidence": "0% of parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-java-plain\"}"
+        },
+        "python-plain": {
+          "verdict": "y",
+          "evidence": "93% of parca_agent:samples:count:cpu:nanoseconds:delta{container=\"tm-python-plain\"}"
+        }
+      },
+      "burstSamplesPer10s": [
+        151,
+        153,
+        148,
+        152,
+        148
+      ],
+      "agentCpuPct": {
+        "median": 13.4,
+        "mean": 15.48725,
+        "max": 46.86
+      },
+      "agentMemMiB": {
+        "median": 1079.296,
+        "mean": 1056.4139,
+        "max": 1089.536
+      },
+      "serverCpuPct": {
+        "median": 3.42,
+        "mean": 40.84475,
+        "max": 607.41
+      },
+      "serverMemMiB": {
+        "start": 4850.688,
+        "end": 5024.768
+      },
+      "samplesPerSec": 2547.0429851587523,
+      "lost": {
+        "perfEvent": "not exported",
+        "traceEvent": "not exported"
+      },
+      "judgeFile": "results/sampling/cpu-1000hz-fw-2026-12-16T11-25-22-523Z.json"
+    }
+  ]
+}

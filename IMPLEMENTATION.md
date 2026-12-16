@@ -73,7 +73,7 @@ Step 4   Build: x86 + version ... done ──┐              │
                          Step 8  P8 docs + page ... done ──► v0.1.0 (after Step 6)
 
 v1.0.0 — L2 + L3
-Step 9   P11 sampling rate (2–3 d)
+Step 9   P11 sampling rate ............ measured; default proposed (owner)
 Step 10  P12 SDK spec ........ drafted; waits for review (B12)
 Step 11  P13 Node SDK (3–5 d)
 Step 12  P14 Python SDK (5–8 d)
@@ -191,7 +191,7 @@ As built: third-party licenses are in `licenses/`, not `THIRD_PARTY/` (on macOS 
 - Results page: fix `build-table.mjs:89` (Java network: off-CPU, not Pyroscope's lock hook); mark the Pyroscope and Coroot rows as frozen 2026-12 results (D21, B8); footnote every Parca disk/DB/network cell with the off-CPU setting; state the tested arches and kernels.
 - **Done when:** plan P8 gate. Tag **v0.1.0**.
 
-### Step 9 — P11 CPU sampling rate, L2 (2–3 d)
+### Step 9 — P11 CPU sampling rate, L2 — **measured** (NOTES "P11"); gate needs the owner to choose the default (proposed: 19 Hz, opt-in 100 Hz)
 
 - No code. Set `AGENT_SAMPLING_HZ` (→ `--profiling-cpu-sampling-frequency`) to 19, 100, 1000 in `lab/parca`; run the plan P11 prompt: agent and server CPU/memory, storage growth, lost samples (if the agent reports them; otherwise "not sure"), `fw-judge.mjs` CPU verdicts, the 5 ms burst test.
 - Pick the default and the opt-in tier; write them into `docs/install.md` and plan §4.4.
