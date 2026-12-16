@@ -38,6 +38,8 @@ const TARGETS = {
   rust: { lang: "Rust", container: "tm-rust", case: "snake", extra: ASYNC, raw: "rust", parcaScrape: "tm-rust" },
   "ruby-plain": { lang: "Ruby", container: "tm-ruby-plain", case: "snake", raw: "ruby-plain" },
   bun: { lang: "Bun", container: "tm-bun", case: "camel", raw: "bun" },
+  // L3: node-noflags with the Prioby SDK on (sdk/node); scored also from prioby_async (P19)
+  "node-sdk": { lang: "Node.js", container: "tm-node-sdk", case: "camel", raw: "node", sdk: true },
 }
 const SELECTED = arg("targets", Object.keys(TARGETS).join(",")).split(",")
 for (const t of SELECTED) if (!TARGETS[t]) throw new Error(`unknown target ${t}`)
@@ -73,6 +75,7 @@ const FS = "fireweave_fsync:fsync_wait:nanoseconds:calls:count:delta"
 const FSN = "fireweave_fsync:calls:count:calls:count:delta"
 const WALL = "parca_agent:wallclock:nanoseconds:samples:count:delta"
 const CPU = "parca_agent:samples:count:cpu:nanoseconds:delta"
+const ASYNC_T = "prioby_async:async_wait:nanoseconds:calls:count:delta"
 const verdict = (ratio) => (ratio >= 0.1 ? "y" : ratio >= 0.01 ? "p" : "n")
 const shareVerdict = (s, found, partly) => (s >= found ? "y" : s > partly ? "p" : "n")
 console.assert(shareVerdict(0.1, 0.1, 0.005) === "y" && shareVerdict(0.006, 0.1, 0.005) === "p" && shareVerdict(0.29, 0.3, 0.02) === "p" && shareVerdict(0.02, 0.3, 0.02) === "n", "share self-check")
@@ -169,6 +172,11 @@ for (const r of runs) {
         if (n) Object.assign(cell.fw, { verdict: "p", evidence: `per app only: ${n} calls to port ${port} timed, ${Math.round(all / 1e6)} ms in all (no function)` })
       }
     }
+    // SDK (L3): the function that started the async call, from prioby_async
+    if (r.sdk && port) {
+      const sns = await through(`${ASYNC_T}{${fw}}`, win, f, fns), sr = sns / 1e6 / tm.totalMs
+      cell.sdk = { verdict: verdict(sr), ratio: sr, evidence: `${Math.round(100 * sr)}% of the true ${Math.round(tm.totalMs)} ms (SDK async timing)` }
+    }
     // stock Parca, same run
     const pns = await through(`${WALL}{${pa}}`, win, f, fns)
     const pr = pns / 1e6 / tm.totalMs
@@ -186,6 +194,7 @@ for (const res of results) {
   console.table(Object.fromEntries(Object.entries(res.cells).map(([k, c]) => [`${k} (${c.fn})`, {
     "prioby collector": c.fw ? `${M[c.fw.verdict]} ${c.fw.evidence}`.slice(0, 64) : c.note,
     "stock Parca": c.parca ? `${M[c.parca.verdict]} ${c.parca.evidence}`.slice(0, 48) : "",
+    ...(c.sdk ? { "prioby SDK": `${M[c.sdk.verdict]} ${c.sdk.evidence}`.slice(0, 48) } : {}),
     "raw eBPF": c.raw ? `${M[c.raw.verdict]} ${c.raw.evidence}`.slice(0, 48) : "",
     ...(c.fw?.trueCalls ? { "fsync calls (fn / app / true)": `${c.fw.calls} / ${c.fw.appCalls} / ${c.fw.trueCalls}` } : {}),
   }])))

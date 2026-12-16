@@ -14,5 +14,15 @@ services:
     container_name: tm-node-noflags
     command: ["sh", "-c", "exec node src/server.ts"]
     networks: [toolmatrix]
+  # node-noflags plus the Prioby SDK (L3, sdk/node), switched on. fw-judge.mjs target node-sdk.
+  node-sdk:
+    profiles: [plain]
+    build: .
+    image: node-node
+    container_name: tm-node-sdk
+    command: ["sh", "-c", "exec node --require /sdk/index.cjs src/server.ts"]
+    environment: { PRIOBY_SDK_ENABLED: "1", PRIOBY_SERVER: "http://host.docker.internal:7070" }
+    volumes: ["../../../../sdk/node:/sdk:ro"]
+    networks: [toolmatrix]
 networks:
   toolmatrix: { external: true }

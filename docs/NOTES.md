@@ -402,3 +402,23 @@ No code change: `--profiling-cpu-sampling-frequency` via `AGENT_SAMPLING_HZ` (`l
 - **Finding (stock agent):** after several agent restarts against the same running JVM, the agent stops naming that JVM's frames until the JVM restarts. Root cause not known. The judge restarts the agent on every run, so restart long-lived Java containers before a judge run if Java CPU shows 0%.
 - **Reading:** 19 Hz still sees a 16 ms-per-second burst (2–4 samples per 10 s) but too few samples for a share in short windows; 100 Hz gives ~17 per window for +28% agent memory and the same median CPU; 1000 Hz gives ~150 for 3.4× memory, +45% median CPU and 56× the samples to store.
 - **Proposed** (owner decision, D19 said "measure first"): default 19 Hz (the agent's own default); opt-in 100 Hz for services where short bursts matter; 1000 Hz only for short investigations.
+
+## P13: Node SDK prototype (2026-12-16, IMPLEMENTATION.md Steps 11 and 17)
+
+Code: `sdk/node/index.cjs` (no dependencies; prototype against the draft `docs/sdk-spec.md`). Loaded with `node --require`, off unless `PRIOBY_SDK_ENABLED=1`. Hooks `pg` `Pool`/`Client.prototype.query` and global `fetch`; captures the caller's stack at the call site (AsyncLocalStorage only marks nested calls so they are not counted twice); sums wait time per stack and sends a `prioby_async` pprof (`async_wait/nanoseconds`, `calls/count`) to Parca WriteRaw every 10 s. Lab service `node-sdk` (`tm-node-sdk`) in `lab/tool-matrix/apps/node/compose.yml`, same image and code as `node-noflags`. `fw-judge.mjs` scores the SDK as its own column ("prioby SDK") from `prioby_async` filtered by `container_id`.
+
+Result `lab/tool-matrix/results/fw-2026-12-16T11-36-43-523Z.json` (`--targets node-noflags,node-sdk --kinds disk,db,net`, 45 s each, 0 errors):
+
+| Cell | node-noflags (SDK off) | node-sdk (SDK on) |
+|---|---|---|
+| Requests in 45 s | 9,820 | 9,794 (−0.3%) |
+| Disk, prioby collector | ✓ 93% | ✓ 94% (2263/2263 fsyncs) |
+| DB / network, prioby collector | per app only | per app only (unchanged) |
+| DB / network, stock Parca | ✕ 0% | ✕ 0% |
+| DB `listProducts`, prioby SDK | — | **✓ 100%** of the true 118,117 ms |
+| Network `getShippingQuote`, prioby SDK | — | **✓ 100%** of the true 234,239 ms |
+
+- The gate passes for Node: the async functions are named, and the eBPF cells did not change.
+- "100%" means the SDK time under the named function matches `/stats`. Both measure the same `await` from the app side, so this shows that the SDK names the function. It does not show the timing is independent.
+- **Limits (prototype):** `pg` and `fetch` only (no `mysql2`, `undici` direct, `http.request`); no `prioby_memory`; `build-table.mjs` does not show SDK rows yet (Step 17 partial). One run, on one machine.
+- `fw-judge.mjs` now includes `node-sdk` in its default targets, so `tm-node-sdk` must be running (`docker compose --profile plain up -d` in `apps/node`).

@@ -27,7 +27,8 @@ for (const f of readdirSync(RES).filter((f) => /^obi-.*\.json$/.test(f)).sort())
 // Companion collector runs (fw-*.json, from fw-judge.mjs): newest run per app, like OBI.
 const latestFwBy = {}
 for (const f of readdirSync(RES).filter((f) => /^fw-.*\.json$/.test(f)).sort()) {
-  for (const r of JSON.parse(readFileSync(join(RES, f), "utf8")).results) latestFwBy[r.name] = r
+  // SDK targets (node-sdk) get their own rows in Step 17 (P19); the collector rows stay SDK-off.
+  for (const r of JSON.parse(readFileSync(join(RES, f), "utf8")).results) if (!/-sdk$/.test(r.name)) latestFwBy[r.name] = r
 }
 const latestFw = Object.values(latestFwBy)
 
