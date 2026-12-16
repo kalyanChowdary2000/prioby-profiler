@@ -4,5 +4,9 @@ services:
     container_name: tm-rust
     ports: ["9106:8080"]
     networks: [toolmatrix]
+    environment:
+      CPU_ITERS: ${CPU_ITERS:-} # empty = calibrate at start; set to make a CPU change between two builds (P2 demo)
+    labels:
+      org.opencontainers.image.version: ${APP_VERSION:-dev} # the app's build; the Parca agent relabels it to `version` (P2)
 networks:
   toolmatrix: { external: true }

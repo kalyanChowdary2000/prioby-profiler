@@ -898,7 +898,7 @@ Hard rules:
 |---|---|---|---|---|
 | P0 | Done (D16) | Three pinned versions; internal vs customer-facing | NOTES complete | Wrong version; config requirement found late |
 | P1 | To do | Verified collector state | All six items confirmed | Build on a wrong assumption |
-| P2 | To do | App version label + compare script (Metric A + C + B1) | Script produces table; label appears | No old-vs-new comparison possible |
+| P2 | Done (Step 19) | App version label + compare script (Metric A + C + B1) | Script produces table; label appears | No old-vs-new comparison possible |
 | P3 | To do | Call counter for native (Metric B2) | Rust `scoreOrders` call count in Parca; probe cost measured | CPU-per-call unmeasurable for native |
 | P4 | Half done (`SkipNativeResume`) | Ruby names fixed; GC frames counted | Ruby disk/DB/network named via the vendored `third_party/` patch | Ruby stays blind |
 | P5 | Blocked on decision (D9) | Bun CPU/disk names fixed | Bun CPU/disk JS functions named | Bun stays blind |

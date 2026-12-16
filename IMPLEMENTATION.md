@@ -21,7 +21,7 @@ Written 2026-12-16 against `prioby-profiler` `3972f88` and `ebpf.git` `308dfa9`;
 | P1 | Items 1–5 verified in review; item 6 not done | `replace` matches parca-agent; both `.bpf.c` have `SEC("license") = "GPL"`; types `fireweave_net/fsync/ping` (`main.go:72,92`); `hasCap` (`main.go:87`); `int ret` in `recv_exit` (`net.bpf.c:153`); `tcp_close` deletes (`net.bpf.c:179`) |
 | P4 | Half done | `SkipNativeResume` at `main.go:98` (`ebpf.git` `561bd4a`) |
 | P9 | Docker Desktop only | NOTES Phase 9 |
-| P2, P3, P7, P8, P10–P20 | Not started | — |
+| Later phases | See each step's **Done** line in §3 | — |
 | P5 | Blocked (D23) | D9; no layer planned until a customer runs Bun |
 | P6 | Superseded by P12/P13 (D20) | — |
 
@@ -230,6 +230,7 @@ One step per language, in this order: Node (P13), Python (P14), Ruby (P15), Java
 
 - Task 1 first: labels on an agent profile and a collector profile; how the app's build version gets in (plan §5.4; an SDK's `version` label is the clean source once L3 exists). If impossible without patching the agent, stop and record it.
 - `collector/scripts/compare.mjs`: reuse the query code in `lab/tool-matrix/fw-judge.mjs` (`parcaCall`, CPU and wallclock types, ported in Step 1b) and its `docker inspect` name→id mapping (`fw-judge.mjs:90`). Outputs CPU ns (A), share of app CPU (C), calls / wait ns / ns per call (B1); markdown + JSON in `results/`.
+- **Done (2026-12-16):** no profile had a version label. Two relabel rules on the stock agent (no patch) add `container_id` and `version` (from the container's `org.opencontainers.image.version`); `collector/scripts/compare.mjs` prints A, C and B1 per function for two windows (tm-rust `v1-a` vs `v1-b`, NOTES "P2"). Install page section "Compare two builds".
 - **Done when:** plan P2 gate.
 
 ### Step 20 — P3 uprobe call counter (v1.1; 4 d)

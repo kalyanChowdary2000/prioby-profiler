@@ -65,6 +65,32 @@ docker exec prioby /prioby -server http://<parca-host>:7070 -ping
 
 Exit codes: 1 = missing `CAP_CHECKPOINT_RESTORE` (or `CAP_SYS_ADMIN` before kernel 5.9); 2 = neither `-fsync` nor `-net`.
 
+## Compare two builds (optional)
+
+`collector/scripts/compare.mjs` compares one app across two time windows, for example before and after a deploy. For each function it prints CPU time, share of the app's CPU, and for database, network and disk waits: calls, wait time and time per call. It reads the Parca query API only. Run it by hand from a checkout, after `npm ci` in `lab/`.
+
+It needs two labels the stock agent adds when its config has these relabel rules (`--config-path`; see `lab/parca/parca-agent.yaml`):
+
+```yaml
+relabel_configs:
+  - source_labels: [__meta_docker_container_name]
+    target_label: container
+  - source_labels: [__meta_docker_container_id]   # joins agent profiles to prioby's (container_id)
+    target_label: container_id
+  - source_labels: [__meta_docker_container_label_org_opencontainers_image_version]
+    target_label: version                          # the app's build
+```
+
+`version` comes from the app container's `org.opencontainers.image.version` label. Set it in your image or with `docker run --label`. An image that does not set it inherits its base image's value (e.g. `24.04`). Restart the agent after changing its config.
+
+```sh
+node collector/scripts/compare.mjs --container <name> \
+  --a 2026-12-16T14:46:30Z/2026-12-16T14:47:55Z --b 2026-12-16T14:50:00Z/2026-12-16T14:51:25Z \
+  --fn score_orders,list_products
+```
+
+`--fn` takes exact function names as Parca shows them; without it the script lists the top 15 functions. Name functions that the compiler inlined with `--fn`: Parca's top table does not list them. The markdown and JSON go to `results/` (`--out` to change).
+
 ## Remove
 
 ```sh

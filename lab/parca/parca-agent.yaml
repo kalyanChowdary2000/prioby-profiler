@@ -8,3 +8,9 @@ relabel_configs:
     target_label: container
   - source_labels: [__meta_system_kernel_release]
     target_label: kernel_version
+  # P2: container_id joins agent profiles to collector and SDK profiles (they carry container_id only);
+  # version = the app's build, from the container's OCI label (set by the image or by compose `labels:`).
+  - source_labels: [__meta_docker_container_id]
+    target_label: container_id
+  - source_labels: [__meta_docker_container_label_org_opencontainers_image_version]
+    target_label: version

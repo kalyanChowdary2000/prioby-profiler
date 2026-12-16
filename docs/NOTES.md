@@ -558,3 +558,23 @@ Final paired run, each SDK target next to its SDK-off app, all kinds, 45 s each,
 - **Gate (P19):** SDK rows in the judge and on the page; no L1 verdict changed. Met.
 - **Two failed attempts, kept in `results/sdk/`:** all 12 targets in one run overflowed the lab Parca store (every cell 0%, `all-12-targets-store-evicted.json`); a Java/.NET batch where the load on java-plain stalled for ~15 minutes after a JVM restart (434 requests, `java-dotnet-batch-java-plain-stalled.json`). Cause of the stall not found; the rerun right after was normal.
 - Request differences of ±2% are within the spread of repeated SDK-off runs (Python: 8,825–9,171 in this session).
+
+## P2: version label and compare script (2026-12-16, IMPLEMENTATION.md Step 19)
+
+**Task 1: version label.** Before this step no profile carried a version: agent CPU profiles had `comm container cpu executable kernel_version node parca_component pid thread_id thread_name`, collector profiles `comm container_id dport pid`, SDK profiles `comm container_id kind pid` (the SDK's `version` label is set only when `PRIOBY_VERSION` is). The stock agent v0.52.1 needs no patch: its docker metadata exposes `__meta_docker_container_id` and `__meta_docker_container_label_<label>` for relabelling (`upstream/parca-agent/reporter/metadata/containermetadata.go:830`). Two relabel rules in `lab/parca/parca-agent.yaml` add `container_id` (joins agent profiles to collector and SDK profiles) and `version` (from the container's `org.opencontainers.image.version` label). After an agent restart both appear on CPU profiles; tm-rust showed `version="v1-a"`. Containers whose image does not set the label get the base image's value (`24.04`, `26.04` seen).
+
+- Parca v0.30.1 `Values` ignores `match` (`upstream/parca/pkg/parcacol/querier.go:145`), so the script finds a container's ids and versions with `QueryRange` and `sum_by: [container_id, version]`. This also works after a redeploy, when the old container is gone (docker inspect would not).
+- Parca's top table counts a function once per location in a stack, so a function twice in one stack is counted twice (`fmod` showed 163% of app CPU). It keeps only a location's first function, so inlined functions are missing (`score_orders`, `get_shipping_quote`, `save_receipt_sync` are inlined into `handle` in the Rust release build). The script uses the top table only to choose rows; each value is a stack-filtered total (`function_name equal`), the judge's method.
+
+**Task 2: compare script.** `collector/scripts/compare.mjs`. Run on tm-rust: window A = version `v1-a` (calibrated `CPU_ITERS=1037142`), window B = version `v1-b` redeployed with `CPU_ITERS=2074284` (twice the work per `/cpu` call), same 60 s load mix each. File: `lab/tool-matrix/results/compare/compare-tm-rust-2026-12-16T14-52-48-567Z.md`.
+
+| Function | CPU ms A → B | Share of app CPU A → B | Waits A → B | App `/stats` (A) |
+|---|---|---|---|---|
+| score_orders | 14,632 → 24,421 | 83.0% → 87.9% | — | 2,842 → 2,197 `/cpu` requests |
+| list_products | 684 → 737 | 3.9% → 2.7% | net: 9,558 → 7,542 calls, 15.39 → 15.43 ms per call | 147,937 ms total; collector 147,139 ms |
+| get_shipping_quote | 1,105 → 1,105 | 6.3% → 4.0% | net: 4,957 → 3,676 calls, 60.73 → 60.85 ms per call | 4,963 calls, 302,863 ms; collector 4,957, 301,055 ms |
+| save_receipt_sync | 105 → 158 | 0.6% → 0.6% | fsync: 2,871 → 2,241 calls, 0.84 → 1.08 ms per call | 2,875 requests |
+
+- CPU per `/cpu` request from these numbers: 5.15 ms → 11.1 ms (2.2×, for 2× the iterations). The script cannot print this per call yet: CPU functions have no call count until P3 (`prioby_calls`).
+- `list_products` makes two timed sends per request (9,558 for 4,751 requests); its time matches `/stats` within 0.6%.
+- **Gate (P2):** the script runs against two windows of lab data and prints the table; the version label was missing, was added, and a fresh run shows it. Met.
