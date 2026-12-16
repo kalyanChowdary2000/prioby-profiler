@@ -524,3 +524,18 @@ Result `lab/tool-matrix/results/fw-2026-12-16T12-44-15-506Z.json` (45 s, all kin
 | Memory, stock Parca | ✕ | ✕ |
 | Container memory after the run | 254 MiB | 309 MiB (+55 MiB) |
 | Idle CPU | 0.1–0.2% | 0.5–3.4% |
+
+## P18: Bun SDK (2026-12-16, IMPLEMENTATION.md Step 16)
+
+The Node SDK runs unchanged under Bun 1.4.5: `bun --preload /sdk/index.cjs server.ts` (no separate `sdk/bun`). Bun supports `AsyncLocalStorage`, `Error.captureStackTrace` with call-site objects, and `require.resolve` from the app folder, and the lab Bun app uses the same `pg` and `fetch`. Lab service `bun-sdk` (`tm-bun-sdk`, `fw-judge.mjs` target `bun-sdk`), same image as `bun`.
+
+- **Memory: not possible from the SDK.** Bun has `node:inspector` `Session`, but `HeapProfiler.startSampling` answers `Inspector error -32601: 'HeapProfiler.startSampling' wasn't found`. The SDK now detects that, logs `prioby: memory off: …` once and keeps the async part. Bun memory stays a gap (§3.2), as does the Pyroscope SDK's "Heap profiler is not enabled" crash (`apps/bun/pyroscope-crash.log`).
+
+Result `lab/tool-matrix/results/fw-2026-12-16T12-47-59-457Z.json` (45 s, all kinds):
+
+| Cell | bun (SDK off) | bun-sdk (SDK on) |
+|---|---|---|
+| Requests | 11,975 | 11,900 (−0.6%) |
+| DB `listProducts` / network `getShippingQuote`, collector | ! per app only | ! per app only (unchanged) |
+| DB / network, SDK | — | **✓ 100% / ✓ 100%** |
+| Disk, CPU, memory | ✕ (collector and Parca: Bun names, P5) | ✕ (memory: no heap profiler) |

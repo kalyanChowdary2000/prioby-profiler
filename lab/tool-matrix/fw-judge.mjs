@@ -40,6 +40,7 @@ const TARGETS = {
   bun: { lang: "Bun", container: "tm-bun", case: "camel", raw: "bun" },
   // L3: the plain app with the Prioby SDK on (sdk/<language>); sdk = the wait kinds its prioby_async covers, plus memory (P19)
   "node-sdk": { lang: "Node.js", container: "tm-node-sdk", case: "camel", raw: "node", sdk: ["db", "net"] },
+  "bun-sdk": { lang: "Bun", container: "tm-bun-sdk", case: "camel", raw: "bun", sdk: ["db", "net"] },
   "dotnet-sdk": { lang: ".NET", container: "tm-dotnet-sdk", case: "pascal", extra: SYNC, raw: "dotnet-perfmap", sdk: [] },
   "java-sdk": { lang: "Java", container: "tm-java-sdk", case: "camel", raw: "java-fp", sdk: ["net"] },
   "ruby-sdk": { lang: "Ruby", container: "tm-ruby-sdk", case: "snake", raw: "ruby-plain", sdk: ["db", "net"] },

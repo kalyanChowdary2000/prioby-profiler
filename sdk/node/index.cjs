@@ -1,6 +1,6 @@
 'use strict'
 // Prioby SDK for Node (L3, docs/sdk-spec.md; prototype against the draft spec).
-// Load with `node --require @prioby/sdk app.js`. Does nothing unless PRIOBY_SDK_ENABLED=1.
+// Load with `node --require @prioby/sdk app.js`, or `bun --preload @prioby/sdk app.ts` (no memory under Bun). Does nothing unless PRIOBY_SDK_ENABLED=1.
 // Reports prioby_async: for each async DB (pg) or HTTP (fetch) call, the stack of the function that
 // STARTED it and the time until it completed, sent to Parca's WriteRaw like the collector does.
 // Also reports prioby_memory: live heap bytes by allocation stack, from V8's sampling heap profiler (in-process inspector).
@@ -61,9 +61,13 @@ function start() {
   const containerId = read('/proc/self/cgroup').match(/[0-9a-f]{64}/)?.[0] || read('/proc/self/mountinfo').match(/containers\/([0-9a-f]{64})\//)?.[1] || ''
 
   // V8 sampling heap profiler: samples one allocation per ~32 KiB and keeps only objects still alive (in-use)
-  const session = new (require('node:inspector').Session)()
-  session.connect()
-  session.post('HeapProfiler.startSampling', { samplingInterval: 32768 })
+  // Bun has node:inspector but not this method ("wasn't found"): memory stays off there (NOTES "P18")
+  let session = null
+  try {
+    session = new (require('node:inspector').Session)()
+    session.connect()
+    session.post('HeapProfiler.startSampling', { samplingInterval: 32768 }, (err) => { if (err) { session = null; warn(`memory off: ${err.message}`) } })
+  } catch (e) { session = null; warn(`memory off: ${e.message}`) }
 
   setInterval(flush, flushMs).unref()
 
@@ -79,6 +83,7 @@ function start() {
 
   function heapCells() {
     let profile
+    if (!session) return []
     session.post('HeapProfiler.getSamplingProfile', (err, r) => { if (!err) profile = r.profile }) // in-process: answers synchronously
     const cells = []
     const walk = (n, stack) => {

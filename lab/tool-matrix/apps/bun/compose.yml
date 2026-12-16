@@ -5,5 +5,15 @@ services:
     environment: { TRY_PYROSCOPE: "${TRY_PYROSCOPE:-0}" }
     ports: ["9108:8080"]
     networks: [toolmatrix]
+  # bun plus the Prioby SDK (L3, sdk/node loaded with --preload), switched on. fw-judge.mjs target bun-sdk.
+  bun-sdk:
+    profiles: [plain]
+    build: .
+    image: bun-bun
+    container_name: tm-bun-sdk
+    command: ["bun", "--preload", "/sdk/index.cjs", "server.ts"]
+    environment: { TRY_PYROSCOPE: "0", PRIOBY_SDK_ENABLED: "1", PRIOBY_SERVER: "http://host.docker.internal:7070" }
+    volumes: ["../../../../sdk/node:/sdk:ro"]
+    networks: [toolmatrix]
 networks:
   toolmatrix: { external: true }
