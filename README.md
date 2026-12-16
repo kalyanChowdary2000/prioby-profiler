@@ -13,6 +13,8 @@ Stock Parca samples CPU, and with off-CPU recording it samples waits. For a data
 
 Stacks are walked by the OTel eBPF profiler's unwinders, so Java, .NET, Python, Node, Ruby, Go, Rust and C frames are named. The profiles go to your Parca server, next to the agent's CPU profiles.
 
+Optional: **`prioby_calls`** (`-calls`) counts every call of the native functions you name (C, Go, Rust; kernel ≥ 6.6), so CPU per call can be computed. `collector/scripts/compare.mjs` compares two time windows of one app (before and after a deploy) per function: CPU, share of the app's CPU, waits per call, and CPU per call ([install](docs/install.md#compare-two-builds-optional)).
+
 ## Quick start
 
 [docs/install.md](docs/install.md): one `docker run` next to your Parca server and agent.

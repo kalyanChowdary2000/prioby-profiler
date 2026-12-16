@@ -1,0 +1,127 @@
+{
+  "container": "tm-go-plain",
+  "windows": {
+    "a": {
+      "from": "2026-12-16T15:15:40.000Z",
+      "to": "2026-12-16T15:17:10.000Z",
+      "containerIds": [
+        "449d455944ab32f17d884605b8a77e6bbc9248e45e4fcebdaf0e68caf12e4c86"
+      ],
+      "versions": [
+        "v1-a"
+      ]
+    },
+    "b": {
+      "from": "2026-12-16T15:17:30.000Z",
+      "to": "2026-12-16T15:19:00.000Z",
+      "containerIds": [
+        "ec3aa510a8458f20e1257fa7e1603d0fe87d606a327aa7256144806c083f01d4"
+      ],
+      "versions": [
+        "v1-b"
+      ]
+    }
+  },
+  "cpu": [
+    {
+      "fn": "main.scoreOrders",
+      "a": {
+        "ns": 13631578702,
+        "share": 0.796923076923077,
+        "calls": 2102,
+        "nsPerCall": 6485051.713606089
+      },
+      "b": {
+        "ns": 28842104744,
+        "share": 0.8753993610223643,
+        "calls": 2100,
+        "nsPerCall": 13734335.592380952
+      },
+      "deltaPoints": 7.847628409928731
+    },
+    {
+      "fn": "main.listProducts",
+      "a": {
+        "ns": 157894734,
+        "share": 0.009230769230769232,
+        "calls": 3690,
+        "nsPerCall": 42789.90081300813
+      },
+      "b": {
+        "ns": 631578936,
+        "share": 0.019169329073482427,
+        "calls": 3539,
+        "nsPerCall": 178462.54196100595
+      },
+      "deltaPoints": 0.9938559842713196
+    },
+    {
+      "fn": "main.getShippingQuote",
+      "a": {
+        "ns": 0,
+        "share": 0,
+        "calls": 3694,
+        "nsPerCall": 0
+      },
+      "b": {
+        "ns": 157894734,
+        "share": 0.004792332268370607,
+        "calls": 3494,
+        "nsPerCall": 45190.250143102465
+      },
+      "deltaPoints": 0.4792332268370607
+    },
+    {
+      "fn": "main.saveReceiptSync",
+      "a": {
+        "ns": 157894734,
+        "share": 0.009230769230769232,
+        "calls": 2216,
+        "nsPerCall": 71252.13628158845
+      },
+      "b": {
+        "ns": 157894734,
+        "share": 0.004792332268370607,
+        "calls": 2199,
+        "nsPerCall": 71802.97135061391
+      },
+      "deltaPoints": -0.4438436962398625
+    }
+  ],
+  "waits": {
+    "net": [
+      {
+        "fn": "main.listProducts",
+        "a": {
+          "calls": 3713,
+          "ns": 113812166816,
+          "nsPerCall": 30652347.64772421
+        },
+        "b": {
+          "calls": 3604,
+          "ns": 109244893195,
+          "nsPerCall": 30312123.528024416
+        }
+      }
+    ],
+    "fsync": [
+      {
+        "fn": "main.saveReceiptSync",
+        "a": {
+          "calls": 2215,
+          "ns": 2193430538,
+          "nsPerCall": 990262.0939051919
+        },
+        "b": {
+          "calls": 2199,
+          "ns": 2042931021,
+          "nsPerCall": 929027.2946793997
+        }
+      }
+    ]
+  },
+  "cpuTotalNs": {
+    "a": 17105262850,
+    "b": 32947367828
+  }
+}

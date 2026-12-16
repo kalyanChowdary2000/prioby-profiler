@@ -65,6 +65,7 @@ func main() {
 	server := flag.String("server", "http://parca:7070", "Parca server base URL (WriteRaw over the HTTP gateway)")
 	doFsync := flag.Bool("fsync", false, "enable the fsync probe (profile fireweave_fsync)")
 	doNet := flag.Bool("net", false, "enable the outgoing-TCP round probe (profile fireweave_net)")
+	callNames := flag.String("calls", "", "count calls of these native functions, comma-separated, named as Parca shows them (e.g. main.scoreOrders, score_orders); uprobes, kernel >= 6.6 (profile prioby_calls)")
 	every := flag.Duration("flush", 10*time.Second, "how often profiles are written to Parca")
 	ping := flag.Bool("ping", false, "write one synthetic profile to the server and exit (health check)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
@@ -87,8 +88,8 @@ func main() {
 		logf("ping ok")
 		return
 	}
-	if !*doFsync && !*doNet {
-		logf("nothing to do: pass -fsync and/or -net")
+	if !*doFsync && !*doNet && *callNames == "" {
+		logf("nothing to do: pass -fsync, -net and/or -calls")
 		os.Exit(2)
 	}
 
@@ -149,6 +150,16 @@ func main() {
 		logf("probe %s attached", p.meta.SampleTypes[0].Type)
 	}
 
+	var cc *callCounter
+	if *callNames != "" {
+		if cc, err = newCallCounter(strings.Split(*callNames, ",")); err != nil {
+			logf("calls: %v", err)
+			os.Exit(1)
+		}
+		defer cc.Close()
+		cc.scan()
+	}
+
 	traceCh := make(chan *libpf.EbpfTrace)
 	if err := trc.StartMapMonitors(ctx, traceCh); err != nil {
 		logf("map monitors: %v", err)
@@ -166,6 +177,10 @@ func main() {
 			case now := <-t.C:
 				r.j.expire(now, 30*time.Second)
 				ss := append(r.fs.flush(last, now.Sub(last)), r.net.flush(last, now.Sub(last))...)
+				if cc != nil {
+					ss = append(ss, cc.flush(last, now.Sub(last))...)
+					cc.scan() // executables started since the last flush
+				}
 				if err := writeRaw(ctx, *server, ss); err != nil {
 					logf("write: %v", err)
 				}

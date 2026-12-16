@@ -1,0 +1,1 @@
+{"base":"http://tm-go-plain:8080","startedAt":1797433577856,"endedAt":1797433622867,"counts":{"GET /cpu":37581},"errors":{},"stats":{"scoreOrders":{"calls":37581,"totalMs":344994.0380000047}}}

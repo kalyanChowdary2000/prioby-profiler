@@ -9,7 +9,7 @@ services:
     build: { context: .., dockerfile: collector/Dockerfile }
     image: prioby
     container_name: prioby
-    command: ["-server", "http://parca:7070", "-fsync", "-net"]
+    command: ["-server", "http://parca:7070", "-fsync", "-net", "-calls=${PRIOBY_CALLS:-}"] # -calls: native functions to count (P3), empty = off
     pid: host       # sees every process on the host, like parca-agent
     cgroup: host    # container IDs come from /proc/<pid>/cgroup
     # SYSLOG: kallsyms addresses. CHECKPOINT_RESTORE: /proc/<pid>/map_files, without which the

@@ -237,6 +237,7 @@ One step per language, in this order: Node (P13), Python (P14), Ruby (P15), Java
 
 - Design first (plan P3 questions); then `collector/bpf/calls.bpf.c` (GPL line), attach with cilium/ebpf's executable uprobe API in `probes.go`, a `prioby_calls` agg, a flag (default off).
 - Check `scoreOrders` survives inlining in the Rust release build first; measure probe cost (off vs on).
+- **Done (2026-12-16), gate partly met:** `collector/bpf/calls.bpf.c` + `collector/calls.go`, flag `-calls` (default off), type `prioby_calls`; compare script prints CPU per call (B2). Go: counts equal `/stats`, `main.scoreOrders` 6.5 → 13.7 ms CPU per call for 2× work; cost within noise. **Rust `score_orders` has no symbol in the release build (inlined), so the gate's Rust item is not met** (owner: `#[inline(never)]` in the lab app, or accept Go). Needs kernel ≥ 6.6 (`uprobe_multi`; single uprobes needed `CAP_SYS_ADMIN`). NOTES "P3".
 - **Done when:** plan P3 gate.
 
 ### If decided: P5 Bun names (not estimated), Go / Rust SDKs (B9)

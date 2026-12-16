@@ -111,8 +111,12 @@ func (a *agg) flush(start time.Time, dur time.Duration) []series {
 
 	var out []series
 	for k, cells := range data {
+		st := []*profile.ValueType{{Type: a.sampleType, Unit: a.unit}, {Type: "calls", Unit: "count"}}
+		if a.sampleType == "calls" { // prioby_calls: the value is the call count already
+			st = st[:1]
+		}
 		p := &profile.Profile{
-			SampleType:    []*profile.ValueType{{Type: a.sampleType, Unit: a.unit}, {Type: "calls", Unit: "count"}},
+			SampleType:    st,
 			PeriodType:    &profile.ValueType{Type: "calls", Unit: "count"},
 			Period:        1,
 			TimeNanos:     start.UnixNano(),
@@ -122,7 +126,7 @@ func (a *agg) flush(start time.Time, dur time.Duration) []series {
 		locs := map[string]*profile.Location{}
 		maps := map[string]*profile.Mapping{}
 		for _, c := range cells {
-			s := &profile.Sample{Value: []int64{c.value, c.count}}
+			s := &profile.Sample{Value: []int64{c.value, c.count}[:len(st)]}
 			for _, f := range c.frames { // libpf order is leaf first, like pprof
 				lk := fmt.Sprintf("%s|%s|%d|%x|%s", f.Fn, f.File, f.Line, f.Addr, f.BuildID)
 				l := locs[lk]

@@ -59,11 +59,20 @@ docker exec prioby /prioby -server http://<parca-host>:7070 -ping
 | `-server` | `http://parca:7070` | Parca server base URL |
 | `-fsync` | off | fsync probe → `fireweave_fsync` |
 | `-net` | off | outgoing-TCP round probe → `fireweave_net` |
+| `-calls` | off | count calls of these native functions → `prioby_calls` (see below) |
 | `-flush` | `10s` | how often profiles are written |
 | `-ping` | off | write one `fireweave_ping` profile and exit |
 | `-version` | off | print the version and exit |
 
-Exit codes: 1 = missing `CAP_CHECKPOINT_RESTORE` (or `CAP_SYS_ADMIN` before kernel 5.9); 2 = neither `-fsync` nor `-net`.
+Exit codes: 1 = missing `CAP_CHECKPOINT_RESTORE` (or `CAP_SYS_ADMIN` before kernel 5.9); 2 = none of `-fsync`, `-net`, `-calls`.
+
+`-calls main.scoreOrders,score_orders` counts every call of the named functions, in every process on the host that runs a binary holding them. Name each function the way Parca shows it: the exact symbol for C and Go (`main.scoreOrders`), the function's own name for Rust (`score_orders`; plain functions, not generic ones). It works only for compiled code (C, C++, Go, Rust) and needs:
+
+- kernel 6.6 or newer (one `uprobe_multi` link per binary; no extra capability);
+- a symbol table in the binary: Go built with `-ldflags=-s` and stripped binaries have none;
+- a function that is not inlined everywhere: a Rust release build often inlines small functions (in the lab, `score_orders` has no symbol). `#[inline(never)]` on the function should keep its symbol (not tested here).
+
+Each call costs one trap into the kernel. In the lab, counting a 9 ms Go function at about 800 calls per second cost nothing measurable ([NOTES](NOTES.md) "P3"); the cost for functions called far more often was not measured. The compare script shows CPU per call for counted functions.
 
 ## Compare two builds (optional)
 
@@ -89,7 +98,7 @@ node collector/scripts/compare.mjs --container <name> \
   --fn score_orders,list_products
 ```
 
-`--fn` takes exact function names as Parca shows them; without it the script lists the top 15 functions. Name functions that the compiler inlined with `--fn`: Parca's top table does not list them. The markdown and JSON go to `results/` (`--out` to change).
+`--fn` takes exact function names as Parca shows them; without it the script lists the top 15 functions. Name functions that the compiler inlined with `--fn`: Parca's top table does not list them. The markdown and JSON go to `results/` (`--out` to change). prioby writes a profile every 10 s, stamped with the start of those 10 s: leave at least 10 s without the load you compare between the two windows, or one window counts the other's calls.
 
 ## Remove
 

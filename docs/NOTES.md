@@ -578,3 +578,40 @@ Final paired run, each SDK target next to its SDK-off app, all kinds, 45 s each,
 - CPU per `/cpu` request from these numbers: 5.15 ms → 11.1 ms (2.2×, for 2× the iterations). The script cannot print this per call yet: CPU functions have no call count until P3 (`prioby_calls`).
 - `list_products` makes two timed sends per request (9,558 for 4,751 requests); its time matches `/stats` within 0.6%.
 - **Gate (P2):** the script runs against two windows of lab data and prints the table; the version label was missing, was added, and a fresh run shows it. Met.
+
+## P3: uprobe call counter, `prioby_calls` (2026-12-16, IMPLEMENTATION.md Step 20)
+
+**Design.**
+1. *Attach:* a uprobe on the entry of each named function, found in the ELF symbol table of every executable a process runs (`/proc/<pid>/exe`, searched once per file, rescanned every flush). Names as Parca shows them: exact symbol (C, Go `main.scoreOrders`) or the last path element of a plain Rust function (legacy `_ZN…17h<hash>E` and v0 `_RNv…` mangling; generics not matched). **The Rust release build has no `score_orders` symbol:** it is inlined into `handle` (`nm`: only `_RNvCsgaqmX6HDRaF_7tm_rust6handle` and a few other `tm_rust` functions). The Go build keeps all four (`main.scoreOrders`, `main.listProducts`, `main.getShippingQuote`, `main.saveReceiptSync`).
+2. *Map:* `LRU_PERCPU_HASH`, key (pid, function index), 16,384 entries; per-CPU, so no contention; the least recently used pair is evicted when full. Go reads it every flush and writes the difference from the last read.
+3. *To Parca:* new type `prioby_calls` (`calls/count`, period `calls/count`), one frame named as in `-calls`, labels `comm`, `pid`, `container_id` (the tracer's own `process.GetProcessMeta`). One sample type only: `agg` drops its second `calls/count` value for this type.
+4. *Join:* the compare script counts calls through the function with the same stack filter it uses for CPU, on the `container_id`s the agent saw (P2): B2 = CPU ns ÷ calls.
+
+**Attach, as measured.** Single uprobes through `perf_event_open` failed with `permission denied` under the image's capabilities (BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE; kprobes attach fine with them) and worked after adding `CAP_SYS_ADMIN`; the kernel check was not identified. One `uprobe_multi` link per file (kernel ≥ 6.6, function index as the attach cookie) works with the unchanged capabilities. `-calls` therefore needs kernel 6.6; the rest of prioby still needs 5.10.
+
+**Bug found and fixed: double counting after a redeploy.** The first build keyed attached files by `stat` (dev, inode). After `tm-go-plain` was recreated from the same image, every count was exactly 2× `/stats` (4,250 for 2,125 calls): uprobes sit on the real file under overlayfs, which both containers share, while `stat` shows each container's own overlay device (`00:79` and `00:47` for one `node` binary in `tm-node-noflags` and `tm-node-sdk`, same inode 3397427; `/proc/<pid>/maps` shows the same overlay device, so it does not help). Files are now keyed by inode, size and mtime; links of files no process runs any more are closed. After the fix, two redeploys kept one link and counts matched.
+
+**Counts against `/stats`** (Go, 45 s mixed load per window; files in `lab/tool-matrix/results/calls/` and `results/compare/compare-tm-go-plain-2026-12-16T15-19-09-999Z.md`):
+
+| Function | Window A (v1-a) uprobe / true | Window B (v1-b, 2× `CPU_ITERS`) uprobe / true | CPU µs per call A → B | App's own ms per call A → B |
+|---|---|---|---|---|
+| main.scoreOrders | 2,102 / 2,102 | 2,100 / 2,099 | 6,485 → 13,734 (2.12×) | 7.05 → 15.06 (2.14×) |
+| main.listProducts | 3,690 / 3,690 | 3,539 / 3,539 | 43 → 179 | — |
+| main.getShippingQuote | 3,694 / 3,693 | 3,494 / 3,494 | 0 → 45 | — |
+| main.saveReceiptSync | 2,216 / 2,216 | 2,199 / 2,199 | 71 → 72 | — |
+
+- Rust: `handle` counted 11,173 calls for 11,164 load requests (`handle` also serves `/stats` and other requests). `score_orders` cannot be counted in this build.
+- The small functions' CPU per call rests on 0–12 CPU samples at 19 Hz: noise. B2 is meaningful for functions with many samples.
+- **Window boundaries:** prioby stamps each 10 s flush with its start. A first try started the next load 3 s after window A, and window A counted 4,037 `scoreOrders` calls for 2,171 true. Windows need ≥ 10 s without that load between them (install page).
+
+**Probe cost** (Go `/cpu` only, 8 connections, 45 s, `-calls` with the four Go functions on vs off, alternating; files `go-cost-*.json`):
+
+| Pair | On | Off | On vs off |
+|---|---|---|---|
+| 1 | 37,325 requests | 37,581 | −0.7% |
+| 2 | 31,851 | 32,976 | −3.4% |
+
+The two off runs differ by 12% between themselves, so at ~800 calls/s of a ~9 ms function the probe's cost is within the noise. The cost per call for much more frequent functions was not measured.
+
+- **Regression check:** `fw-judge.mjs --targets go-plain,rust --seconds 30` after the change (`fw-2026-12-16T15-22-01-923Z.json`): every collector and stock-Parca verdict equals `fw-2026-12-16T11-08-52-829Z.json`.
+- **Gate (P3):** "lab Rust app shows `scoreOrders` with calls/count in Parca" — **not met: the function has no symbol in the Rust release build.** Met for Go `main.scoreOrders` (counts equal `/stats`); compare script prints CPU per call for two windows; probe cost reported. Counting Rust `score_orders` needs an app change (`#[inline(never)]`, untested) or a different technique; owner decision.

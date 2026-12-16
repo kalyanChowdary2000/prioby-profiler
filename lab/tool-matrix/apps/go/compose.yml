@@ -10,7 +10,8 @@ services:
     build: .
     image: go-app
     container_name: tm-go-plain
-    environment: { PYROSCOPE: "off" }
+    environment: { PYROSCOPE: "off", CPU_ITERS: "${CPU_ITERS:-}" } # CPU_ITERS empty = calibrate at start (P2/P3 demo knob)
+    labels: { org.opencontainers.image.version: "${APP_VERSION:-dev}" } # the app's build; the Parca agent relabels it to `version` (P2)
     ports: ["9113:8080"]
     networks: [toolmatrix]
 networks:

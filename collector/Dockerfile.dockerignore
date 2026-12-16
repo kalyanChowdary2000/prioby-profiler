@@ -10,3 +10,5 @@ collector/fsync_*.go
 collector/fsync_*.o
 collector/net_*.go
 collector/net_*.o
+collector/calls_*_bpfel.go
+collector/calls_*_bpfel.o
