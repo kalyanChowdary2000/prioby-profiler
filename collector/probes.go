@@ -19,9 +19,9 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/tracer"
 )
 
-// shortcut: arm64 only (vmlinux.h is dumped from the lab kernel); for amd64 add a per-arch vmlinux.h.
-//go:generate go tool bpf2go -target arm64 -cc clang fsync bpf/fsync.bpf.c -- -Ibpf -O2 -g
-//go:generate go tool bpf2go -target arm64 -cc clang net bpf/net.bpf.c -- -Ibpf -O2 -g
+// Both arches; bpf/vmlinux.h picks the per-arch kernel types (bpf/arm64, bpf/x86).
+//go:generate go tool bpf2go -target amd64,arm64 -cc clang fsync bpf/fsync.bpf.c -- -Ibpf -O2 -g
+//go:generate go tool bpf2go -target amd64,arm64 -cc clang net bpf/net.bpf.c -- -Ibpf -O2 -g
 
 // extProbe is a tracer.Probe whose own kprobes tail-call the profiler's
 // kprobe__external trampoline, so stacks are unwound (and runtime frames named)

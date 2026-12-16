@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"os"
 	"os/signal"
 	"strconv"
@@ -57,13 +58,21 @@ type noExec struct{}
 
 func (noExec) ReportExecutable(*reporter.ExecutableMetadata) {}
 
+// version is set at build time: -ldflags "-X main.version=v0.1.0".
+var version = "dev"
+
 func main() {
 	server := flag.String("server", "http://parca:7070", "Parca server base URL (WriteRaw over the HTTP gateway)")
 	doFsync := flag.Bool("fsync", false, "enable the fsync probe (profile fireweave_fsync)")
 	doNet := flag.Bool("net", false, "enable the outgoing-TCP round probe (profile fireweave_net)")
 	every := flag.Duration("flush", 10*time.Second, "how often profiles are written to Parca")
 	ping := flag.Bool("ping", false, "write one synthetic profile to the server and exit (health check)")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

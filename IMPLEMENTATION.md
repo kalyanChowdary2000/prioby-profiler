@@ -66,7 +66,7 @@ Step 1   Consolidate into prioby-profiler ............ done
 Step 1b  D21: one judge, reproducible lab ............ done
 Step 2   P1 finish ................................... done
 Step 3   P4 Ruby, vendored patch ...... done ─────────┐
-Step 4   Build: x86 + version (1.5 d) ──┐              │
+Step 4   Build: x86 + version ... done ──┐              │
          Step 5  P10 release files (2.5 d)            │
                          Step 6  P9 real nodes (2.5 d) │
                          Step 7  P7 judge rerun (1 d) ◄┘
@@ -146,7 +146,7 @@ As run: the port was checked against the newest saved `judge.mjs` results for th
 6. Optional after the gate: upstream PR with the NOTES "Ruby track" evidence. If it merges, drop `third_party/` and go back to the module pin.
 - **Done when:** plan P4 gate: `ruby-gc` near 0; Ruby disk/DB/network named within a few points of 70/83/99%.
 
-### Step 4 — Build: x86_64 and version (1.5 d)
+### Step 4 — Build: x86_64 and version — **done** (NOTES "Step 4"; x86 builds, not yet run on an x86 kernel)
 
 1. **x86_64 eBPF:** add an x86 `vmlinux.h` (on an x86 BTF kernel: `bpftool btf dump file /sys/kernel/btf/vmlinux format c`), one per arch (`collector/bpf/arm64/`, `collector/bpf/x86/`); change `probes.go:23-24` so `bpf2go` builds both targets with the matching include path. Check `BPF_KPROBE` / `BPF_KRETPROBE` compile for both.
 2. **`-version`:** `var version = "dev"` + a `-version` flag in `main.go`; `-ldflags "-X main.version=$VERSION"` in the Dockerfile.

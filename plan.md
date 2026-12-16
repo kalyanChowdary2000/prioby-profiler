@@ -234,7 +234,7 @@ Also required (tested, NOTES Phase 9): `pid: host`, `cgroup: host`, `/sys/kernel
 | Dimension | Supported (tested) | Documented, not tested | Not supported / gap |
 |---|---|---|---|
 | Kernel | Linux 7.0 | ≥ 5.10 with BTF (the probes use CO-RE, `vmlinux.h`). The collector does not check the version (NOTES) | < 5.10; no BTF |
-| Architecture | arm64 | x86_64 (P9) | others |
+| Architecture | arm64 | x86_64: image builds (Step 4), not run on an x86 kernel yet (P9) | others |
 | Parca server | v0.30.1 | other versions | — |
 | parca-agent | v0.52.1 alongside. **Required** for CPU, off-CPU, and native (Rust/C) names: the server symbolizes them from the agent's debuginfo upload (NOTES Phase 6 + 7) | other versions | collector without the agent: native frames unnamed |
 | Privileges | six capabilities, `pid: host`, `cgroup: host`, `/sys/kernel/debug`; no `--privileged` | — | missing `CHECKPOINT_RESTORE`: the collector refuses to start |
@@ -655,7 +655,7 @@ Then rebuild the results page from the latest judge run; ensure the
 
 ### Phase P9 — Deploy and measure overhead
 
-**Status: done on Docker Desktop** (NOTES Phase 9): `deploy/compose.lab.yml` (today `companion/compose.yml`) deploy and rollback, the six capabilities, `-ping` healthcheck, `probe … attached` / `failed` log lines, measured overhead (§1.4). **Left:** a real node, and a DaemonSet or systemd unit. **This phase also owns x86_64 and a second kernel** (§11): at least one real node is x86_64 with a kernel other than 7.0.
+**Status: done on Docker Desktop** (NOTES Phase 9): `deploy/compose.lab.yml` deploy and rollback, the six capabilities, `-ping` healthcheck, `probe … attached` / `failed` log lines, measured overhead (§1.4). **Left:** a real node, and a DaemonSet or systemd unit. **This phase also owns x86_64 and a second kernel** (§11): at least one real node is x86_64 with a kernel other than 7.0.
 
 **Prompt:**
 
@@ -846,7 +846,7 @@ Applies once P4 has vendored the profiler into `third_party/opentelemetry-ebpf-p
 
 | Item | Status | Next action |
 |---|---|---|
-| x86_64 test | Not tested (arm64 only) | Owned by P9 |
+| x86_64 test | Builds (multi-arch image, x86 eBPF objects from `collector/bpf/x86/vmlinux.h`); not run on an x86 kernel | Owned by P9 |
 | Second kernel (not 7.0) | Not tested | Owned by P9 |
 | Real-node overhead | Docker Desktop only | Phase P9 |
 | Internal vs customer-facing | **Decided: customer-facing** (D16) | Obligations now apply: P10 |
