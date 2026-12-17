@@ -68,7 +68,7 @@ flowchart LR
     you(["You, in a browser"]) --> ui
 ```
 
-`deploy/compose.yml` starts the agent, the collector and the page (Compose project `prioby`). With `--profile parca` it also starts a Parca server for trying it out; its data is lost when the container is removed.
+`deploy/compose.yml` starts the agent, the collector and the page (Compose project `prioby`). With `--profile parca` it also starts a Parca server for trying it out. That server keeps profiles in memory only (Parca's default, 512 MiB): they are lost when the container stops or restarts, and the oldest are dropped when the memory is full, so a busy host keeps minutes of data, not days. For longer history, use your own Parca server ([existing Parca](existing-parca.md)).
 
 ### Install
 
