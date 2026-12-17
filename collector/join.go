@@ -54,6 +54,12 @@ func (j *joiner) addDur(id, dur uint64, dport uint16, now time.Time) (half, bool
 	return half{}, false
 }
 
+func (j *joiner) unjoined() uint64 {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.dropped
+}
+
 // expire forgets halves older than ttl (a lost trace, or a round still open).
 func (j *joiner) expire(now time.Time, ttl time.Duration) {
 	j.mu.Lock()

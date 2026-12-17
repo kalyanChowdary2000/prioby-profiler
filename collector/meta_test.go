@@ -1,0 +1,105 @@
+package main
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func timeDur(ns int64) time.Duration { return time.Duration(ns) }
+
+func TestDockerSource(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "docker.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/containers/json" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`[{"Id":"abc","Names":["/shop"],"Labels":{"org.opencontainers.image.version":"1.4.2"}},{"Id":"def","Names":["/db"],"Labels":{}}]`))
+	}))
+	srv.Listener = ln
+	srv.Start()
+	defer srv.Close()
+
+	mc := newMetaCache(newDockerSource(sock))
+	ss := []series{{labels: map[string]string{"container_id": "abc"}}, {labels: map[string]string{"container_id": "def"}}, {labels: map[string]string{}}}
+	addLabels(context.Background(), ss, "node-1", mc)
+	if l := ss[0].labels; l["container"] != "shop" || l["version"] != "1.4.2" || l["node"] != "node-1" {
+		t.Errorf("abc: %v", l)
+	}
+	if l := ss[1].labels; l["container"] != "db" || l["version"] != "" {
+		t.Errorf("def: %v", l)
+	}
+	if l := ss[2].labels; len(l) != 1 || l["node"] != "node-1" {
+		t.Errorf("no container: %v", l)
+	}
+}
+
+type countSource struct {
+	n int
+	m map[string]map[string]string
+}
+
+func (c *countSource) list(context.Context) (map[string]map[string]string, error) {
+	c.n++
+	return c.m, nil
+}
+
+func TestMetaCacheRateLimit(t *testing.T) {
+	src := &countSource{m: map[string]map[string]string{"a": {"container": "x"}}}
+	mc := newMetaCache(src)
+	now := time.Unix(1000, 0)
+	mc.now = func() time.Time { return now }
+	ctx := context.Background()
+	mc.labels(ctx, "a")
+	mc.labels(ctx, "a")       // cached
+	mc.labels(ctx, "unknown") // within 15 s: not asked again
+	if src.n != 1 {
+		t.Fatalf("asked %d times", src.n)
+	}
+	now = now.Add(16 * time.Second)
+	mc.labels(ctx, "unknown")
+	if src.n != 2 {
+		t.Fatalf("asked %d times after 16 s", src.n)
+	}
+	if mc.labels(ctx, "") != nil || (*metaCache)(nil).labels(ctx, "a") != nil {
+		t.Fatal("empty id or no cache must give nil")
+	}
+}
+
+func TestKubeSource(t *testing.T) {
+	var gotAuth, gotQuery string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth, gotQuery = r.Header.Get("Authorization"), r.URL.Query().Get("fieldSelector")
+		w.Write([]byte(`{"items":[{"metadata":{"name":"shop-7d9","namespace":"prod","labels":{"app.kubernetes.io/version":"2.0"}},
+		  "status":{"containerStatuses":[{"name":"app","containerID":"containerd://c1"},{"name":"waiting","containerID":""}],
+		  "initContainerStatuses":[{"name":"init","containerID":"cri-o://c2"}]}}]}`))
+	}))
+	defer srv.Close()
+	tok := filepath.Join(t.TempDir(), "token")
+	if err := writeFile(tok, "secret\n"); err != nil {
+		t.Fatal(err)
+	}
+	k := &kubeSource{c: srv.Client(), api: srv.URL, node: "n1", tokenFile: tok}
+	m, err := k.list(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAuth != "Bearer secret" || gotQuery != "spec.nodeName=n1" {
+		t.Errorf("auth %q query %q", gotAuth, gotQuery)
+	}
+	if l := m["c1"]; l["namespace"] != "prod" || l["pod"] != "shop-7d9" || l["container"] != "app" || l["version"] != "2.0" {
+		t.Errorf("c1: %v", l)
+	}
+	if m["c2"]["container"] != "init" || len(m) != 2 {
+		t.Errorf("all: %v", m)
+	}
+}

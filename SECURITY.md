@@ -15,14 +15,19 @@
 | `cgroup: host` | Read container IDs from `/proc/<pid>/cgroup` |
 | `/sys/kernel/debug` | tracefs, for the `sched_process_free` tracepoint |
 | `/sys/fs/cgroup` (read-only) | Container IDs |
+| `/var/run/docker.sock` (read-only mount, optional) | Container names and the `version` label (`GET /containers/json` only). The Docker API is root-equivalent whatever the mount mode; leave the mount out and these labels are left out. On Kubernetes, the API with read-only access to pods instead (`deploy/kubernetes/prioby.yaml`) |
 
-Kernel: Linux 5.10 or newer with BTF (`/sys/kernel/btf/vmlinux`). Tested on 7.0 (arm64). The collector does not check the version.
+Kernel: Linux 5.10 or newer with BTF (`/sys/kernel/btf/vmlinux`). Tested on 7.0 (arm64). The collector checks the kernel, BTF, tracefs, the host PID namespace and its capabilities at start and exits with code 1 if one is missing (`prioby -check` prints the report).
+
+## The stock Parca agent
+
+The one-command install (`deploy/compose.yml`) also runs the stock `parca-agent` as Parca documents it: `privileged: true`, the host's PIDs, and the Docker socket (container names and labels). Those rights are the agent's, not prioby's; review them as you would any Parca install.
 
 ## What it sends
 
-Profiles only, to the Parca server given by `-server`, over HTTP: `POST /api/profiles/writeraw`. Labels: `comm`, `pid`, `container_id`, `dport`. Stacks hold function names from your processes. No request data, arguments or payloads are read.
+Profiles only, to the Parca server given by `-server`, over HTTP or HTTPS: `POST /api/profiles/writeraw`. Labels: `comm`, `pid`, `node`, `container_id`, `dport`, and with container labels on `container`, `version` (Kubernetes: also `namespace`, `pod`). Stacks hold function names, source file paths and line numbers from your processes. No SQL text, request data, arguments or payloads are read.
 
-**Parca's WriteRaw endpoint has no authentication.** Anyone who can reach the Parca server can write profiles to it. Keep the Parca server on a private network.
+**Parca's WriteRaw endpoint has no authentication.** Anyone who can reach the Parca server can write profiles to it. Keep the Parca server on a private network, or put a proxy in front of it that checks a token: prioby sends `PRIOBY_TOKEN` as `Authorization: Bearer <token>`, and so do the SDKs. The try-it server of `deploy/compose.yml` listens on 127.0.0.1 only.
 
 ## Reporting a vulnerability
 

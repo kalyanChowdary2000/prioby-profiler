@@ -6,6 +6,7 @@ docs
 deploy
 scripts
 *.md
+!GPL-SOURCE.md
 collector/fsync_*.go
 collector/fsync_*.o
 collector/net_*.go

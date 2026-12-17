@@ -36,10 +36,12 @@ type callCounter struct {
 	seen  map[string]bool      // files already searched (fileID)
 	last  map[callKey]uint64   // map value at the previous flush
 	agg   *agg
+	found []bool // per name: seen in some executable
+	told  bool   // names never found were reported once
 }
 
 func newCallCounter(names []string) (*callCounter, error) {
-	c := &callCounter{names: names, links: map[string]link.Link{}, seen: map[string]bool{}, last: map[callKey]uint64{}, agg: newAgg("prioby_calls", "calls", "count")}
+	c := &callCounter{names: names, links: map[string]link.Link{}, seen: map[string]bool{}, last: map[callKey]uint64{}, agg: newAgg("prioby_calls", "calls", "count"), found: make([]bool, len(names))}
 	if err := loadCallsObjects(&c.objs, nil); err != nil {
 		return nil, fmt.Errorf("load calls: %w", err)
 	}
@@ -109,7 +111,18 @@ func (c *callCounter) scan() {
 			continue
 		}
 		c.links[id] = l
+		for _, i := range syms {
+			c.found[i] = true
+		}
 		logf("calls: counting %v in %s (file %s)", names, exe, id)
+	}
+	if !c.told {
+		c.told = true
+		for i, ok := range c.found {
+			if !ok {
+				logf("calls: no running program has a function %q yet; counting starts when one does (use the name Parca shows; small functions may be inlined and have no symbol)", c.names[i])
+			}
+		}
 	}
 	for id, l := range c.links {
 		if !live[id] {

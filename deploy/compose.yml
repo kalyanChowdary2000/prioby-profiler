@@ -14,6 +14,9 @@
 #   CPU_HZ          agent CPU samples per second                default 19
 #   PRIOBY_CALLS    native functions to count, comma-separated  default none (docs/install.md, -calls)
 #   PARCA_PORT      host port of the --profile parca server     default 7070
+#   PARCA_BIND      host address that port listens on           default 127.0.0.1 (this machine only; the
+#                   server has no login, so open it wider only on a private network)
+#   PRIOBY_TOKEN    bearer token sent with every write, for a proxy in front of Parca   default none
 # Needs Linux >= 5.10 with BTF (/sys/kernel/btf/vmlinux). The image is built from this repository until it is published.
 name: prioby
 
@@ -36,13 +39,16 @@ services:
       - /sys/fs/bpf:/sys/fs/bpf
       - /sys/fs/cgroup:/sys/fs/cgroup:ro
       - /lib/modules:/lib/modules:ro
-      - /run:/run # docker socket: container names and labels
+      - /var/run/docker.sock:/var/run/docker.sock # container names and labels (the Docker API is root-equivalent: SECURITY.md)
     restart: unless-stopped
 
   prioby:
     build: { context: .., dockerfile: collector/Dockerfile }
     image: prioby:local
     command: ["-server", "http://${PARCA:-parca:7070}", "-fsync", "-net", "-calls=${PRIOBY_CALLS:-}"]
+    environment:
+      NODE_NAME: ${NODE_NAME:-docker-host} # the same node label as the agent
+      PRIOBY_TOKEN: ${PRIOBY_TOKEN:-}
     pid: host
     cgroup: host
     # Six capabilities, no --privileged (SECURITY.md). CHECKPOINT_RESTORE: without it Java, .NET and Python frames stay unnamed.
@@ -50,6 +56,9 @@ services:
     volumes:
       - /sys/kernel/debug:/sys/kernel/debug
       - /sys/fs/cgroup:/sys/fs/cgroup:ro
+      # container name and version labels, like the agent's; read-only use (GET /containers/json), but
+      # the socket itself is root-equivalent: remove this line and the labels are left out (SECURITY.md)
+      - /var/run/docker.sock:/var/run/docker.sock:ro
     healthcheck: # writes one tiny fireweave_ping profile: proves the write path to Parca
       test: ["CMD", "/prioby", "-server", "http://${PARCA:-parca:7070}", "-ping"]
       interval: 5m
@@ -63,7 +72,7 @@ services:
     profiles: [parca]
     image: ghcr.io/parca-dev/parca:v0.30.1
     command: [/parca, --http-address=:7070, --config-path=/etc/parca/parca.yaml]
-    ports: ["${PARCA_PORT:-7070}:7070"]
+    ports: ["${PARCA_BIND:-127.0.0.1}:${PARCA_PORT:-7070}:7070"]
     volumes:
       - ./parca.yaml:/etc/parca/parca.yaml:ro
     restart: unless-stopped

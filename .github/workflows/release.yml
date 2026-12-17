@@ -54,7 +54,9 @@ jobs:
           context: .
           file: collector/Dockerfile
           platforms: linux/amd64,linux/arm64
-          build-args: VERSION=${{ github.ref_name }}
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            REVISION=${{ github.sha }}
           push: true
           sbom: true
           provenance: mode=max

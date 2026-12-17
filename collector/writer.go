@@ -13,8 +13,9 @@ import (
 )
 
 // writeRaw sends profiles to Parca's ProfileStoreService.WriteRaw through the HTTP
-// gateway (POST /api/profiles/writeraw). The server has no auth on this endpoint.
-func writeRaw(ctx context.Context, server string, ss []series) error {
+// gateway (POST /api/profiles/writeraw). Parca itself has no auth on this endpoint; token, when
+// set (PRIOBY_TOKEN), is sent as a bearer token for a proxy in front of it.
+func writeRaw(ctx context.Context, server, token string, ss []series) error {
 	type label struct {
 		Name  string `json:"name"`
 		Value string `json:"value"`
@@ -58,6 +59,9 @@ func writeRaw(ctx context.Context, server string, ss []series) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err
@@ -68,4 +72,36 @@ func writeRaw(ctx context.Context, server string, ss []series) error {
 		return fmt.Errorf("writeraw: %s: %s", resp.Status, msg)
 	}
 	return nil
+}
+
+// sender writes each flush window in order and keeps the windows that failed, so a Parca
+// restart or a network blip loses nothing; past max windows the oldest is dropped (counted).
+type sender struct {
+	server, token string
+	max           int
+	pending       [][]series
+	m             *metrics
+}
+
+func (s *sender) send(ctx context.Context, ss []series) {
+	if len(ss) > 0 {
+		s.pending = append(s.pending, ss)
+	}
+	for len(s.pending) > 0 {
+		w := s.pending[0]
+		if err := writeRaw(ctx, s.server, s.token, w); err != nil {
+			s.m.writeErrors.Add(1)
+			logf("write: %v (%d windows kept, retried at the next flush)", err, len(s.pending))
+			break
+		}
+		s.m.seriesWritten.Add(uint64(len(w)))
+		s.m.lastWrite.Store(time.Now().Unix())
+		s.pending = s.pending[1:]
+	}
+	if n := len(s.pending) - s.max; n > 0 {
+		s.pending = s.pending[n:]
+		s.m.windowsDropped.Add(uint64(n))
+		logf("write: Parca unreachable; dropped the oldest window (%d kept)", s.max)
+	}
+	s.m.pendingWindows.Store(int64(len(s.pending)))
 }

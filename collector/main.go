@@ -8,9 +8,9 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -61,45 +61,145 @@ func (noExec) ReportExecutable(*reporter.ExecutableMetadata) {}
 // version is set at build time: -ldflags "-X main.version=v0.1.0".
 var version = "dev"
 
-func main() {
-	server := flag.String("server", "http://parca:7070", "Parca server base URL (WriteRaw over the HTTP gateway)")
+func main() { os.Exit(run()) }
+
+// config is the validated command line.
+type config struct {
+	server, node, meta, metricsAddr, token string
+	calls                                  []string
+	every                                  time.Duration
+}
+
+// validate checks the flags before anything loads, so a typo fails at once with a clear message.
+func validate(server, callNames string, every time.Duration) ([]string, error) {
+	u, err := url.Parse(server)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("-server %q: want a URL like http://parca:7070", server)
+	}
+	if every < time.Second || every > 10*time.Minute {
+		return nil, fmt.Errorf("-flush %v: want between 1s and 10m", every)
+	}
+	var calls []string
+	if callNames != "" {
+		for _, n := range strings.Split(callNames, ",") {
+			n = strings.TrimSpace(n)
+			if n == "" || strings.ContainsAny(n, " \t") {
+				return nil, fmt.Errorf("-calls %q: want function names separated by commas, e.g. main.scoreOrders,score_orders", callNames)
+			}
+			calls = append(calls, n)
+		}
+	}
+	return calls, nil
+}
+
+func defaultNode() string {
+	if n := os.Getenv("NODE_NAME"); n != "" {
+		return n
+	}
+	h, _ := os.Hostname()
+	return h
+}
+
+func run() int {
+	server := flag.String("server", "http://parca:7070", "Parca server base URL (WriteRaw over the HTTP gateway); env PRIOBY_TOKEN, if set, is sent as a bearer token")
 	doFsync := flag.Bool("fsync", false, "enable the fsync probe (profile fireweave_fsync)")
 	doNet := flag.Bool("net", false, "enable the outgoing-TCP round probe (profile fireweave_net)")
 	callNames := flag.String("calls", "", "count calls of these native functions, comma-separated, named as Parca shows them (e.g. main.scoreOrders, score_orders); uprobes, kernel >= 6.6 (profile prioby_calls)")
 	every := flag.Duration("flush", 10*time.Second, "how often profiles are written to Parca")
+	node := flag.String("node", defaultNode(), "node label on every profile (default: env NODE_NAME, else the host name)")
+	meta := flag.String("meta", "auto", "container name and version labels from: auto, docker (the Docker socket), kubernetes (the API, this node's pods) or off")
+	metricsAddr := flag.String("metrics", "", "serve operator metrics on this address, e.g. :9464 (path /metrics); empty = off")
+	doCheck := flag.Bool("check", false, "print what this host supports and exit (0 = ready, 1 = something required is missing)")
 	ping := flag.Bool("ping", false, "write one synthetic profile to the server and exit (health check)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version)
-		return
+		return 0
 	}
+	calls, err := validate(*server, *callNames, *every)
+	if err != nil {
+		logf("%v", err)
+		return 2
+	}
+	token := os.Getenv("PRIOBY_TOKEN")
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if *ping {
+	pingServer := func() error {
 		a := newAgg("fireweave_ping", "wait", "nanoseconds")
 		a.add(seriesKey{Comm: "prioby", PID: int64(os.Getpid())}, []frame{{Fn: "ping"}}, 1)
-		if err := writeRaw(ctx, *server, a.flush(time.Now(), time.Second)); err != nil {
+		return writeRaw(ctx, *server, token, a.flush(time.Now(), time.Second))
+	}
+	if *ping {
+		if err := pingServer(); err != nil {
 			logf("ping failed: %v", err)
-			os.Exit(1)
+			return 1
 		}
 		logf("ping ok")
-		return
-	}
-	if !*doFsync && !*doNet && *callNames == "" {
-		logf("nothing to do: pass -fsync, -net and/or -calls")
-		os.Exit(2)
+		return 0
 	}
 
-	// Without map_files access the tracer runs but Java/.NET/Python frames stay unnamed, with no error.
-	if st, err := os.ReadFile("/proc/self/status"); err == nil && !hasCap(string(st), capCheckpointRestore) && !hasCap(string(st), capSysAdmin) {
-		logf("missing CAP_CHECKPOINT_RESTORE (or CAP_SYS_ADMIN on kernels before 5.9): Java, .NET and Python frames would stay unnamed")
-		os.Exit(1)
+	h := readHost()
+	if *doCheck {
+		say := func(l string) { fmt.Println(l) }
+		say("prioby " + version)
+		good := report(hostChecks(h, len(calls) > 0), say)
+		if err := pingServer(); err != nil {
+			say("FAIL  Parca server " + *server + ": " + err.Error())
+			good = false
+		} else {
+			say("ok    Parca server " + *server)
+		}
+		mc, how, err := newMeta(*meta, *node)
+		switch {
+		case err != nil:
+			say("FAIL  container labels: " + err.Error())
+			good = false
+		case mc == nil:
+			say("info  container labels: " + how)
+		default:
+			if l, err := mc.src.list(ctx); err != nil {
+				say("warn  container labels: " + how + ": " + err.Error())
+			} else {
+				say(fmt.Sprintf("ok    container labels: %s: %d containers", how, len(l)))
+			}
+		}
+		say("info  node label: " + *node)
+		if !good {
+			return 1
+		}
+		return 0
 	}
+	if !*doFsync && !*doNet && len(calls) == 0 {
+		logf("nothing to do: pass -fsync, -net and/or -calls")
+		return 2
+	}
+	cs := hostChecks(h, len(calls) > 0)
+	if !report(cs, func(l string) {
+		if !strings.HasPrefix(l, "ok") {
+			logf("%s", l)
+		}
+	}) {
+		logf("this host cannot run prioby (see FAIL above; prioby -check prints the full report)")
+		return 1
+	}
+	if len(calls) > 0 && h.uprobeMulti != nil {
+		calls = nil // warned above
+	}
+	mc, how, err := newMeta(*meta, *node)
+	if err != nil {
+		logf("%v", err)
+		return 2
+	}
+	logf("prioby %s: node %q, container labels %s", version, *node, how)
 
 	r := &traceReporter{fs: newAgg("fireweave_fsync", "fsync_wait", "nanoseconds"), net: newAgg("fireweave_net", "net_wait", "nanoseconds"), j: newJoiner(), fr: newFrameStats()}
+	m := &metrics{traces: r.traces.Load, unjoined: r.j.unjoined}
+	if *metricsAddr != "" {
+		m.serve(*metricsAddr)
+	}
 
 	times.StartRealtimeSync(ctx, 3*time.Minute)
 	interp := interpreterconfig.AllInterpreters() // Go is symbolized in-process from gopclntab
@@ -119,13 +219,16 @@ func main() {
 	})
 	if err != nil {
 		logf("load tracer: %v", err)
-		os.Exit(1)
+		if strings.Contains(err.Error(), "system analysis request was not handled") {
+			logf("this happens when the node's PIDs are not the kernel's own: kind, k3d, minikube with the Docker driver, Docker in Docker; the stock Parca agent fails the same way. Run on a real host or VM")
+		}
+		return 1
 	}
 	defer trc.Close()
 	trc.StartPIDEventProcessor(ctx)
 	if err := trc.AttachSchedMonitor(); err != nil {
 		logf("sched monitor: %v", err)
-		os.Exit(1)
+		return 1
 	}
 
 	var probes []*extProbe
@@ -144,17 +247,17 @@ func main() {
 	for _, p := range probes {
 		if err := trc.Enable(ctx, p); err != nil {
 			logf("probe %s failed: %v", p.meta.SampleTypes[0].Type, err)
-			os.Exit(1)
+			return 1
 		}
 		defer p.Unload()
 		logf("probe %s attached", p.meta.SampleTypes[0].Type)
 	}
 
 	var cc *callCounter
-	if *callNames != "" {
-		if cc, err = newCallCounter(strings.Split(*callNames, ",")); err != nil {
+	if len(calls) > 0 {
+		if cc, err = newCallCounter(calls); err != nil {
 			logf("calls: %v", err)
-			os.Exit(1)
+			return 1
 		}
 		defer cc.Close()
 		cc.scan()
@@ -163,9 +266,11 @@ func main() {
 	traceCh := make(chan *libpf.EbpfTrace)
 	if err := trc.StartMapMonitors(ctx, traceCh); err != nil {
 		logf("map monitors: %v", err)
-		os.Exit(1)
+		return 1
 	}
 
+	// shortcut: 30 windows (5 min at -flush 10s) kept in memory while Parca is down; make it a flag if users need longer.
+	snd := &sender{server: *server, token: token, max: 30, m: m}
 	go func() {
 		t := time.NewTicker(*every)
 		defer t.Stop()
@@ -181,10 +286,9 @@ func main() {
 					ss = append(ss, cc.flush(last, now.Sub(last))...)
 					cc.scan() // executables started since the last flush
 				}
-				if err := writeRaw(ctx, *server, ss); err != nil {
-					logf("write: %v", err)
-				}
-				logf("flushed %d series; traces=%d unjoined=%d", len(ss), r.traces.Load(), r.j.dropped)
+				addLabels(ctx, ss, *node, mc)
+				snd.send(ctx, ss)
+				logf("flushed %d series; traces=%d unjoined=%d", len(ss), r.traces.Load(), r.j.unjoined())
 				last = now
 				if now.Sub(lastStats) >= time.Minute {
 					logf("frames (type=total/unnamed; native names come from the server): %s", r.fr.summary())
@@ -202,25 +306,9 @@ func main() {
 			}
 		case <-trc.Done():
 			logf("tracer stopped: unrecoverable error")
-			return
+			return 1 // non-zero, so restart: on-failure / Kubernetes restart it
 		case <-ctx.Done():
-			return
+			return 0
 		}
 	}
-}
-
-const (
-	capSysAdmin          = 21
-	capCheckpointRestore = 40
-)
-
-// hasCap reports whether the CapEff line of a /proc/<pid>/status text has the capability bit set.
-func hasCap(status string, bit uint) bool {
-	for _, l := range strings.Split(status, "\n") {
-		if v, ok := strings.CutPrefix(l, "CapEff:"); ok {
-			n, err := strconv.ParseUint(strings.TrimSpace(v), 16, 64)
-			return err == nil && n&(1<<bit) != 0
-		}
-	}
-	return false
 }

@@ -9,7 +9,8 @@ services:
     build: { context: .., dockerfile: collector/Dockerfile }
     image: prioby
     container_name: prioby
-    command: ["-server", "http://parca:7070", "-fsync", "-net", "-calls=${PRIOBY_CALLS:-}"] # -calls: native functions to count (P3), empty = off
+    command: ["-server", "http://parca:7070", "-fsync", "-net", "-calls=${PRIOBY_CALLS:-}", "-metrics", ":9464"] # -calls: native functions to count (P3), empty = off
+    environment: { NODE_NAME: "${NODE_NAME:-docker-desktop}" } # same node label as the lab agent (lab/parca/compose.yml)
     pid: host       # sees every process on the host, like parca-agent
     cgroup: host    # container IDs come from /proc/<pid>/cgroup
     # SYSLOG: kallsyms addresses. CHECKPOINT_RESTORE: /proc/<pid>/map_files, without which the
@@ -18,6 +19,7 @@ services:
     volumes:
       - /sys/kernel/debug:/sys/kernel/debug     # tracefs for the sched_process_free tracepoint
       - /sys/fs/cgroup:/sys/fs/cgroup:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro # container name and version labels (-meta auto)
     restart: unless-stopped
     healthcheck: # writes one tiny fireweave_ping profile: proves the Parca write path works
       test: ["CMD", "/prioby", "-server", "http://parca:7070", "-ping"]
