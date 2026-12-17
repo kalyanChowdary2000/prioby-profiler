@@ -615,3 +615,23 @@ The two off runs differ by 12% between themselves, so at ~800 calls/s of a ~9 ms
 
 - **Regression check:** `fw-judge.mjs --targets go-plain,rust --seconds 30` after the change (`fw-2026-12-16T15-22-01-923Z.json`): every collector and stock-Parca verdict equals `fw-2026-12-16T11-08-52-829Z.json`.
 - **Gate (P3):** "lab Rust app shows `scoreOrders` with calls/count in Parca" — **not met: the function has no symbol in the Rust release build.** Met for Go `main.scoreOrders` (counts equal `/stats`); compare script prints CPU per call for two windows; probe cost reported. Counting Rust `score_orders` needs an app change (`#[inline(never)]`, untested) or a different technique; owner decision.
+
+## Data inventory of two example apps (2026-12-17)
+
+Question: do we collect all the data from an app? `lab/tool-matrix/inventory.mjs` lists, for each app of a judge run, every profile type in Parca with data for it (agent `container`, collector/SDK `container_id`, Parca scrape `job`), its `version`, and what each type records through each of the app's functions, next to `/stats`. Run: both apps deployed as `v2`, collector with `-calls` on the five Go functions, `fw-judge.mjs --targets go-plain,node-sdk --seconds 45`, all kinds (`fw-2026-12-17T02-53-45-873Z.json`, `inventory-2026-12-17T02-53-45-873Z.json`). Verdicts equal the earlier runs.
+
+| App, function (problem) | `/stats` | Recorded | Missing |
+|---|---|---|---|
+| Go `scoreOrders` (CPU) | 2,238 calls | agent CPU 11.4 s; `prioby_calls` 2,238 | — |
+| Go `renderCatalogRows` (memory) | 2,177 calls | Go pprof scrape: 7.7 GB allocated, 474 MB in use; calls 2,177 | — |
+| Go `saveReceiptSync` (disk) | 2,185 calls, 1,873 ms | `fireweave_fsync` 2,184 calls, 1,759 ms; calls 2,186 | — |
+| Go `listProducts` (DB) | 3,672 calls, 113,788 ms | `fireweave_net` 113,417 ms (3,730 sends); calls 3,672 | — |
+| Go `getShippingQuote` (HTTP) | 3,680 calls, 224,130 ms | calls 3,681; Go's own block profile (scrape) | **wait time per function from Prioby** (Go network, D23: per app only) |
+| Node `scoreOrders` (CPU) | 1,739 calls | agent CPU 18.3 s | call count (JS: not built) |
+| Node `renderCatalogRows` (memory) | 1,658 calls | SDK `prioby_memory` 829 MB (95%) | call count |
+| Node `saveReceiptSync` (disk) | 1,702 calls, 1,472 ms | `fireweave_fsync` 1,702 calls, 1,355 ms | call count |
+| Node `listProducts` (DB) | 2,848 calls, 102,104 ms | SDK `prioby_async` 2,848 calls, 102,021 ms | — (collector: per app only) |
+| Node `getShippingQuote` (HTTP) | 2,917 calls, 195,357 ms | SDK `prioby_async` 2,917 calls, 195,119 ms | — (collector: per app only) |
+
+- `version="v2"` is on the agent's types and the SDK's types; the collector's types have `container_id` only and get the version through the agent (compare script).
+- The Node app's `fireweave_net` includes `dport=7070`: the SDK's own uploads to Parca, timed as app network waits.

@@ -21,7 +21,8 @@ services:
     image: node-node
     container_name: tm-node-sdk
     command: ["sh", "-c", "exec node ${NODE_SDK_FLAGS-} --require /sdk/index.cjs src/server.ts"]
-    environment: { PRIOBY_SDK_ENABLED: "1", PRIOBY_SERVER: "http://host.docker.internal:7070" }
+    environment: { PRIOBY_SDK_ENABLED: "1", PRIOBY_SERVER: "http://host.docker.internal:7070", PRIOBY_VERSION: "${APP_VERSION:-}" }
+    labels: { org.opencontainers.image.version: "${APP_VERSION:-dev}" } # the app's build; the Parca agent relabels it to `version` (P2)
     volumes: ["../../../../sdk/node:/sdk:ro"]
     networks: [toolmatrix]
 networks:

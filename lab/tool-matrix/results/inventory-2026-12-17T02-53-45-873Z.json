@@ -1,0 +1,587 @@
+{
+  "file": "results/fw-2026-12-17T02-53-45-873Z.json",
+  "apps": [
+    {
+      "name": "go-plain",
+      "container": "tm-go-plain",
+      "present": [
+        {
+          "type": "memory:alloc_space:bytes:space:bytes",
+          "sel": "job=\"tm-go-plain\"",
+          "total": 8828957034,
+          "labels": {
+            "version": [],
+            "container_id": [],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "parca_agent:wallclock:nanoseconds:samples:count:delta",
+          "sel": "container=\"tm-go-plain\"",
+          "total": 621559374227,
+          "labels": {
+            "version": [
+              "v2"
+            ],
+            "container_id": [
+              "f865242712eb3456501c2de0139bc13685dbd3f6ea65b2e93238e6bbe5a86413"
+            ],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "parca_agent:wallclock:nanoseconds:samples:count:delta",
+          "sel": "container_id=\"f865242712eb3456501c2de0139bc13685dbd3f6ea65b2e93238e6bbe5a86413\"",
+          "total": 621559374227,
+          "labels": {
+            "version": [
+              "v2"
+            ],
+            "container_id": [
+              "f865242712eb3456501c2de0139bc13685dbd3f6ea65b2e93238e6bbe5a86413"
+            ],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "process_cpu:cpu:nanoseconds:cpu:nanoseconds:delta",
+          "sel": "job=\"tm-go-plain\"",
+          "total": 19870000000,
+          "labels": {
+            "version": [],
+            "container_id": [],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "process_cpu:samples:count:cpu:nanoseconds:delta",
+          "sel": "job=\"tm-go-plain\"",
+          "total": 19870000000,
+          "labels": {
+            "version": [],
+            "container_id": [],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "fireweave_net:calls:count:calls:count:delta",
+          "sel": "container_id=\"f865242712eb3456501c2de0139bc13685dbd3f6ea65b2e93238e6bbe5a86413\"",
+          "total": 7407,
+          "labels": {
+            "version": [],
+            "container_id": [
+              "f865242712eb3456501c2de0139bc13685dbd3f6ea65b2e93238e6bbe5a86413"
+            ],
+            "kind": [],
+            "dport": [
+              "5432",
+              "8080"
+            ]
+          }
+        },
+        {
+          "type": "fireweave_net:net_wait:nanoseconds:calls:count:delta",
+          "sel": "container_id=\"f865242712eb3456501c2de0139bc13685dbd3f6ea65b2e93238e6bbe5a86413\"",
+          "total": 336559003574,
+          "labels": {
+            "version": [],
+            "container_id": [
+              "f865242712eb3456501c2de0139bc13685dbd3f6ea65b2e93238e6bbe5a86413"
+            ],
+            "kind": [],
+            "dport": [
+              "5432",
+              "8080"
+            ]
+          }
+        },
+        {
+          "type": "goroutine:goroutine:count:goroutine:count",
+          "sel": "job=\"tm-go-plain\"",
+          "total": 166,
+          "labels": {
+            "version": [],
+            "container_id": [],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "memory:alloc_objects:count:space:bytes",
+          "sel": "job=\"tm-go-plain\"",
+          "total": 208186351,
+          "labels": {
+            "version": [],
+            "container_id": [],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "memory:inuse_objects:count:space:bytes",
+          "sel": "job=\"tm-go-plain\"",
+          "total": 6381178,
+          "labels": {
+            "version": [],
+            "container_id": [],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "memory:inuse_space:bytes:space:bytes",
+          "sel": "job=\"tm-go-plain\"",
+          "total": 506012390,
+          "labels": {
+            "version": [],
+            "container_id": [],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "mutex:contentions:count:contentions:count",
+          "sel": "job=\"tm-go-plain\"",
+          "total": 2295,
+          "labels": {
+            "version": [],
+            "container_id": [],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "mutex:delay:nanoseconds:contentions:count",
+          "sel": "job=\"tm-go-plain\"",
+          "total": 138518894,
+          "labels": {
+            "version": [],
+            "container_id": [],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "parca_agent:samples:count:cpu:nanoseconds:delta",
+          "sel": "container=\"tm-go-plain\"",
+          "total": 20473683842,
+          "labels": {
+            "version": [
+              "v2"
+            ],
+            "container_id": [
+              "f865242712eb3456501c2de0139bc13685dbd3f6ea65b2e93238e6bbe5a86413"
+            ],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "parca_agent:samples:count:cpu:nanoseconds:delta",
+          "sel": "container_id=\"f865242712eb3456501c2de0139bc13685dbd3f6ea65b2e93238e6bbe5a86413\"",
+          "total": 20473683842,
+          "labels": {
+            "version": [
+              "v2"
+            ],
+            "container_id": [
+              "f865242712eb3456501c2de0139bc13685dbd3f6ea65b2e93238e6bbe5a86413"
+            ],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "block:contentions:count:contentions:count",
+          "sel": "job=\"tm-go-plain\"",
+          "total": 109991,
+          "labels": {
+            "version": [],
+            "container_id": [],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "block:delay:nanoseconds:contentions:count",
+          "sel": "job=\"tm-go-plain\"",
+          "total": 1818073044491,
+          "labels": {
+            "version": [],
+            "container_id": [],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "fireweave_fsync:calls:count:calls:count:delta",
+          "sel": "container_id=\"f865242712eb3456501c2de0139bc13685dbd3f6ea65b2e93238e6bbe5a86413\"",
+          "total": 2184,
+          "labels": {
+            "version": [],
+            "container_id": [
+              "f865242712eb3456501c2de0139bc13685dbd3f6ea65b2e93238e6bbe5a86413"
+            ],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "fireweave_fsync:fsync_wait:nanoseconds:calls:count:delta",
+          "sel": "container_id=\"f865242712eb3456501c2de0139bc13685dbd3f6ea65b2e93238e6bbe5a86413\"",
+          "total": 1758942994,
+          "labels": {
+            "version": [],
+            "container_id": [
+              "f865242712eb3456501c2de0139bc13685dbd3f6ea65b2e93238e6bbe5a86413"
+            ],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "prioby_calls:calls:count:calls:count:delta",
+          "sel": "container_id=\"f865242712eb3456501c2de0139bc13685dbd3f6ea65b2e93238e6bbe5a86413\"",
+          "total": 13954,
+          "labels": {
+            "version": [],
+            "container_id": [
+              "f865242712eb3456501c2de0139bc13685dbd3f6ea65b2e93238e6bbe5a86413"
+            ],
+            "kind": [],
+            "dport": []
+          }
+        }
+      ],
+      "functions": [
+        {
+          "fn": "getShippingQuote",
+          "trueCalls": 3680,
+          "trueMs": 224130,
+          "by": {
+            "memory:alloc_space": "52.4 MB",
+            "parca_agent:wallclock": "0 ms",
+            "process_cpu:cpu": "110 ms",
+            "process_cpu:samples": "110000000",
+            "goroutine:goroutine": "24",
+            "memory:alloc_objects": "1116632",
+            "mutex:contentions": "125",
+            "mutex:delay": "32 ms",
+            "parca_agent:samples": "210526312",
+            "block:contentions": "36658",
+            "block:delay": "690604 ms",
+            "prioby_calls:calls": "3681"
+          }
+        },
+        {
+          "fn": "listProducts",
+          "trueCalls": 3672,
+          "trueMs": 113788,
+          "by": {
+            "memory:alloc_space": "572.6 MB",
+            "parca_agent:wallclock": "2 ms",
+            "process_cpu:cpu": "530 ms",
+            "process_cpu:samples": "530000000",
+            "fireweave_net:calls": "3730",
+            "fireweave_net:net_wait": "113417 ms",
+            "goroutine:goroutine": "13",
+            "memory:alloc_objects": "22449983",
+            "memory:inuse_objects": "5461",
+            "memory:inuse_space": "0.5 MB",
+            "mutex:contentions": "50",
+            "mutex:delay": "1 ms",
+            "parca_agent:samples": "736842092",
+            "block:contentions": "145",
+            "block:delay": "48 ms",
+            "prioby_calls:calls": "3672"
+          }
+        },
+        {
+          "fn": "renderCatalogRows",
+          "trueCalls": 2177,
+          "trueMs": 3725,
+          "by": {
+            "memory:alloc_space": "7713.7 MB",
+            "parca_agent:wallclock": "14 ms",
+            "process_cpu:cpu": "3960 ms",
+            "process_cpu:samples": "3960000000",
+            "goroutine:goroutine": "6",
+            "memory:alloc_objects": "180851907",
+            "memory:inuse_objects": "6128499",
+            "memory:inuse_space": "473.9 MB",
+            "mutex:contentions": "80",
+            "mutex:delay": "2 ms",
+            "parca_agent:samples": "3421052570",
+            "prioby_calls:calls": "2177"
+          }
+        },
+        {
+          "fn": "saveReceiptSync",
+          "trueCalls": 2185,
+          "trueMs": 1873,
+          "by": {
+            "parca_agent:wallclock": "1444 ms",
+            "process_cpu:cpu": "140 ms",
+            "process_cpu:samples": "140000000",
+            "goroutine:goroutine": "4",
+            "parca_agent:samples": "210526312",
+            "fireweave_fsync:calls": "2184",
+            "fireweave_fsync:fsync_wait": "1759 ms",
+            "prioby_calls:calls": "2186"
+          }
+        },
+        {
+          "fn": "scoreOrders",
+          "trueCalls": 2238,
+          "trueMs": 11954,
+          "by": {
+            "parca_agent:wallclock": "6 ms",
+            "process_cpu:cpu": "12630 ms",
+            "process_cpu:samples": "12630000000",
+            "goroutine:goroutine": "4",
+            "parca_agent:samples": "11421052426",
+            "prioby_calls:calls": "2238"
+          }
+        }
+      ]
+    },
+    {
+      "name": "node-sdk",
+      "container": "tm-node-sdk",
+      "present": [
+        {
+          "type": "parca_agent:wallclock:nanoseconds:samples:count:delta",
+          "sel": "container=\"tm-node-sdk\"",
+          "total": 553016672240,
+          "labels": {
+            "version": [
+              "v2"
+            ],
+            "container_id": [
+              "4832c455430bdfaa1a5bc4862b37635f69538c8eff3924e63164f45f57c6bc04"
+            ],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "parca_agent:wallclock:nanoseconds:samples:count:delta",
+          "sel": "container_id=\"4832c455430bdfaa1a5bc4862b37635f69538c8eff3924e63164f45f57c6bc04\"",
+          "total": 553016672240,
+          "labels": {
+            "version": [
+              "v2"
+            ],
+            "container_id": [
+              "4832c455430bdfaa1a5bc4862b37635f69538c8eff3924e63164f45f57c6bc04"
+            ],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "prioby_async:async_wait:nanoseconds:calls:count:delta",
+          "sel": "container_id=\"4832c455430bdfaa1a5bc4862b37635f69538c8eff3924e63164f45f57c6bc04\"",
+          "total": 297228881961,
+          "labels": {
+            "version": [
+              "v2"
+            ],
+            "container_id": [
+              "4832c455430bdfaa1a5bc4862b37635f69538c8eff3924e63164f45f57c6bc04"
+            ],
+            "kind": [
+              "db",
+              "http"
+            ],
+            "dport": []
+          }
+        },
+        {
+          "type": "prioby_async:calls:count:calls:count:delta",
+          "sel": "container_id=\"4832c455430bdfaa1a5bc4862b37635f69538c8eff3924e63164f45f57c6bc04\"",
+          "total": 5779,
+          "labels": {
+            "version": [
+              "v2"
+            ],
+            "container_id": [
+              "4832c455430bdfaa1a5bc4862b37635f69538c8eff3924e63164f45f57c6bc04"
+            ],
+            "kind": [
+              "http",
+              "db"
+            ],
+            "dport": []
+          }
+        },
+        {
+          "type": "prioby_memory:inuse_space:bytes:space:bytes",
+          "sel": "container_id=\"4832c455430bdfaa1a5bc4862b37635f69538c8eff3924e63164f45f57c6bc04\"",
+          "total": 875760224,
+          "labels": {
+            "version": [
+              "v2"
+            ],
+            "container_id": [
+              "4832c455430bdfaa1a5bc4862b37635f69538c8eff3924e63164f45f57c6bc04"
+            ],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "fireweave_net:calls:count:calls:count:delta",
+          "sel": "container_id=\"4832c455430bdfaa1a5bc4862b37635f69538c8eff3924e63164f45f57c6bc04\"",
+          "total": 5799,
+          "labels": {
+            "version": [],
+            "container_id": [
+              "4832c455430bdfaa1a5bc4862b37635f69538c8eff3924e63164f45f57c6bc04"
+            ],
+            "kind": [],
+            "dport": [
+              "5432",
+              "8080",
+              "7070"
+            ]
+          }
+        },
+        {
+          "type": "fireweave_net:net_wait:nanoseconds:calls:count:delta",
+          "sel": "container_id=\"4832c455430bdfaa1a5bc4862b37635f69538c8eff3924e63164f45f57c6bc04\"",
+          "total": 292212724178,
+          "labels": {
+            "version": [],
+            "container_id": [
+              "4832c455430bdfaa1a5bc4862b37635f69538c8eff3924e63164f45f57c6bc04"
+            ],
+            "kind": [],
+            "dport": [
+              "8080",
+              "7070",
+              "5432"
+            ]
+          }
+        },
+        {
+          "type": "parca_agent:samples:count:cpu:nanoseconds:delta",
+          "sel": "container=\"tm-node-sdk\"",
+          "total": 34947367792,
+          "labels": {
+            "version": [
+              "v2"
+            ],
+            "container_id": [
+              "4832c455430bdfaa1a5bc4862b37635f69538c8eff3924e63164f45f57c6bc04"
+            ],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "parca_agent:samples:count:cpu:nanoseconds:delta",
+          "sel": "container_id=\"4832c455430bdfaa1a5bc4862b37635f69538c8eff3924e63164f45f57c6bc04\"",
+          "total": 34947367792,
+          "labels": {
+            "version": [
+              "v2"
+            ],
+            "container_id": [
+              "4832c455430bdfaa1a5bc4862b37635f69538c8eff3924e63164f45f57c6bc04"
+            ],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "fireweave_fsync:calls:count:calls:count:delta",
+          "sel": "container_id=\"4832c455430bdfaa1a5bc4862b37635f69538c8eff3924e63164f45f57c6bc04\"",
+          "total": 1702,
+          "labels": {
+            "version": [],
+            "container_id": [
+              "4832c455430bdfaa1a5bc4862b37635f69538c8eff3924e63164f45f57c6bc04"
+            ],
+            "kind": [],
+            "dport": []
+          }
+        },
+        {
+          "type": "fireweave_fsync:fsync_wait:nanoseconds:calls:count:delta",
+          "sel": "container_id=\"4832c455430bdfaa1a5bc4862b37635f69538c8eff3924e63164f45f57c6bc04\"",
+          "total": 1355058338,
+          "labels": {
+            "version": [],
+            "container_id": [
+              "4832c455430bdfaa1a5bc4862b37635f69538c8eff3924e63164f45f57c6bc04"
+            ],
+            "kind": [],
+            "dport": []
+          }
+        }
+      ],
+      "functions": [
+        {
+          "fn": "scoreOrders",
+          "trueCalls": 1739,
+          "trueMs": 19492,
+          "by": {
+            "parca_agent:wallclock": "8 ms",
+            "parca_agent:samples": "18315789144"
+          }
+        },
+        {
+          "fn": "saveReceiptSync",
+          "trueCalls": 1702,
+          "trueMs": 1472,
+          "by": {
+            "parca_agent:wallclock": "1192 ms",
+            "parca_agent:samples": "263157890",
+            "fireweave_fsync:calls": "1702",
+            "fireweave_fsync:fsync_wait": "1355 ms"
+          }
+        },
+        {
+          "fn": "renderCatalogRows",
+          "trueCalls": 1658,
+          "trueMs": 994,
+          "by": {
+            "parca_agent:wallclock": "0 ms",
+            "prioby_memory:inuse_space": "829.1 MB",
+            "parca_agent:samples": "842105248"
+          }
+        },
+        {
+          "fn": "getShippingQuote",
+          "trueCalls": 2917,
+          "trueMs": 195357,
+          "by": {
+            "parca_agent:wallclock": "5 ms",
+            "prioby_async:async_wait": "195119 ms",
+            "prioby_async:calls": "2917",
+            "prioby_memory:inuse_space": "0.5 MB",
+            "parca_agent:samples": "315789468"
+          }
+        },
+        {
+          "fn": "listProducts",
+          "trueCalls": 2848,
+          "trueMs": 102104,
+          "by": {
+            "parca_agent:wallclock": "1 ms",
+            "prioby_async:async_wait": "102021 ms",
+            "prioby_async:calls": "2848",
+            "prioby_memory:inuse_space": "1.1 MB",
+            "parca_agent:samples": "52631578"
+          }
+        }
+      ]
+    }
+  ]
+}
