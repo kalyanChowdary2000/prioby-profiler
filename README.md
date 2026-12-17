@@ -62,7 +62,7 @@ Stacks are walked by the OTel eBPF profiler's unwinders, so Java, .NET, Python, 
 
 Optional: **`prioby_calls`** (`-calls`) counts every call of the native functions you name (C, Go, Rust; kernel ≥ 6.6), so CPU per call can be computed.
 
-**The Prioby page** (http://localhost:7171 with the Compose file) shows each app's slow functions with calls and time per call, compares two builds with a pass/fail gate, lists the SDK data, and shows each host's collector status; every function links to its flame graph in Parca ([guide](docs/ui.md)). `tools/compare/compare.mjs` compares two builds of one app per function: CPU, share of the app's CPU, waits per call, CPU per call, and SDK data; with `--fail-over` it is a CI/CD gate ([compare guide](docs/compare.md)).
+**The Prioby page** (http://localhost:7171 with the Compose file) shows each app's slow functions with calls and time per call, compares two builds with a pass/fail gate, lists the SDK data, and shows each host's collector status; click a function for its call paths, callers and history, or explore any profile as a flame graph ([guide](docs/ui.md)). `tools/compare/compare.mjs` compares two builds of one app per function: CPU, share of the app's CPU, waits per call, CPU per call, and SDK data; with `--fail-over` it is a CI/CD gate ([compare guide](docs/compare.md)).
 
 ## Quick start
 
@@ -78,9 +78,97 @@ PARCA=10.0.0.5:7070 docker compose -f deploy/compose.yml up -d
 
 This runs the stock Parca agent, the Prioby collector and the Prioby page, already set up. A demo app with known slow functions and a walk-through: [quick start](docs/quickstart.md). Settings and the install without Compose: [install](docs/install.md); Kubernetes: [kubernetes](docs/kubernetes.md); with a Parca you already run: [existing Parca](docs/existing-parca.md). Something wrong: `prioby -check` and [troubleshooting](docs/troubleshooting.md).
 
+## Compared with other tools
+
+We built the same small shop app in 8 languages and planted 5 problems in it, each in one function with a known name. A load generator ran each app for 45 seconds. Then a judge script asked each tool's store which function held the time, and compared the answer with the app's own clock (`/stats`). "The app is slow" does not count: the tool must name the function.
+
+**How many of the 40 problems (8 languages × 5) each tool tied to the right function:**
+
+| Tool | 🧠 CPU<br>`scoreOrders` | 📦 Memory<br>`renderCatalogRows` | 💾 Disk write<br>`saveReceiptSync` | ⏳ Database<br>`listProducts` | 🌐 Network call<br>`getShippingQuote` | Found |
+|---|---|---|---|---|---|---|
+| **Prioby** (its install: collector + stock Parca agent, SDK where needed) | 6 | 7 | 7 | 8 | 7 (+1 ~) | **35 of 40** |
+| Pyroscope (inside the app) | 7 | 6 | 4 | 1 (+2 ~) | 2 (+2 ~) | 20 of 40 |
+| Parca, stock (server + agent) | 6 | 2 | 6 | 2 (+2 ~) | 2 (+2 ~) | 18 of 40 |
+| Coroot | 3 (+2 ~) | 2 | 3 (+1 ~) | 0 (+7 ~) | 0 (+8 ~) | 8 of 40 |
+| OBI 1.0.1 (traces) | — | — | — | 5 (+2 ~) | 5 (+1 ~) | the endpoint, not the function (see below) |
+
+✓ **found**: the tool names the function (for a wait, with 10% or more of the real wait time in it). **~ partly**: only the app, not the function; or only one variant of the code (blocking but not async); or only a small share. Counts are ✓; partly found are in brackets.
+
+**Prioby versus stock Parca, the same run.** The share of each app's real wait time that the tool put in the right function. "App only" means the waits were timed and counted for the app and its destination port, but not tied to a function.
+
+| Language | ⏳ Database: Prioby / stock Parca | 🌐 Network: Prioby / stock Parca | 💾 Disk: Prioby / stock Parca |
+|---|---|---|---|
+| Go | **100%** / not found | app only / not found | **95%** / 44% |
+| Java | **99%** / 92% | 2% / 86%; Java SDK **100%** | **92%** / 83% |
+| .NET, async | **99%** / not found | **99%** / not found | **93%** / 77% |
+| .NET, blocking | **99%** / 86% | **100%** / 86% | |
+| Python | **90%** / 55% | **97%** / 54% | **51%** / 48% |
+| Python, asyncio | **78%** / app only | **94%** / not found | |
+| Node.js | app only / not found; Node SDK **100%** | app only / not found; Node SDK **100%** | **92%** / 79% |
+| Rust, blocking | **99%** / 90% | **99%** / 84% | **94%** / 88% |
+| Rust, async | **100%** / 81% | app only / 85% | |
+| Ruby | **80%** / not found | **95%** / not found | **29%** / not found |
+| Bun | app only / not found; SDK **100%** | app only / not found; SDK **100%** | counted, not named / not found |
+
+Prioby also counts every `fsync` exactly (for example 2,153 in the Go function, 2,155 made by the app), where sampling tools estimate. With an SDK, memory per function: Node.js 95%, Ruby 98%, Python 71% of live memory; .NET 96% and Java 45% of allocated memory. Cost of each SDK: [docs/sdk](docs/sdk/README.md#cost-measured-in-the-lab).
+
+<details>
+<summary><b>Per language, every tool</b></summary>
+
+| Language | Tool | 🧠 CPU | 📦 Memory | 💾 Disk | ⏳ Database | 🌐 Network |
+|---|---|---|---|---|---|---|
+| **Java** | **Prioby** | ✓ <sub>agent</sub> | ✓ <sub>SDK</sub> | ✓ <sub>collector</sub> | ✓ <sub>collector</sub> | ✓ <sub>SDK</sub> |
+| | Pyroscope | ✓ | ✓ | ✓ | ✓ | ✓ |
+| | Parca | ✓ | ✕ | ✓ | ✓ | ✓ |
+| | Coroot | ✓ | ✓ | ✕ | ✕ | ~ |
+| | OBI | — | — | — | ✓ | ✓ |
+| **.NET** | **Prioby** | ✓ <sub>agent</sub> | ✓ <sub>SDK</sub> | ✓ <sub>collector</sub> | ✓ <sub>collector</sub> | ✓ <sub>collector</sub> |
+| | Pyroscope | ✓ | ✓ | ✓ | ~ | ~ |
+| | Parca | ✓ | ✕ | ✓ | ~ | ~ |
+| | Coroot | ✓ | ✕ | ✓ | ~ | ~ |
+| | OBI | — | — | — | ~ | ~ |
+| **Go** | **Prioby** | ✓ <sub>agent</sub> | ✓ <sub>agent</sub> | ✓ <sub>collector</sub> | ✓ <sub>collector</sub> | ~ |
+| | Pyroscope | ✓ | ✓ | ✕ | ✕ | ✓ |
+| | Parca | ✓ | ✓ | ✓ | ✕ | ✕ |
+| | Coroot | ✓ | ✓ | ✓ | ~ | ~ |
+| | OBI | — | — | — | ✓ | ✓ |
+| **Python** | **Prioby** | ✓ <sub>agent</sub> | ✓ <sub>SDK</sub> | ✓ <sub>collector</sub> | ✓ <sub>collector</sub> | ✓ <sub>collector</sub> |
+| | Pyroscope | ✓ | ✓ | ✓ | ~ | ~ |
+| | Parca | ✓ | ✕ | ✓ | ~ | ~ |
+| | Coroot | ✕ | ✕ | ✕ | ~ | ~ |
+| | OBI | — | — | — | ✓ | ✓ |
+| **Node.js** | **Prioby** | ✓ <sub>agent</sub> | ✓ <sub>SDK</sub> | ✓ <sub>collector</sub> | ✓ <sub>SDK</sub> | ✓ <sub>SDK</sub> |
+| | Pyroscope | ✓ | ✓ | ✓ | ✕ | ✕ |
+| | Parca | ✓ | ✕ | ✓ | ✕ | ✕ |
+| | Coroot | ~ | ✕ | ✓ | ~ | ~ |
+| | OBI | — | — | — | ✓ | ✓ |
+| **Rust** | **Prioby** | ✓ <sub>agent</sub> | ✓ <sub>agent</sub> | ✓ <sub>collector</sub> | ✓ <sub>collector</sub> | ✓ <sub>agent</sub> |
+| | Pyroscope | ✓ | ✓ | ✕ | ✕ | ✕ |
+| | Parca | ✓ | ✓ | ✓ | ✓ | ✓ |
+| | Coroot | ~ | ✕ | ~ | ~ | ~ |
+| | OBI | — | — | — | ✕ | ✕ |
+| **Ruby** | **Prioby** | ✕ | ✓ <sub>SDK</sub> | ✓ <sub>collector</sub> | ✓ <sub>collector</sub> | ✓ <sub>collector</sub> |
+| | Pyroscope | ✓ | ✕ | ✕ | ✕ | ✕ |
+| | Parca | ✕ | ✕ | ✕ | ✕ | ✕ |
+| | Coroot | ✕ | ✕ | ✕ | ~ | ~ |
+| | OBI | — | — | — | ✓ | ✓ |
+| **Bun** | **Prioby** | ✕ | ✕ | ✕ | ✓ <sub>SDK</sub> | ✓ <sub>SDK</sub> |
+| | Pyroscope | ✕ | ✕ | ✕ | ✕ | ✕ |
+| | Parca | ✕ | ✕ | ✕ | ✕ | ✕ |
+| | Coroot | ✕ | ✕ | ✕ | ~ | ~ |
+| | OBI | — | — | — | ~ | ✕ |
+
+The source of each Prioby result: <sub>collector</sub> the Prioby collector's probes; <sub>SDK</sub> the opt-in SDK in the app; <sub>agent</sub> the stock Parca agent that every Prioby install runs (CPU, the memory profiles Go and Rust apps serve themselves, and in Rust the off-CPU wait of the thread that makes the async network call).
+
+</details>
+
+**How the tools were run.** Pyroscope 2.5 runs inside the app (a library per language, added to the app). Parca (server v0.30, agent v0.52, recording every off-CPU event), Coroot (its node agent, latest version on 2026-12-14) and Prioby watch from the kernel and need no change to the app. OBI 1.0.1 records traces: it links each database query and HTTP call to the request (URL) that caused it, not to a function; in this app each URL calls one problem function, so OBI is ✓ when it linked 80% or more of the calls. The Pyroscope, Parca and Coroot results are from runs on 2026-12-14; the Prioby collector and SDK results from later runs with the same apps and judge, next to stock Parca. All on Docker on an Apple Silicon Mac (Linux arm64). Results files: [lab/tool-matrix/results/](lab/tool-matrix/results/); the judges: `lab/tool-matrix/fw-judge.mjs`, `lab/tool-matrix/obi-judge.mjs`; details and every number: [docs/project/NOTES.md](docs/project/NOTES.md). Pyroscope, Parca, Coroot and OBI are the names of their owners' projects.
+
+What the comparison found besides the scores: the tools disturb each other (with Pyroscope in a Java app, Coroot does not start its Java profiler); async code is hard for every sampling tool, because an async wait has no waiting thread to sample; Coroot shows each query and call of the app with counts and times, but no function, and its .NET and Java database times were about 0.2 ms where the real time was 30 ms; Pyroscope's Python library used about 20% of the app's CPU, and its Node library stops Bun.
+
 ## Support
 
-Measured in this repository's lab (8 languages, each with known slow functions, scored against each app's own timings: [lab/tools-by-language.html](lab/tools-by-language.html)):
+Measured in this repository's lab ([compared with other tools](#compared-with-other-tools)):
 
 | | Named by prioby | Per app only (count and time per port, no function) |
 |---|---|---|
@@ -96,7 +184,7 @@ Measured in this repository's lab (8 languages, each with known slow functions, 
 
 ## Opt-in SDKs
 
-For what the kernel cannot see (async calls, memory inside a runtime), an app can load a Prioby SDK with one line: Node and Bun, Python, Ruby, Java, .NET. Off unless `PRIOBY_SDK_ENABLED=1`; sends to the same Parca server. Not published yet; install from this repository: [docs/sdk/](docs/sdk/README.md). Measured results and cost per language: [results page](lab/tools-by-language.html#sdk).
+For what the kernel cannot see (async calls, memory inside a runtime), an app can load a Prioby SDK with one line: Node and Bun, Python, Ruby, Java, .NET. Off unless `PRIOBY_SDK_ENABLED=1`; sends to the same Parca server. Not published yet; install from this repository: [docs/sdk/](docs/sdk/README.md). Measured results: [compared with other tools](#compared-with-other-tools); cost per language: [docs/sdk](docs/sdk/README.md#cost-measured-in-the-lab).
 
 ## Ours and reused
 

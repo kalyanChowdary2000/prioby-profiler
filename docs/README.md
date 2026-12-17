@@ -25,7 +25,7 @@
 
 - [Security](../SECURITY.md): what the collector can access and what it sends
 - [How the collector works](architecture.html) (download and open in a browser; GitHub shows its source)
-- [Measured results](../lab/tools-by-language.html) and the evidence behind them ([NOTES](project/NOTES.md))
+- [Measured results, compared with other tools](../README.md#compared-with-other-tools) and the evidence behind them ([NOTES](project/NOTES.md))
 - [What is still open before release](project/release-readiness.md)
 - [End-to-end test](../tests/e2e/README.md): the scenarios and how to run them
 - Project records: [plan](project/plan.md), [implementation log](project/IMPLEMENTATION.md)

@@ -77,7 +77,7 @@ for (const hz of RATES) {
   const { stdout: judgeOut } = await run("node", [join(here, "fw-judge.mjs"), "--no-restart", "--kinds", "cpu", "--targets", TARGETS, "--seconds", SECONDS], { maxBuffer: 1 << 26 })
   const saved = judgeOut.match(/saved (.*fw-[^\s]+\.json)/)[1]
   const judgeFile = join(OUT, `cpu-${hz}hz-${saved.split("/").at(-1)}`)
-  renameSync(saved, judgeFile) // keep cpu-only runs out of results/ (build-table reads the newest fw-*.json per app)
+  renameSync(saved, judgeFile) // keep cpu-only runs out of results/ (the scoring runs there are the newest fw-*.json per app)
   const verdicts = Object.fromEntries((await import(judgeFile, { with: { type: "json" } })).default.results.map((r) => [r.name, { verdict: r.cells.cpu.parca.verdict, evidence: r.cells.cpu.parca.evidence }]))
 
   // short-burst test: 60 s, one /cpu request per second

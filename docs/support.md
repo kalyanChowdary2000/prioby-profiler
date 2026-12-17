@@ -29,7 +29,7 @@ Untested, may work: managed node systems (Container-Optimized OS, Bottlerocket, 
 
 ## What you get per language
 
-Measured in this repository's lab: one test app per language with known slow functions, scored against each app's own timings ([results page](../lab/tools-by-language.html)). "Named" means the wait shows under your function in Parca. "App only" means the wait is timed and counted per app and destination port, but not tied to a function.
+Measured in this repository's lab: one test app per language with known slow functions, scored against each app's own timings ([compared with other tools](../README.md#compared-with-other-tools)). "Named" means the wait shows under your function in Parca. "App only" means the wait is timed and counted per app and destination port, but not tied to a function.
 
 | Language | Database wait | Network wait | Disk (fsync) | Async waits | Memory |
 |---|---|---|---|---|---|
