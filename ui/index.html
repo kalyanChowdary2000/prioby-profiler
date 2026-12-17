@@ -107,6 +107,8 @@
   /* charts */
   .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 4px 0 14px; }
   .chart1 { margin: 4px 0 14px; }
+  .charts.three { grid-template-columns: 1fr 1fr 1fr; }
+  .stack.mini { height: 6px; width: 120px; margin: 5px 0 0 auto; border-radius: 3px; gap: 1px; } .stack.mini span { padding: 0; }
   .charts > div, .chart1 { position: relative; min-width: 0; }
   svg.chart { display: block; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); }
   svg.chart .grid { stroke: var(--line); } svg.chart .axis { fill: var(--mute); font-size: 11px; }
@@ -208,7 +210,7 @@
   h1.fnh { font-size: 20px; word-break: break-all; }
   .meta { color: var(--mute); font-size: 13px; margin: 2px 0 16px; }
   @media (max-width: 1100px) { .hero { grid-template-columns: 1fr; } }
-  @media (max-width: 900px) { .charts, .grid2, .steps { grid-template-columns: 1fr; } nav a { padding: 6px 8px; } }
+  @media (max-width: 900px) { .charts, .charts.three, .grid2, .steps { grid-template-columns: 1fr; } nav a { padding: 6px 8px; } }
 </style>
 <script type="module" src="app.js"></script>
 </head>

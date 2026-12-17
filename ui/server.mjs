@@ -66,6 +66,17 @@ async function pool(tasks, n = 6) {
   await Promise.all(Array.from({ length: Math.min(n, tasks.length) }, async () => { while (i < tasks.length) { const k = i++; out[k] = await tasks[k]() } }))
   return out
 }
+// n slices of the range, snapped to the collector's 10 s windows: each a whole number of windows (at least one), the
+// last ending on the last whole window, so no slice is still filling and none splits a window. Each slice's end is
+// 1 ms short, so a window stamped on a boundary falls in one slice only.
+const WIN = 10e3
+function slicesOf([from, to], n) {
+  const end = Math.floor(to / WIN) * WIN, width = Math.max(WIN, Math.ceil((end - from) / n / WIN) * WIN)
+  const k = Math.max(1, Math.min(n, Math.round((end - from) / width)))
+  return { width, slices: Array.from({ length: k }, (_, i) => [end - (k - i) * width, end - (k - i - 1) * width - 1]) }
+}
+// a query with one more label matcher: prioby_net:...{container_id=~"a"} + dport="5432"
+const withLabel = (query, name, value) => { const m = /^([^{]+)\{(.*)\}$/.exec(query); return `${m[1]}{${[m[2], `${name}="${value}"`].filter(Boolean).join(",")}}` }
 const samplesOf = async (query, r) => { const b = await p.pprof(query, r); return b ? parseProfile(b) : [] }
 // rootOf: a function's namespace. Go: the package path (net/http, main); dotted names: the first part, or the
 // first two for Java-style com.example; none for names without one (kernel, C, Python, JavaScript).
@@ -87,6 +98,22 @@ function scopeOf(q, sides) {
   const words = q.get("container").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4)
   const own = auto ? roots.find((r) => r.root === "main") ?? roots.find((r) => words.includes(r.root.toLowerCase())) : null
   return { own, roots, match: own ? new RegExp(own.pattern) : auto ? null : regex(q.get("match")) }
+}
+// Where the app really waits: each wait charged to the deepest function of the app's own code on its stack (re), not
+// to every caller above it, so a handler or a logging middleware does not outrank the query it made.
+async function hotOf(queries, re, r) {
+  const by = new Map()
+  await Promise.all(WAITS.map(async ([title]) => {
+    if (!queries[title]) return
+    const [w, c] = await Promise.all([samplesOf(queries[title], r), samplesOf(queries[title + " calls"], r)])
+    for (const [list, field] of [[w, "ns"], [c, "calls"]]) for (const s of list) {
+      const f = s.frames.find((fr) => !fr.address && re.test(fr.fn))
+      if (!f) continue
+      const k = `${title}\u0000${f.fn}`, h = by.get(k) ?? { kind: title, fn: f.fn, ns: 0, calls: 0 }
+      h[field] += s.value; by.set(k, h)
+    }
+  }))
+  return [...by.values()].sort((a, b) => b.ns - a.ns).slice(0, 5)
 }
 const regex = (s) => { try { return s ? new RegExp(s) : null } catch (e) { throw new Bad(`match: ${e.message}`) } }
 const exact = (s) => { if (!s) throw new Bad("container is required"); return "^" + s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$" }
@@ -130,7 +157,8 @@ const api = {
     if (!(min >= 0 && min < 0.5)) throw new Bad("min: want a share between 0 and 0.5")
     // shortcut: the whole tree goes to the browser; nodes under min of the total are merged, which keeps it to a
     // few thousand nodes on the profiles seen so far. Stream or page it if a profile ever gets too big.
-    const tree = flameTree(await samplesOf(query, range(q)), min)
+    const all = await samplesOf(query, range(q)), fn = q.get("fn") // fn: only the stacks that pass through it
+    const tree = flameTree(fn ? all.filter((s) => s.frames.some((f) => f.fn === fn)) : all, min)
     return { unit: type.unit, delta: type.delta, sampleType: type.sampleType, tree }
   },
 
@@ -138,20 +166,18 @@ const api = {
   async function(q) {
     const { query, type } = await expr(q), calls = await expr(q, "calls", true), fn = q.get("fn")
     if (!fn) throw new Bad("fn: want a function name")
-    const r = range(q), slices = Math.min(30, Math.max(4, Number(q.get("slices") || 20)))
+    const r = range(q), { width, slices } = slicesOf(r, Math.min(30, Math.max(4, Number(q.get("slices") || 20))))
     const [all, allCalls] = await Promise.all([samplesOf(query, r), calls ? samplesOf(calls.query, r) : []])
     const n = neighbours(all, fn), nc = calls ? neighbours(allCalls, fn) : null
     const withCalls = (list, from) => list.map(([f, v]) => ({ fn: f, v, calls: from ? (from.find((x) => x[0] === f)?.[1] ?? 0) : null }))
     // one merged profile per slice of the range: Parca's time series cannot be filtered by function
-    const width = (r[1] - r[0]) / slices
-    const points = await pool(Array.from({ length: slices }, (_, i) => async () => {
-      const sr = [r[0] + i * width, r[0] + (i + 1) * width]
+    const points = await pool(slices.map((sr) => async () => {
       const [v, c] = await Promise.all([p.pprof(query, sr), calls ? p.pprof(calls.query, sr) : null])
-      return [Math.round(sr[0]), v ? fnTotals(v).fns[fn] ?? 0 : 0, calls ? (c ? fnTotals(c).fns[fn] ?? 0 : 0) : null]
+      return [sr[0], v ? fnTotals(v).fns[fn] ?? 0 : 0, calls ? (c ? fnTotals(c).fns[fn] ?? 0 : 0) : null]
     }))
     return {
       fn, unit: type.unit, delta: type.delta, total: n.total, calls: nc?.total ?? null, file: n.file, lines: n.lines.slice(0, 10),
-      callers: withCalls(n.callers.slice(0, 15), nc?.callers), callees: withCalls(n.callees.slice(0, 15), nc?.callees), width: Math.round(width), points,
+      callers: withCalls(n.callers.slice(0, 15), nc?.callers), callees: withCalls(n.callees.slice(0, 15), nc?.callees), width, points,
     }
   },
 
@@ -193,7 +219,7 @@ const api = {
     if (!A.side.containerIds.length) throw new Bad(`no CPU profiles for ${q.get("container")} in this time range`, 404)
     const { match, own, roots } = scopeOf(q, [A])
     const out = compare(A, A, { match, top: Number(q.get("top") || 15) })
-    return { ...out, queries: A.queries, match: own?.pattern ?? null, roots: roots.slice(0, 8) }
+    return { ...out, queries: A.queries, match: own?.pattern ?? null, roots: roots.slice(0, 8), hot: match ? await hotOf(A.queries, match, range(q)) : [] }
   },
 
   // One function's life: for each signal (query, repeated; calls, repeated in the same order, "" for none), its
@@ -213,18 +239,32 @@ const api = {
     return { fn, parts }
   },
 
+  // One function's network waits per destination port (the dport label; Go gRPC rounds carry none, dport=""), each
+  // with its rounds and wait: the database apart from the other services. One merge per port and type: Parca drops
+  // sample labels when it merges.
+  async dests(q) {
+    const { query } = await expr(q), calls = await expr(q, "calls", true), fn = q.get("fn")
+    if (!fn) throw new Bad("fn: want a function name")
+    const r = range(q)
+    const ports = (await p.series(query, r, ["dport"])).sort((a, b) => b.total - a.total).slice(0, 8).map((s) => s.labels.dport ?? "").filter((x) => /^\d*$/.test(x))
+    const dests = await pool(ports.map((port) => async () => {
+      const [ns, n] = await Promise.all([samplesOf(withLabel(query, "dport", port), r), calls ? samplesOf(withLabel(calls.query, "dport", port), r) : null])
+      return { port, ns: neighbours(ns, fn).total, calls: n ? neighbours(n, fn).total : null }
+    }))
+    return { dests: dests.filter((d) => d.ns > 0).sort((a, b) => b.ns - a.ns) }
+  },
+
   // Per function, its value and calls in each slice of the range: the load lines of a function table. One merged
   // profile per slice serves every function asked (fn, repeated), so a table of 15 costs what one function does.
   async fnseries(q) {
     const { query, type } = await expr(q), calls = await expr(q, "calls", true), fns = q.getAll("fn").slice(0, 100)
     if (!fns.length) throw new Bad("fn: want function names")
-    const r = range(q), slices = Math.min(30, Math.max(4, Number(q.get("slices") || 12))), width = (r[1] - r[0]) / slices
-    const points = await pool(Array.from({ length: slices }, (_, i) => async () => {
-      const sr = [r[0] + i * width, r[0] + (i + 1) * width]
+    const r = range(q), { width, slices } = slicesOf(r, Math.min(30, Math.max(4, Number(q.get("slices") || 12))))
+    const points = await pool(slices.map((sr) => async () => {
       const [v, c] = await Promise.all([p.pprof(query, sr), calls ? p.pprof(calls.query, sr) : null])
       return [v ? fnTotals(v).fns : {}, c ? fnTotals(c).fns : {}]
     }))
-    return { unit: type.unit, from: r[0], width: Math.round(width), fns: Object.fromEntries(fns.map((f) => [f, points.map(([v, c]) => [v[f] ?? 0, calls ? c[f] ?? 0 : null])])) }
+    return { unit: type.unit, from: slices[0][0], width, fns: Object.fromEntries(fns.map((f) => [f, points.map(([v, c]) => [v[f] ?? 0, calls ? c[f] ?? 0 : null])])) }
   },
 
   // Two versions of one app, with the gate of compare.mjs --fail-over.

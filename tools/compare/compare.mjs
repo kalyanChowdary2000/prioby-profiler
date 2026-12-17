@@ -70,7 +70,9 @@ export function parseProfile(gz) {
   const frames = (l) => {
     const loc = locs.get(l)
     if (!loc) return []
-    const named = loc.lines.map(([fid, line]) => { const [n, f] = funcs.get(fid) ?? [0, 0]; return strings[n] ? { fn: strings[n], file: strings[f] ?? "", line } : null }).filter(Boolean)
+    // Parca sends an inlined location's lines caller first (the pprof spec says the caller is last): reversed here,
+    // so the stack stays leaf first. Seen on Parca v0.30 for Go (computeTotals ← math.Mod) and libuv (uv__writev).
+    const named = loc.lines.slice().reverse().map(([fid, line]) => { const [n, f] = funcs.get(fid) ?? [0, 0]; return strings[n] ? { fn: strings[n], file: strings[f] ?? "", line } : null }).filter(Boolean)
     return named.length ? named : [{ fn: `0x${loc.address.toString(16)}`, file: "", line: 0, address: true }]
   }
   return samples.map((s) => ({ value: s.value, frames: s.locs.flatMap(frames) }))

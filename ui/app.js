@@ -105,7 +105,7 @@ async function functionPanel(el, { query, calls, fn }) {
   const list = (title, rows) => `<h3>${title}</h3>` + table([["Function"], ["Total", "n"], ["Share", "n"], ...(withCalls ? [["Calls", "n"], ["Per call", "n"]] : [])],
     rows.map((r) => `<tr><td class="fn">${H(r.fn)}</td><td class="n">${amount(r.v, f.unit)}</td><td class="n">${pct(r.v / f.total)}</td>${withCalls ? `<td class="n">${int(r.calls)}</td><td class="n">${perCall(r.v, r.calls, f.unit)}</td>` : ""}</tr>`), "None.")
   el.innerHTML = `<div class="panel-head"><b class="mono">${H(fn)}</b> <span class="muted">${amount(f.total, f.unit)}${withCalls ? `, ${int(f.calls)} calls, ${perCall(f.total, f.calls, f.unit)} per call` : ""}</span>
-      ${f.file ? `<div class="small mono muted">${H(f.file)}${f.lines.length ? ": " + f.lines.map(([l, v]) => `line ${l} (${pct(v / f.total)})`).join(", ") : ""}</div>` : ""}
+      ${f.file ? `<div class="small mono muted">${H(f.file)}${f.lines.length && !(query.startsWith("parca_agent:") && /\.go$/.test(f.file)) ? ": " + f.lines.map(([l, v]) => `line ${l} (${pct(v / f.total)})`).join(", ") : ""}</div>` : ""}
       <a class="small" href="${href("explore", { query, search: fn })}">Open its flame graph</a></div>
     <div class="charts"><div class="a"></div><div class="b"></div></div>
     <div class="grid2"><div>${list("Called from", f.callers)}</div><div>${list("Calls into", f.callees)}</div></div>`
@@ -116,44 +116,61 @@ async function functionPanel(el, { query, calls, fn }) {
 // A function's life on the app page: where its time went across every signal (CPU, network, disk, the SDK's calls),
 // then its steps (the functions it called, each with what it waited on, calls and time per call); click a step to
 // follow it down, a crumb to go back. Then its load and time per call over the range.
-let appSignals = null // [{label, color, query, callsQ}] of the app on screen, set by app()
+let fnKind = null // the kind button picked on the app page: { container, k }
+let appSignals = null // [{k, label, color, query, callsQ, verb, unit}] of the app on screen, set by app() and fnPage()
+// a source file worth showing for fn: from a wait profile, never the agent's Go CPU lines, never Go's standard library
+// for a function outside it (the collector can stick an inlined library frame's file on the caller)
+const stdGo = (f) => /^[a-z0-9_]+(\/[a-z0-9_]+)*\.[^/]*$/.test(f) && !f.startsWith("main.") // net/http.x, database/sql.(*DB).y
+const goroot = (file) => /\/go\/src\/[a-z]/.test(file) && !/\/pkg\/mod\//.test(file)
+const fileOf = (fn, parts) => parts.find((p) => p.sig.k !== "cpu" && p.file && !(goroot(p.file) && !stdGo(fn)))?.file ?? ""
+// The steps of a function, one row per function it calls, a column per kind of work, biggest first.
+// link(f): a step's link, or null to drill in place.
+function stepsTable(parts, total, link) {
+  const by = new Map()
+  for (const p of parts) for (const s of p.steps) { const g = by.get(s.fn) ?? { fn: s.fn, k: {} }; g.k[p.sig.k] = { ...s, sig: p.sig }; by.set(s.fn, g) }
+  const all = [...by.values()].map((g) => ({ ...g, v: measured(Object.fromEntries(Object.entries(g.k).map(([k, x]) => [k, x.v]))) })).sort((x, y) => y.v - x.v)
+  const steps = all.filter((s) => s.v >= total * 0.005).slice(0, 15), small = all.length - steps.length // under 0.5% is noise
+  const sigs = parts.map((p) => p.sig).filter((sg) => steps.some((s) => s.k[sg.k]))
+  const name = (s) => s.fn === "(itself)" ? `<span class="muted">itself: its own code and its own calls (nothing deeper named)</span>` : link ? `<a class="mono" href="${link(s.fn)}">${H(s.fn)}</a>` : `<button type="button" class="fnbtn" data-step="${H(s.fn)}">${H(s.fn)}</button>`
+  const cell = (x) => !x ? `<td class="n muted">—</td>` : `<td class="n">${amount(x.v, "nanoseconds")}${x.calls ? `<div class="small muted">${int(x.calls)} ${x.sig.unit} × <b>${perCall(x.v, x.calls, "nanoseconds")}</b></div>` : ""}</td>`
+  return table([["Step (a function it called)"], ...sigs.map((sg) => [`<span class="kind" style="--k:${sg.color}"><i></i>${H(sg.label)}</span>`, "n"]), ["Share of its time", "n"]],
+    steps.map((s) => `<tr><td class="fn">${name(s)}</td>${sigs.map((sg) => cell(s.k[sg.k])).join("")}<td class="n"><b>${pct(s.v / total)}</b><div class="stack mini" style="width:${Math.max(4, 120 * s.v / steps[0].v).toFixed(0)}px">${sigs.filter((sg) => s.k[sg.k]).map((sg) => `<span style="--k:${sg.color};flex:${s.k[sg.k].v}" title="${H(sg.label)}: ${amount(s.k[sg.k].v, "nanoseconds")}"></span>`).join("")}</div></td></tr>`), "No steps below it.") +
+    `<p class="small muted">Under a time: how many × the time of one.${small ? ` ${small} smaller step${small > 1 ? "s" : ""} (under 0.5% of its time) not shown.` : ""}</p>`
+}
+const say = (p) => `${amount(p.total, "nanoseconds")} ${p.sig.verb}${p.calls ? ` (${int(p.calls)} ${p.sig.unit}, ${perCall(p.total, p.calls, "nanoseconds")} each)` : ""}`
+// The trace of a function in a row of the app page: where its time went, its steps (click to follow), who calls it.
 async function lifePanel(el, fn, trail = []) {
   el.innerHTML = `<div class="loading">Tracing ${H(fn)}…</div>`
   const sigs = appSignals
   let out
   try { out = await get("steps", { fn, query: sigs.map((s) => s.query), calls: sigs.map((s) => s.callsQ ?? "") }) } catch (e) { el.innerHTML = `<p class="err">${H(e.message)}</p>`; return }
   const parts = out.parts.map((p, i) => ({ ...p, sig: sigs[i] })).filter((p) => p.total > 0)
-  const total = parts.reduce((t, p) => t + p.total, 0)
+  const total = measured(Object.fromEntries(parts.map((p) => [p.sig.k, p.total]))), dup = (p) => parts.some((x) => x.sig.k === "net") && (p.sig.k === "db" || p.sig.k === "http")
   if (!total) { el.innerHTML = `<p class="muted">No data for ${H(fn)} in this time range.</p>`; return }
-  const say = (p) => `${amount(p.total, "nanoseconds")} ${p.sig.verb}${p.calls ? ` (${int(p.calls)} ${p.sig.unit}, ${perCall(p.total, p.calls, "nanoseconds")} each)` : ""}`
-  const all = parts.flatMap((p) => p.steps.map((s) => ({ ...s, sig: p.sig }))).sort((x, y) => y.v - x.v)
-  const steps = all.filter((s) => s.v >= total * 0.005).slice(0, 15), small = all.length - steps.length // steps under 0.5% are noise
   const callers = new Map()
   for (const p of parts) for (const c of p.callers) callers.set(c.fn, (callers.get(c.fn) ?? 0) + c.v)
-  const main = [...parts].sort((x, y) => y.total - x.total)[0]
+  const file = fileOf(fn, parts)
   const crumb = [...trail, fn].map((f, i, a) => i < a.length - 1 ? `<button type="button" class="linkbtn" data-life="${i}">${H(short(f))}</button> ›` : `<b class="mono">${H(f)}</b>`).join(" ")
+  const { q } = route()
   el.innerHTML = `<div class="life">
-    <div class="crumbs small">${crumb}${route().page === "app" ? ` · <a href="${fnHref(route().q.get("container"), route().q.get("version") ?? "", fn)}">open its own page →</a>` : ""}</div>
-    ${main.file && route().page !== "fn" ? `<div class="small mono muted">${H(main.file)}</div>` : ""}
-    <h3>Where its time went · ${amount(total, "nanoseconds")} in all</h3>
-    <div class="stack">${parts.map((p) => `<span style="--k:${p.sig.color};flex:${p.total}" title="${H(p.sig.label)}: ${amount(p.total, "nanoseconds")}">${p.total / total > 0.12 ? H(p.sig.label) + " " + pct(p.total / total) : ""}</span>`).join("")}</div>
-    <ul class="says">${parts.map((p) => `<li><span class="kind" style="--k:${p.sig.color}"><i></i>${H(p.sig.label)}</span> ${say(p)}</li>`).join("")}</ul>
-    <h3>Its steps · click one to follow it</h3>
-    ${table([["Step (a function it called)"], ["Spent on"], ["Calls", "n"], ["Per call", "n"], ["Time", "n"], ["Share of its time", "n"]],
-      steps.map((s) => `<tr><td class="fn">${s.fn === "(itself)" ? `<span class="muted">its own code</span>` : `<button type="button" class="fnbtn" data-step="${H(s.fn)}">${H(s.fn)}</button>`}</td><td><span class="kind" style="--k:${s.sig.color}"><i></i>${H(s.sig.label)}</span></td>
-        <td class="n">${int(s.calls)}</td><td class="n"><b>${s.calls ? perCall(s.v, s.calls, "nanoseconds") : "—"}</b></td><td class="n">${amount(s.v, "nanoseconds")}</td><td class="n">${bar(s.v, total, pct(s.v / total), s.sig.color)}</td></tr>`), "No steps below it.")}${small ? `<p class="small muted">${small} smaller step${small > 1 ? "s" : ""} (under 0.5% of its time) not shown.</p>` : ""}
+    <div class="crumbs small">${crumb} · <a href="${fnHref(q.get("container"), q.get("version") ?? "", fn)}">open its own page →</a></div>
+    ${file ? `<div class="small mono muted">${H(file)}</div>` : ""}
+    <h3>Where its time went · ${amount(total, "nanoseconds")} measured</h3>
+    <div class="stack">${parts.filter((p) => !dup(p)).map((p) => `<span style="--k:${p.sig.color};flex:${p.total}" title="${H(p.sig.label)}: ${amount(p.total, "nanoseconds")}">${p.total / total > 0.12 ? H(p.sig.label) + " " + pct(p.total / total) : ""}</span>`).join("")}</div>
+    <ul class="says">${parts.map((p) => `<li><span class="kind" style="--k:${p.sig.color}"><i></i>${H(p.sig.label)}</span> ${say(p)}${dup(p) ? ` <span class="muted small">(the same waits as Network, seen by the SDK; not added)</span>` : ""}</li>`).join("")}</ul>
+    <h3>Its steps · click one to follow it</h3>${stepsTable(parts, total, null)}
     ${callers.size ? `<p class="small muted">Called by: ${[...callers].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([f]) => f === "(root)" ? "the thread's start" : `<button type="button" class="linkbtn" data-step="${H(f)}">${H(short(f))}</button>`).join(", ")}</p>` : ""}
-    <h3>${H(main.sig.label)} over time</h3><div class="charts"><div class="a"></div><div class="b"></div></div>
-    <a class="small" href="${href("explore", { query: main.sig.query, search: fn })}">Open its flame graph</a></div>`
+    <h3>Over time</h3><div class="charts"><div class="a"></div><div class="b"></div></div></div>`
   el.querySelector(".life").addEventListener("click", (e) => {
     const s = e.target.closest("[data-step]"), back = e.target.closest("[data-life]")
     if (s) { e.stopPropagation(); lifePanel(el, s.dataset.step, [...trail, fn]) }
     if (back) { e.stopPropagation(); const i = Number(back.dataset.life); lifePanel(el, trail[i], trail.slice(0, i)) }
   })
   try {
-    const f = await get("function", { query: main.sig.query, calls: main.sig.callsQ ?? "", fn, slices: 20 }), withCalls = f.calls != null, [from, to] = rangeBounds()
-    timeChart(el.querySelector(".a"), { title: withCalls ? "Calls in each slice" : "Time in each slice", series: [{ name: fn, points: f.points.map(([t, v, c]) => [t, withCalls ? c : v]) }], format: withCalls ? (v) => int(v) : (v) => amount(v, f.unit), from, to, onRange: setCustom })
-    if (withCalls) timeChart(el.querySelector(".b"), { title: "Time per call in each slice", series: [{ name: fn, points: f.points.map(([t, v, c]) => [t, c ? v / c : null]) }], format: (v) => amount(v, f.unit), from, to, onRange: setCustom })
+    const fs = await Promise.all(parts.map((p) => get("function", { query: p.sig.query, calls: p.sig.k === "cpu" ? "" : p.sig.callsQ ?? "", fn, slices: 30 }))), [from, to] = rangeBounds()
+    timeChart(el.querySelector(".a"), { title: "Time in each slice, by kind", series: parts.map((p, i) => ({ name: p.sig.label, color: p.sig.color, points: fs[i].points.map(([t, v]) => [t, v]) })), format: (v) => amount(v, "nanoseconds"), from, to, onRange: setCustom })
+    const withC = parts.map((p, i) => [p, fs[i]]).filter(([p, f]) => p.sig.k !== "cpu" && f.calls != null)
+    if (withC.length) timeChart(el.querySelector(".b"), { title: "Time per call", series: withC.map(([p, f]) => ({ name: p.sig.label, color: p.sig.color, points: f.points.map(([t, v, c]) => [t, c ? v / c : null]) })), format: (v) => amount(v, "nanoseconds"), from, to, onRange: setCustom })
   } catch (e) { el.querySelector(".charts").innerHTML = `<p class="err small">${H(e.message)}</p>` }
 }
 const short = (f) => f.length > 48 ? "…" + f.slice(-46) : f
@@ -303,13 +320,13 @@ async function apps() {
 // load line over the range. Live mode refreshes all of it.
 const SIGNALS = [ // key in out.waits order, label, color, source
   ["net", "Network", "var(--net)", "Prioby"], ["disk", "Disk", "var(--disk)", "Prioby"], ["db", "DB call", "var(--wait)", "SDK"],
-  ["http", "HTTP call", "var(--wait)", "SDK"], ["grpc", "gRPC call", "var(--wait)", "SDK"],
+  ["http", "HTTP call", "#f2a600", "SDK"], ["grpc", "gRPC call", "#6a4ce2", "SDK"],
 ]
 async function app(q) {
   const container = q.get("container"), version = q.get("version") ?? "", asked = q.get("match") // none: the server picks your code
   let out, all, match = asked ?? ""
   const keep = { container, version, ...(asked != null ? { match: asked } : {}) }
-  try { [out, all] = await Promise.all([get("app", { container, version, match: asked ?? "auto" }), get("apps")]); match = asked ?? out.match ?? "" }
+  try { [out, all] = await Promise.all([get("app", { container, version, match: asked ?? "auto", top: 40 }), get("apps")]); match = asked ?? out.match ?? "" }
   catch (e) { return `<div class="crumb"><a href="#/apps">Apps</a> › ${H(container)}</div><h1>${H(container)}</h1><p class="err">${H(e.message)}</p>` }
   const d = all.to - all.from, mine = all.apps.filter((a) => a.container === container)
   const versions = [...new Set([...mine.map((a) => a.version).filter(Boolean), ...(version ? [version] : [])])]
@@ -330,7 +347,9 @@ async function app(q) {
     <div class="srcs"><span class="muted small">Data from:</span>${src(has.parca, "Parca agent", "CPU per function", "no CPU data")}${src(has.prioby, "Prioby collector", "network and disk waits per function", "no network or disk waits seen")}${src(has.sdk, "Prioby SDK", "async calls and memory per function", "not installed (optional, adds async calls and memory)")}</div>`
   const big = [[0, "waiting on databases and services"], [1, "waiting on disk flushes"], [2, "in async database calls"], [3, "in async HTTP calls"], [4, "in gRPC calls"]]
     .flatMap(([i, what]) => waitsOf(i).slice(0, 1).map((r) => ({ ...r, what }))).sort((x, y) => y.a.ns - x.a.ns)[0]
-  if (big) h += `<div class="answer"><span class="big" aria-hidden="true">🎯</span><div>Slowest function: <code>${H(big.fn)}</code> spent <b>${amount(big.a.ns, "nanoseconds")}</b> ${big.what}${big.a.calls ? ` over ${int(big.a.calls)} calls, <b>${perCall(big.a.ns, big.a.calls, "nanoseconds")} per call</b>` : ""}.</div></div>`
+  const hot = out.hot?.[0], hotKind = hot && SIGNALS[keys.indexOf(hot.kind)]
+  if (hot && hotKind) h += `<div class="answer"><span class="big" aria-hidden="true">🎯</span><div>Biggest wait in your code: <a class="mono" href="${fnHref(container, version, hot.fn)}">${H(hot.fn)}</a> spent <b>${amount(hot.ns, "nanoseconds")}</b> ${VERBS[hotKind[0]][0]}${hot.calls ? ` over ${int(hot.calls)} ${VERBS[hotKind[0]][1]}, <b>${perCall(hot.ns, hot.calls, "nanoseconds")} each</b>` : ""}.</div></div>`
+  else if (big) h += `<div class="answer"><span class="big" aria-hidden="true">🎯</span><div>Slowest function: <code>${H(big.fn)}</code> spent <b>${amount(big.a.ns, "nanoseconds")}</b> ${big.what}${big.a.calls ? ` over ${int(big.a.calls)} calls, <b>${perCall(big.a.ns, big.a.calls, "nanoseconds")} per call</b>` : ""}.</div></div>`
   const S = A.series, at = (i) => sliceTime(i, all.from, all.to, all.buckets), nowOf = (v) => v.at(-1) ?? 0
   h += `<div class="tiles">${tile({ color: "var(--cpu)", label: "CPU", big: `<b>${cpuText(A.cpuPct)}</b>`, sub: `average · now ${cpuText(nowOf(S.cpu))}`, sparkline: spark(S.cpu, "var(--cpu)", { w: 240, h: 34, title: "CPU over the range" }) })}
     ${tile({ color: "var(--net)", label: "Network calls", big: `<b>${A.netCalls ? ms(A.netPer) : "none"}</b>`, sub: A.netCalls ? `per call · ${rate(A.netRate)} · ${int(A.netCalls)} calls` : "no database or service calls seen", sparkline: spark(S.net, "var(--net)", { w: 240, h: 34, title: "Network calls per second" }) })}
@@ -347,26 +366,40 @@ async function app(q) {
   const rows = [
     ...SIGNALS.flatMap(([k, label, color, source], i) => waitsOf(i).map((r) => ({ k, label, color, source, fn: r.fn, ns: r.a.ns, calls: r.a.calls, query: Q[keys[i]], callsQ: Q[keys[i] + " calls"] }))),
     ...out.cpu.map((r) => ({ k: "cpu", label: "CPU", color: "var(--cpu)", source: "Parca", fn: r.fn, ns: r.a.ns, calls: r.a.calls || null, query: Q.cpu, callsQ: counted ? Q.calls : null })),
-  ].sort((x, y) => y.ns - x.ns)
-  const max = Math.max(0, ...rows.map((r) => r.ns)), kinds = ["cpu", ...SIGNALS.map((s) => s[0])]
-  const kindLabel = KIND_LABEL
-  const whyNone = { cpu: "no CPU samples", net: "no database or service calls seen", disk: "no disk flushes (fsync) seen", db: "async DB calls need the Prioby SDK (Node.js, Python, Ruby, Java, .NET)", http: "async HTTP calls need the Prioby SDK", grpc: "gRPC calls: Go is timed without code; other languages need the SDK" }
+  ].filter((r, _, all) => !(r.fn.endsWith("-fm") && all.some((o) => o.k === r.k && o.fn === r.fn.slice(0, -3)))) // Go's method-value wrapper: the same time as its method
+    .sort((x, y) => y.ns - x.ns)
+  // one row per function, a column per kind of work: a function's CPU, network and disk side by side
+  const byFn = new Map()
+  for (const r of rows) { const g = byFn.get(r.fn) ?? { fn: r.fn, by: {} }; g.by[r.k] = r; byFn.set(r.fn, g) }
+  const groups = [...byFn.values()].map((g, i) => ({ ...g, id: `ld${i}`, total: measured(g.by) })).sort((x, y) => y.total - x.total)
+  const kinds = ["cpu", ...SIGNALS.map((s) => s[0])], cols = kinds.filter((k) => rows.some((r) => r.k === k))
+  const max = Math.max(0, ...groups.map((g) => g.total)), colorOf = Object.fromEntries([["cpu", "var(--cpu)"], ...SIGNALS.map(([k, , c]) => [k, c])])
+  const whyNone = { cpu: "no CPU samples", net: "no database or service calls seen", disk: "no disk flushes (fsync) seen", db: "async DB calls need the Prioby SDK (Node.js, Python, Ruby, Java, .NET)", http: "async HTTP calls need the Prioby SDK", grpc: "Go gRPC calls are under Network (with no port); other languages need the Prioby SDK" }
+  const unitOf = { cpu: "calls", ...Object.fromEntries(Object.entries(VERBS).map(([k, v]) => [k, v[1]])) }
+  const cell = (r) => !r ? `<td class="n muted">—</td>` : `<td class="n">${amount(r.ns, "nanoseconds")}${r.calls ? `<div class="small muted">${int(r.calls)} ${unitOf[r.k]} × <b>${perCall(r.ns, r.calls, "nanoseconds")}</b></div>` : ""}</td>`
   appSignals = signalsOf(out)
-  rows.forEach((r, i) => { r.id = `ld${i}` })
-  later.push(() => loadLines(rows))
-  h += `<h2>Functions</h2><p class="lead">What each function spent its time on, how long one call takes, and its load over the time range. <b>Click a function to trace it</b>: where its time went (CPU, database, disk…), each step inside it with its time per call, and its load over time.</p>
-    <div class="toolbar"><div class="seg" id="fkind" role="group" aria-label="Show"><button type="button" data-kind="" class="on">All <span class="c">${rows.length}</span></button>${kinds.map((k) => { const n = rows.filter((r) => r.k === k).length; return `<button type="button" data-kind="${k}"${n ? "" : ` disabled title="${H(whyNone[k])}"`}>${kindLabel[k]} <span class="c">${n}</span></button>` }).join("")}</div>
-    ${out.roots.length ? `<span class="muted small">Code:</span>${out.roots.slice(0, 4).map((r) => `<a class="chip${r.pattern === match ? " on" : ""}" href="${href("app", { container, version, match: r.pattern })}">${H(r.root)}</a>`).join("")}<a class="chip${match ? "" : " on"}" href="${href("app", { container, version, match: "" })}">all functions</a>` : ""}</div>` +
-    `<div id="fns">` + table([["Function"], ["Spent on"], ["Load over time"], ["Calls", "n"], ["Total time", "n"], ["Per call", "n"]],
-      rows.map((r) => `<tr data-kind="${r.k}"><td class="fn">${fnButton(r.fn, r.query, r.callsQ)} <a class="open" href="${fnHref(container, version, r.fn)}" title="Open its own page">open ↗</a></td><td><span class="kind" style="--k:${r.color}" title="from ${r.source}"><i></i>${r.label}</span></td><td id="${r.id}" class="ld"><span class="muted small">…</span></td>
-        <td class="n">${int(r.calls)}</td><td class="n">${bar(r.ns, max, amount(r.ns, "nanoseconds"), r.color)}</td><td class="n"><b>${r.calls ? perCall(r.ns, r.calls, "nanoseconds") : "—"}</b></td></tr>`), "No functions in this time range.") + `</div>`
+  later.push(() => loadLines(groups, rows))
+  h += `<h2>Functions</h2><p class="lead">Each function once, with what it spent its time on: CPU, network (databases and services), disk flushes, SDK calls. Under a time: how many round trips, flushes or calls, × the time of one. A function's time includes the functions it calls. <b>Click a function to trace it</b>, or <b>open ↗</b> for its own page.</p>
+    <div class="toolbar"><div class="seg" id="fkind" role="group" aria-label="Show"><button type="button" data-kind="" class="on">All <span class="c">${groups.length}</span></button>${kinds.map((k) => { const n = groups.filter((g) => g.by[k]).length; return `<button type="button" data-kind="${k}"${n ? ` title="Functions with ${H(KIND_LABEL[k])} time, most first"` : ` disabled title="${H(whyNone[k])}"`}>${KIND_LABEL[k]} <span class="c">${n}</span></button>` }).join("")}</div>
+    ${out.roots.length ? `<span class="muted small">Code:</span>${[...out.roots.filter((r) => r.pattern === match), ...out.roots.filter((r) => r.pattern !== match)].slice(0, 4).map((r) => `<a class="chip${r.pattern === match ? " on" : ""}" href="${href("app", { container, version, match: r.pattern })}">${H(r.root)}</a>`).join("")}<a class="chip${match ? "" : " on"}" href="${href("app", { container, version, match: "" })}">all functions</a>` : ""}</div>` +
+    `<div id="fns">` + table([["Function"], ["Load over time"], ...cols.map((k) => [`<span class="kind" style="--k:${colorOf[k]}"><i></i>${KIND_LABEL[k]}</span>`, "n"]), ["Time measured", "n"]],
+      groups.map((g) => `<tr data-kinds="${Object.keys(g.by).join(" ")}" data-total="${g.total}"${kinds.map((k) => g.by[k] ? ` data-${k}="${g.by[k].ns}"` : "").join("")}><td class="fn">${fnButton(g.fn, Q.cpu)} <a class="open" href="${fnHref(container, version, g.fn)}" title="Open its own page">open ↗</a></td><td id="${g.id}" class="ld"><span class="muted small">…</span></td>
+        ${cols.map((k) => cell(g.by[k])).join("")}<td class="n"><b>${amount(g.total, "nanoseconds")}</b><div class="stack mini" style="width:${Math.max(4, 120 * g.total / max).toFixed(0)}px">${kinds.filter((k) => g.by[k] && !(g.by.net && (k === "db" || k === "http"))).map((k) => `<span style="--k:${colorOf[k]};flex:${g.by[k].ns}" title="${KIND_LABEL[k]}: ${amount(g.by[k].ns, "nanoseconds")}"></span>`).join("")}</div></td></tr>`), "No functions in this time range.") +
+    `<p class="small muted">— : none, or too little to be in that kind's top 40 (then not in its time measured either). Time measured adds up the kinds shown; the SDK's async database and HTTP calls are not added again when the network already timed them.</p></div>`
   // fn= in the link opens that function's trace
   if (q.get("fn")) later.push(() => [...document.querySelectorAll("#fns button.fnbtn")].find((b) => b.dataset.fn === q.get("fn"))?.click())
+  // a kind: only the functions with that kind of time, most of it first; All: by time measured. Kept across Live refreshes.
   later.push(() => $("#fkind")?.addEventListener("click", (e) => {
     const b = e.target.closest("[data-kind]"); if (!b) return
+    const k = b.dataset.kind, body = $("#fns tbody")
+    if (!body) return
+    fnKind = { container, k }
     $("#fkind").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b))
-    document.querySelectorAll("tr[data-kind]").forEach((tr) => { tr.hidden = b.dataset.kind && tr.dataset.kind !== b.dataset.kind })
+    body.querySelectorAll("tr.details").forEach((d) => d.remove())
+    const trs = [...body.querySelectorAll("tr[data-kinds]")]
+    trs.sort((x, y) => Number(y.dataset[k || "total"] ?? 0) - Number(x.dataset[k || "total"] ?? 0)).forEach((tr) => { tr.hidden = k && !tr.dataset.kinds.split(" ").includes(k); body.append(tr) })
   }))
+  later.push(() => { if (fnKind?.container === container && fnKind.k) $(`#fkind [data-kind="${fnKind.k}"]:not([disabled])`)?.click() })
   for (const [type, m] of mem) {
     const qy = Q["memory " + type]
     h += `<h2>Memory per function <span class="muted small">from the SDK</span></h2>` + rateChart(qy, m.live ? "Memory in use over time" : "Memory allocated over time") +
@@ -376,32 +409,37 @@ async function app(q) {
   if (flames.length) h += `<h2>Flame graphs</h2><p class="lead">The full call paths: each box is a function, its width is its share of the time. Click a box to zoom in.</p>` + flames.map(([t, qy]) => flameToggle(qy, `Flame graph: ${t}`)).join("")
   return h
 }
-// the load line of each function row: one /api/fnseries call per signal
-async function loadLines(rows) {
-  const groups = new Map()
-  for (const r of rows) { const k = r.query + "\u0000" + (r.callsQ ?? ""); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r) }
-  await Promise.all([...groups.values()].map(async (list) => {
-    let out
-    try { out = await get("fnseries", { query: list[0].query, calls: list[0].callsQ ?? "", fn: list.map((r) => r.fn), slices: 30 }) }
-    catch { list.forEach((r) => { const el = document.getElementById(r.id); if (el) el.innerHTML = `<span class="muted small">—</span>` }); return }
-    for (const r of list) {
-      const el = document.getElementById(r.id), pts = out.fns[r.fn]
-      if (!el || !pts) continue
-      const useCalls = pts.some(([, c]) => c), vals = pts.map(([v, c]) => (useCalls ? c : v))
-      const [pi, pv] = peakOf(vals), t = (i) => new Date(out.from + i * out.width).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-      const peak = pi >= 0 && pv ? `peak ${useCalls ? int(pv) + " calls" : amount(pv, out.unit)} at ${t(pi)}` : "no load"
-      el.innerHTML = `<div class="ldcell">${spark(vals, r.color, { w: 130, h: 26, title: `${useCalls ? "Calls" : "Time"} in each slice of the range; ${peak}` })}<span class="muted small">${peak}</span></div>`
-    }
-  }))
+// a function's measured time over its kinds: CPU and waits; the SDK's async db/http calls are the network's waits
+// seen again when it has network waits, so they are not added twice
+const measured = (by) => Object.entries(by).reduce((t, [k, r]) => t + (by.net && (k === "db" || k === "http") ? 0 : r.ns ?? r), 0)
+// the load line of each function row: its time measured in each slice; one /api/fnseries call per signal
+async function loadLines(groups, rows) {
+  const sigs = new Map()
+  for (const r of rows) { if (!sigs.has(r.k)) sigs.set(r.k, { query: r.query, fns: [] }); sigs.get(r.k).fns.push(r.fn) }
+  const got = await Promise.all([...sigs].map(([k, s]) => get("fnseries", { query: s.query, fn: s.fns, slices: 30 }).then((o) => [k, o], () => [k, null])))
+  const ok = got.filter(([, o]) => o), first = ok[0]?.[1]
+  for (const g of groups) {
+    const el = document.getElementById(g.id)
+    if (!el) continue
+    if (!first) { el.innerHTML = `<span class="muted small">—</span>`; continue }
+    const vals = first.fns[Object.keys(first.fns)[0]].map((_, i) => measured(Object.fromEntries(ok.filter(([k, o]) => g.by[k] && o.fns[g.fn]).map(([k, o]) => [k, o.fns[g.fn][i]?.[0] ?? 0]))))
+    const [pi, pv] = peakOf(vals), t = (i) => new Date(first.from + i * first.width).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    const peak = pi >= 0 && pv ? `busiest at ${t(pi)}` : "no load"
+    el.innerHTML = `<div class="ldcell">${spark(vals, "var(--accent)", { w: 130, h: 26, title: `Time measured (CPU and waits) in each slice of the range; ${peak}: ${amount(pv, "nanoseconds")}` })}<span class="muted small">${peak}</span></div>`
+  }
 }
 const peakOf = (v) => v.reduce((b, x, i) => (x > b[1] ? [i, x] : b), [-1, 0])
 const sliceTime = (i, from, to, n) => { const t = (x) => new Date(x).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); return `${t(from + i * (to - from) / n)}–${t(from + (i + 1) * (to - from) / n)}` }
 
 // ---------- One function ----------
-// Everything about one function of one app: when it ran (first and last seen, each window it ran in, with its
-// start, end, runs and time per run), how long it takes, where its time goes and its steps.
-const KIND_LABEL = { cpu: "CPU", net: "Network", disk: "Disk", db: "DB call", http: "HTTP call", grpc: "gRPC call" }
-const VERBS = { net: ["waiting on databases and services", "calls"], disk: ["waiting on disk flushes", "flushes"], db: ["in async database calls", "calls"], http: ["in async HTTP calls", "calls"], grpc: ["in gRPC calls", "calls"] }
+// Everything about one function of one app, in words that say what each number counts: how many times it ran (exact
+// with the collector's -calls, else estimated from its steps, else "not counted"), how long one run takes, what one
+// run spends its time on (each database port and service apart, disk flushes, CPU), whether that is normal, who calls
+// it, which lines wait, and when it ran.
+const KIND_LABEL = { cpu: "CPU", net: "Network", disk: "Disk flushes", db: "DB call", http: "HTTP call", grpc: "gRPC call" }
+const VERBS = { net: ["waiting on databases and services", "round trips"], disk: ["waiting on disk flushes", "flushes"], db: ["in async database calls (SDK)", "calls"], http: ["in async HTTP calls (SDK)", "calls"], grpc: ["in gRPC calls (SDK)", "calls"] }
+const PORTS = { 5432: "Postgres", 3306: "MySQL", 6379: "Redis", 27017: "MongoDB", 9042: "Cassandra", 11211: "Memcached", 9092: "Kafka", 5672: "RabbitMQ", 9200: "Elasticsearch", 443: "HTTPS", 80: "HTTP", 50051: "gRPC" }
+const portName = (p) => p === "" ? "gRPC calls (Go, no port)" : PORTS[p] ? `${PORTS[p]} :${p}` : `service on :${p}`
 // the signals of an app (from /api/app): CPU, then each wait the app can have
 function signalsOf(out) {
   const Q = out.queries, keys = Object.keys(out.waits), counted = out.cpu.some((r) => r.a.calls)
@@ -409,61 +447,116 @@ function signalsOf(out) {
     ...SIGNALS.map(([k, , color], i) => ({ k, label: KIND_LABEL[k], color, query: Q[keys[i]], callsQ: Q[keys[i] + " calls"], verb: VERBS[k][0], unit: VERBS[k][1] })).filter((s) => s.query)]
 }
 const fnHref = (container, version, fn) => href("fn", { container, version, fn })
+// runs estimated from the steps: the call count most of its direct steps share (each within 5%); a function that
+// calls Postgres once and a service once per run has 2 round trips per run, and both steps count its runs
+function estimateRuns(parts) {
+  const counts = parts.filter((p) => p.sig.k !== "cpu").flatMap((p) => p.steps.filter((s) => s.fn !== "(itself)" && s.calls > 0).map((s) => s.calls))
+  let best = null, votes = 0
+  for (const c of counts) { const n = counts.filter((x) => Math.abs(x - c) <= 0.05 * c).length; if (n > votes || (n === votes && c > best)) { best = c; votes = n } }
+  // one step, or steps that agree; steps that each run a different number of times (a loop running whatever it is
+  // given) say nothing about its runs
+  return counts.length === 1 || votes >= 2 ? best : null
+}
+const span = (ms) => ms >= 6e4 ? `${fmt(ms / 6e4, ms % 6e4 ? 1 : 0)} min` : `${ms / 1e3} s`
+const median = (v) => { const s = [...v].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : null }
 async function fnPage(q) {
   const container = q.get("container"), version = q.get("version") ?? "", fn = q.get("fn")
-  const head = `<div class="crumb"><a href="#/apps">Apps</a> › <a href="${href("app", { container, version })}">${H(container)}</a> › function</div><h1 class="mono fnh">${H(fn)}</h1>`
-  let out
-  try { out = await get("app", { container, version, match: "", top: 1 }) } catch (e) { return head + `<p class="err">${H(e.message)}</p>` }
-  const sigs = signalsOf(out)
+  const crumb = `<div class="crumb"><a href="#/apps">Apps</a> › <a href="${href("app", { container, version })}">${H(container)}</a> › function</div><h1 class="mono fnh">${H(fn)}</h1>`
+  let out, all
+  try { [out, all] = await Promise.all([get("app", { container, version, match: "auto", top: 1 }), get("apps")]) } catch (e) { return crumb + `<p class="err">${H(e.message)}</p>` }
+  const sigs = signalsOf(out), Q = out.queries
   appSignals = sigs
-  // per signal: total, calls, its points over the range (30 slices), file and lines
-  let present = sigs
-  try { const st = await get("steps", { fn, query: sigs.map((s) => s.query), calls: sigs.map((s) => s.callsQ ?? "") }); present = sigs.filter((_, i) => st.parts[i].total > 0) } catch {}
-  const per = (await Promise.all(present.map(async (s) => {
-    try { return { s, f: await get("function", { query: s.query, calls: s.callsQ ?? "", fn, slices: 30 }) } } catch { return null }
-  }))).filter((x) => x && x.f.total > 0)
-  if (!per.length) return head + `<p class="muted">${H(fn)} did not run in this time range. Try a longer time range at the top right.</p>`
-  const main = [...per].sort((a, b) => (b.f.calls ?? -1) - (a.f.calls ?? -1) || b.f.total - a.f.total)[0] // the signal that counts its runs
-  const counted = main.f.calls != null, pts = main.f.points, width = main.f.width
-  const total = per.reduce((t, p) => t + p.f.total, 0)
-  const active = pts.map(([t, v, c], i) => ({ i, t, v, c })).filter((p) => (counted ? p.c : p.v) > 0)
-  const first = active[0], last = active.at(-1)
+  // what it spent its time on, per signal (one merge each), and its exact runs when the collector counts them (-calls)
+  let st, counted
+  try { [st, counted] = await Promise.all([
+    get("steps", { fn, query: sigs.map((s) => s.query), calls: sigs.map((s) => s.callsQ ?? "") }),
+    get("function", { query: Q.calls, fn, slices: 30 }).catch(() => null),
+  ]) } catch (e) { return crumb + `<p class="err">${H(e.message)}</p>` }
+  const parts = st.parts.map((p, i) => ({ ...p, sig: sigs[i] })).filter((p) => p.total > 0)
+  if (!parts.length) return crumb + `<p class="muted">${H(fn)} did not run in this time range. Try a longer time range at the top right.</p>`
+  const net = parts.find((p) => p.sig.k === "net")
+  // over time per signal (30 slices of whole 10 s windows), and the network split by destination port
+  const [per, dests] = await Promise.all([
+    Promise.all(parts.map((p) => get("function", { query: p.sig.query, calls: p.sig.k === "cpu" ? "" : p.sig.callsQ ?? "", fn, slices: 30 }).then((f) => ({ ...p, f }), () => null))).then((l) => l.filter(Boolean)), // a signal that fails is left out
+    net ? get("dests", { query: net.sig.query, calls: net.sig.callsQ ?? "", fn }).then((d) => d.dests).catch(() => []) : [],
+  ])
+  if (!per.length) return crumb + `<p class="err">Parca did not answer for ${H(fn)}. Try again, or a shorter time range.</p>`
+  // the SDK's async db/http calls of a function that also has network round trips are the same waits seen twice
+  const summed = per.filter((p) => !(net && (p.sig.k === "db" || p.sig.k === "http")))
+  const total = summed.reduce((t, p) => t + p.total, 0)
+  const exact = counted?.total > 0 ? counted.total : null, est = exact ? null : estimateRuns(parts), runs = exact ?? est
+  const perRun = runs ? total / runs : null
+  const waits = per.filter((p) => p.sig.k !== "cpu"), mainW = [...waits].sort((a, b) => b.total - a.total)[0], cpu = per.find((p) => p.sig.k === "cpu")
+  const width = (mainW ?? per[0]).f.width, pts = (mainW ?? per[0]).f.points
   const tm = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
-  const perRun = active.filter((p) => p.c >= 5).map((p) => ({ ...p, pc: p.v / p.c })) // windows with a few runs, to judge time per run
-  const fastest = perRun.reduce((b, p) => (!b || p.pc < b.pc ? p : b), null), slowest = perRun.reduce((b, p) => (!b || p.pc > b.pc ? p : b), null)
-  const busiest = active.reduce((b, p) => (!b || (counted ? p.c > b.c : p.v > b.v) ? p : b), null)
-  const span = first && last ? last.t + width - first.t : 0
-  const file = per.find((p) => p.f.file)?.f
-  const unitWord = main.s.unit === "flushes" ? "flushes" : counted ? "runs" : ""
-  let h = head + `<div class="meta">${file ? `<span class="mono">${H(file.file)}${file.lines.length ? ` · line ${file.lines.slice(0, 3).map(([l]) => l).join(", ")}` : ""}</span> · ` : ""}in <a href="${href("app", { container, version })}">${H(container)}</a>${version ? ` <span class="tag">${H(version)}</span>` : ""}</div>`
+  // when it ran: the slices with any of its time; runs per slice exact, else its main wait's calls
+  const activeIdx = pts.map((_, i) => i).filter((i) => per.some((p) => p.f.points[i]?.[1] > 0))
+  const first = activeIdx[0], last = activeIdx.at(-1), activeMin = activeIdx.length * width / 6e4
+  // normal vs now: the median time per call of its biggest wait over the slices it ran in, against its latest slice
+  const perCallSlices = mainW ? mainW.f.points.filter(([, v, c]) => c >= 5).map(([t, v, c]) => [t, v / c]) : []
+  const normal = median(perCallSlices.map(([, x]) => x)), now = perCallSlices.at(-1)?.[1] ?? null, ratio = normal && now ? now / normal : null
+  // share of the app
+  const app = all.apps.filter((a) => a.container === container && (!version || a.version === version)).reduce((t, a) => ({ wait: t.wait + a.netNs + a.fsyncNs }), { wait: 0 })
+  const fnWait = per.filter((p) => p.sig.k === "net" || p.sig.k === "disk").reduce((t, p) => t + p.total, 0)
+  const cpuShare = cpu && out.cpuTotalNs.a ? cpu.total / out.cpuTotalNs.a : 0, waitShare = app.wait ? fnWait / app.wait : 0
+  const file = fileOf(fn, per), lines = waits.flatMap((p) => p.f.lines.map(([l, v]) => ({ l, v, sig: p.sig }))).filter((x) => x.l && x.v >= total * 0.005 && file && !(goroot(file) && !stdGo(fn)))
+  // what one run is made of: each destination of its network waits, disk flushes, SDK calls, CPU
+  const rows = [
+    ...(dests.length ? dests.map((d) => ({ label: portName(d.port), color: "var(--net)", ns: d.ns, calls: d.calls, unit: d.port === "" ? "calls" : "round trips" })) : net ? [{ label: "Network", color: "var(--net)", ns: net.total, calls: net.calls, unit: "round trips" }] : []),
+    ...per.filter((p) => p.sig.k !== "cpu" && p.sig.k !== "net").map((p) => ({ label: p.sig.label, color: p.sig.color, ns: p.total, calls: p.calls, unit: p.sig.unit, dup: net && (p.sig.k === "db" || p.sig.k === "http") })),
+    ...(cpu ? [{ label: "CPU (sampled)", color: "var(--cpu)", ns: cpu.total, calls: null, unit: "" }] : []),
+  ]
+  const dominant = rows.filter((r) => !r.dup).sort((a, b) => b.ns - a.ns)[0]
+  // the one-line answer
+  const runText = exact ? `${int(exact)} runs` : est ? `≈ ${int(est)} runs` : "runs not counted"
+  const parts1 = rows.filter((r) => !r.dup && r.ns / total >= 0.01).map((r) => `${pct(r.ns / total)} ${r.label}${r.calls ? ` (${perCall(r.ns, r.calls, "nanoseconds")} per ${r.unit === "flushes" ? "flush" : r.unit === "round trips" ? "round trip" : "call"})` : ""}`)
+  let h = crumb + `<div class="meta">${file ? `<span class="mono">${H(file)}</span> · ` : ""}in <a href="${href("app", { container, version })}">${H(container)}</a>${version ? ` <span class="tag">${H(version)}</span>` : ""} · last ran ${last != null ? ago(pts[last][0] + width) : "—"}</div>`
+  h += `<div class="answer"><span class="big" aria-hidden="true">🧭</span><div><b>${runText}${perRun ? `, ${exact ? "" : "≈ "}${amount(perRun, "nanoseconds")} per run` : ""}.</b> Its time: ${parts1.join(" · ")}.${ratio && ratio >= 1.5 ? ` <b class="delta bad">Now ${fmt(ratio, 1)}× slower than normal.</b>` : ""}</div></div>`
   const t = (color, label, big, sub) => tile({ color, label, big: `<b>${big}</b>`, sub })
-  h += `<div class="tiles">${t(main.s.color, counted ? `How many times (${main.s.label.toLowerCase()} ${main.s.unit})` : "How many times", counted ? int(main.f.calls) : "not counted", counted ? `${fmt(main.f.calls / Math.max(1, span / 6e4), 1)} per minute while active` : "CPU is sampled, not counted")}
-    ${t(main.s.color, "Time per run", counted ? perCall(main.f.total, main.f.calls, "nanoseconds") : "—", counted ? `average · fastest window ${fastest ? amount(fastest.pc, "nanoseconds") : "—"} · slowest ${slowest ? amount(slowest.pc, "nanoseconds") : "—"}` : "needs counted calls")}
-    ${t("var(--wait)", "Total time", amount(total, "nanoseconds"), per.map((p) => `${p.s.label} ${pct(p.f.total / total)}`).join(" · "))}
-    ${t("var(--accent)", "First seen → last seen", first ? `${tm(first.t)}` : "—", last ? `→ ${tm(last.t + width)} · active ${span >= 6e4 ? `${fmt(span / 6e4, 0)} min` : `${fmt(span / 1e3, 0)} s`}` : "")}</div>`
-  const notes = []
-  if (busiest) notes.push(`<b>Busiest</b> ${tm(busiest.t)}–${tm(busiest.t + width)}: ${counted ? `${int(busiest.c)} ${unitWord}` : amount(busiest.v, "nanoseconds")}`)
-  if (slowest) notes.push(`<b>Slowest</b> ${tm(slowest.t)}–${tm(slowest.t + width)}: ${amount(slowest.pc, "nanoseconds")} per run`)
-  if (fastest) notes.push(`<b>Fastest</b> ${tm(fastest.t)}–${tm(fastest.t + width)}: ${amount(fastest.pc, "nanoseconds")} per run`)
-  if (notes.length) h += `<div class="peaks">${notes.map((n) => `<div class="peak" style="--k:var(--accent)"><div class="s" style="color:var(--ink)">${n}</div></div>`).join("")}</div>`
-  // charts, one pair per signal
-  h += `<h2>Over time</h2><div class="charts" id="fncharts"><div class="a"></div><div class="b"></div></div>`
+  h += `<div class="tiles">${t("var(--accent)", "Runs", exact ? int(exact) : est ? `≈ ${int(est)}` : "not counted", exact ? `counted exactly · ${fmt(exact / Math.max(activeMin, 1 / 6), 1)} per minute while it ran` : est ? `estimated from its steps (each step's calls) · ${fmt(est / Math.max(activeMin, 1 / 6), 1)} per minute while it ran` : parts.some((p) => p.sig.k !== "cpu" && p.steps.some((x) => x.fn !== "(itself)" && x.calls > 0)) ? "its steps run different numbers of times, so its runs cannot be told from them; the collector's -calls counts them (native code)" : "the collector's -calls counts them (native code)")}
+    ${t("var(--accent)", "Time per run", perRun ? `${exact ? "" : "≈ "}${amount(perRun, "nanoseconds")}` : "—", perRun ? "all its CPU and waits ÷ runs" : "needs runs; per-call times are below")}
+    ${t("var(--wait)", "Share of the app", `${pct(Math.max(waitShare, cpuShare))}`, `${pct(waitShare)} of the app's network and disk waits · ${pct(cpuShare)} of its CPU`)}
+    ${t(ratio && ratio >= 1.5 ? "var(--bad)" : "var(--good)", "Now vs normal", now ? amount(now, "nanoseconds") : "—", normal ? `per ${mainW.sig.unit === "flushes" ? "flush" : "call"} in its latest slice · normal ${amount(normal, "nanoseconds")} (the median)${ratio ? ` · ${ratio >= 1.5 ? `${fmt(ratio, 1)}× slower` : ratio <= 0.67 ? `${fmt(1 / ratio, 1)}× faster` : "about normal"}` : ""}` : "needs a few calls per slice")}</div>`
+  // what one run is made of
+  h += `<h2>What its time is spent on</h2><p class="lead">${runs ? `Per run: each part's time ÷ ${exact ? "" : "≈ "}${int(runs)} runs. ` : ""}Per call: the time of one round trip, flush or call. "Measured" adds up its CPU and waits over all its runs; time it spends on locks, sleeps, DNS or connecting is not measured.</p>
+    <div class="stack">${rows.filter((r) => !r.dup).map((r) => `<span style="--k:${r.color};flex:${r.ns}" title="${H(r.label)}: ${amount(r.ns, "nanoseconds")}">${r.ns / total > 0.12 ? H(r.label) + " " + pct(r.ns / total) : ""}</span>`).join("")}</div>` +
+    table([["Part"], ["Calls", "n"], ["Per call", "n"], ...(runs ? [["Per run", "n"]] : []), ["Measured", "n"], ["Share", "n"]],
+      rows.map((r) => `<tr${r.dup ? ' class="muted"' : ""}><td><span class="kind" style="--k:${r.color}"><i></i>${H(r.label)}</span>${r.dup ? ` <span class="small">(the same waits as Network, seen by the SDK; not added)</span>` : ""}</td><td class="n">${r.calls ? `${int(r.calls)} <span class="muted small">${r.unit}</span>` : "—"}</td>
+        <td class="n"><b>${r.calls ? perCall(r.ns, r.calls, "nanoseconds") : "—"}</b></td>${runs ? `<td class="n">${amount(r.ns / runs, "nanoseconds")}</td>` : ""}<td class="n">${amount(r.ns, "nanoseconds")}</td><td class="n">${r.dup ? "—" : bar(r.ns, total, pct(r.ns / total), r.color)}</td></tr>`))
+  if (!cpu && waits.length) h += `<p class="small muted">No CPU samples for this function: it hardly runs on the CPU, or the Parca agent cannot name it (.NET managed code).</p>`
+  // over time
+  h += `<h2>Over time</h2><div class="charts three" id="fncharts"><div class="a"></div><div class="b"></div><div class="c"></div></div>`
   later.push(() => {
-    const [from, to] = rangeBounds(), el = $("#fncharts")
-    timeChart(el.querySelector(".a"), { title: counted ? `How many times, in each slice (${amount(width * 1e6, "nanoseconds")})` : "Time in each slice", series: per.map((p) => ({ name: p.s.label, points: p.f.points.map(([t, v, c]) => [t, p.f.calls != null ? c : v]) })).filter((x, i) => counted ? per[i].f.calls != null : true), format: counted ? (v) => int(v) : (v) => amount(v, "nanoseconds"), from, to, onRange: setCustom })
-    timeChart(el.querySelector(".b"), { title: "Time per run, in each slice", series: per.filter((p) => p.f.calls != null).map((p) => ({ name: p.s.label, points: p.f.points.map(([t, v, c]) => [t, c ? v / c : null]) })), format: (v) => amount(v, "nanoseconds"), from, to, onRange: setCustom })
+    const [from, to] = rangeBounds(), el = $("#fncharts"), withC = waits.filter((p) => p.f.calls != null)
+    timeChart(el.querySelector(".a"), { title: `Time in each ${span(width)} slice, by kind`, series: per.map((p) => ({ name: p.sig.label, color: p.sig.color, points: p.f.points.map(([t, v]) => [t, v]) })), format: (v) => amount(v, "nanoseconds"), from, to, onRange: setCustom })
+    if (withC.length) timeChart(el.querySelector(".b"), { title: "Time per call", series: withC.map((p) => ({ name: p.sig.label, color: p.sig.color, points: p.f.points.map(([t, v, c]) => [t, c ? v / c : null]) })), format: (v) => amount(v, "nanoseconds"), from, to, onRange: setCustom })
+    const counts = [...(exact ? [{ name: "runs", color: "var(--accent)", points: counted.points.map(([t, v]) => [t, v]) }] : []), ...withC.map((p) => ({ name: p.sig.unit === "flushes" ? p.sig.label : `${p.sig.label} ${p.sig.unit}`, color: p.sig.color, points: p.f.points.map(([t, , c]) => [t, c]) }))]
+    if (counts.length) timeChart(el.querySelector(".c"), { title: exact ? "Runs and calls in each slice" : "Calls in each slice", series: counts, format: (v) => int(v), from, to, onRange: setCustom })
   })
-  // when it ran: one row per window with activity, newest first
-  const cols = per.filter((p) => p.f.calls != null)
-  h += `<h2>When it ran</h2><p class="lead">Each window of the time range in which it ran: start and end, how many times, and how long each run took on average. Prioby adds calls up in 10-second windows and does not keep each single call, so a single run's own start and end are not stored.</p>` +
-    table([["Start"], ["End"], ...cols.flatMap((p) => [[`${p.s.label} ${p.s.unit}`, "n"], ["Per run", "n"]]), ["Time in it", "n"]],
-      [...pts.keys()].filter((i) => per.some((p) => p.f.points[i][1] > 0)).reverse().slice(0, 60).map((i) => {
-        const t0 = pts[i][0], all = per.reduce((s, p) => s + p.f.points[i][1], 0)
-        return `<tr><td>${tm(t0)}</td><td class="muted">${tm(t0 + width)}</td>${cols.map((p) => { const [, v, c] = p.f.points[i]; return `<td class="n">${int(c)}</td><td class="n"><b>${c ? amount(v / c, "nanoseconds") : "—"}</b></td>` }).join("")}<td class="n">${amount(all, "nanoseconds")}</td></tr>`
-      }), "It did not run in this time range.")
-  // where the time went, steps, callers: the trace panel
-  h += `<h2>Where its time goes, step by step</h2><div id="fnlife" class="panel"></div>`
-  later.push(() => lifePanel($("#fnlife"), fn))
+  // its steps
+  h += `<h2>Its steps</h2><p class="lead">The functions it calls, with what each spent its time on and how long one call takes. Click one to open its page.</p>` + stepsTable(per, total, (f) => fnHref(container, version, f))
+  // called from
+  const callerSrc = mainW ?? per[0], cAvg = callerSrc.f.calls ? callerSrc.f.total / callerSrc.f.calls : null
+  h += `<h2>Called from</h2>` + table([["Caller"], ["Share", "n"], ["Calls", "n"], ["Per call", "n"]],
+    callerSrc.f.callers.filter((c) => c.v >= callerSrc.f.total * 0.005).map((c) => {
+      const pc = c.calls ? c.v / c.calls : null, slow = pc && cAvg && pc > 1.5 * cAvg
+      return `<tr><td class="fn">${c.fn === "(root)" ? '<span class="muted">the thread\'s start</span>' : `<a class="mono" href="${fnHref(container, version, c.fn)}">${H(c.fn)}</a>`}</td><td class="n">${pct(c.v / callerSrc.f.total)}</td><td class="n">${int(c.calls)}</td><td class="n"><b${slow ? ' class="delta bad"' : ""}>${pc ? amount(pc, "nanoseconds") : "—"}</b>${slow ? ` <span class="small delta bad">slower when called from here</span>` : ""}</td></tr>`
+    }), "Nothing calls it in this time range.") + `<p class="small muted">From its ${H(callerSrc.sig.label.toLowerCase())} profile${callerSrc.sig.k !== "cpu" ? `: per call is the time of one ${H(callerSrc.sig.unit === "flushes" ? "flush" : "round trip")} it made when called from there` : ""}.</p>`
+  // the lines that wait
+  if (lines.length) h += `<h2>The lines that wait</h2>` + table([["Line"], ["Spent on"], ["Share", "n"]], lines.sort((a, b) => b.v - a.v).slice(0, 8).map((x) => `<tr><td class="mono">${H(file.split("/").pop())}:${x.l}</td><td><span class="kind" style="--k:${x.sig.color}"><i></i>${H(x.sig.label)}</span></td><td class="n">${bar(x.v, total, pct(x.v / total), x.sig.color)}</td></tr>`))
+  // when it ran
+  const exactPts = exact ? counted.points : null
+  h += `<details class="flame"><summary>When it ran: ${first != null ? `between ${tm(pts[first][0])} and ${tm(pts[last][0] + width)}, in ${activeIdx.length} of ${pts.length} slices of ${span(width)}` : "not in this range"}</summary>
+    <p class="small muted">Prioby adds calls up in 10-second windows and does not record each run, so one run's own start and end are not known; these are the slices it ran in.</p>` +
+    table([["Start"], ["End"], [exact ? "Runs" : mainW ? `${mainW.sig.label} ${mainW.sig.unit}` : "Calls", "n"], ["Per call", "n"], ["Measured", "n"]],
+      [...activeIdx].reverse().map((i) => {
+        const tt = pts[i][0], m = mainW?.f.points[i], n = exact ? exactPts[i]?.[1] : m?.[2], meas = summed.reduce((s, p) => s + (p.f.points[i]?.[1] ?? 0), 0)
+        return `<tr><td>${tm(tt)}</td><td class="muted">${tm(tt + width)}</td><td class="n">${int(n)}</td><td class="n"><b>${m?.[2] ? amount(m[1] / m[2], "nanoseconds") : "—"}</b></td><td class="n">${amount(meas, "nanoseconds")}</td></tr>`
+      })) + `</details>`
+  // flame graph of the stacks through it
+  h += `<details class="flame" id="fnflame"><summary>Flame graph: every path through it (${H((mainW ?? per[0]).sig.label)})</summary><div class="body"></div></details>`
+  later.push(() => { const d = $("#fnflame"); d.addEventListener("toggle", async () => { if (!d.open || d.dataset.done) return; d.dataset.done = 1; const b = d.querySelector(".body"); b.innerHTML = `<div class="loading">Loading…</div>`; try { flameGraph(b, await get("flame", { query: (mainW ?? per[0]).sig.query, fn }), { search: fn }) } catch (e) { b.innerHTML = `<p class="err">${H(e.message)}</p>` } }) })
+  h += `<p class="small muted notsee">Measured: CPU (sampled), TCP round trips to databases and services, disk flushes (fsync), and the SDK's async calls. Not measured: locks, sleeps, DNS, connecting, disk reads, and calls that got no reply (timeouts, refused). Averages only: slow outliers and percentiles are not shown.</p>`
   return h
 }
 
@@ -667,7 +760,7 @@ const setLive = (on) => { liveBtn.setAttribute("aria-pressed", on); liveBtn.quer
 liveBtn.addEventListener("click", () => setLive(liveBtn.getAttribute("aria-pressed") !== "true"))
 setLive(localStorage.getItem("prioby.live") === "1")
 setInterval(() => {
-  if (liveBtn.getAttribute("aria-pressed") !== "true" || custom || document.hidden || document.querySelector("tr.details, details.flame[open], #fg .fg, #diff .fg, input:focus")) return
+  if (liveBtn.getAttribute("aria-pressed") !== "true" || custom || document.hidden || document.querySelector("tr.details, details.flame[open], #fg .fg, #diff .fg, .life, #fnflame[open], input:focus")) return
   render(true)
 }, 10e3)
 addEventListener("hashchange", () => render())

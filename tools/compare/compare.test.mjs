@@ -21,7 +21,8 @@ const p = Buffer.from(msg(
   sample([3, 2, 2, 1], 7e10), // query <- handle <- handle (recursion) <- main: handle counted once; > 2^32
   sample([9], 5),             // a location the server could not name (address 0x1f40)
   fn(1, 1), fn(2, 2), fn(3, 3), fn(4, 4),
-  loc(1, 1), loc(2, 3, 2), loc(3, 4), field(4, msg(field(1, 9), field(3, 8000))),
+  // location 2: handle with score inlined, its lines caller first as Parca sends them
+  loc(1, 1), loc(2, 2, 3), loc(3, 4), field(4, msg(field(1, 9), field(3, 8000))),
   ...strings.map((s) => field(6, str(s))),
 ))
 

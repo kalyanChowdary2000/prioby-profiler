@@ -11,12 +11,16 @@ const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minut
 export function amount(v, unit) {
   if (v == null || !isFinite(v)) return "—"
   if (v === 0) return "0"
-  if (unit === "nanoseconds") return v >= 1e9 ? `${fmt(v / 1e9, v < 1e10 ? 2 : 1)} s` : v >= 1e5 ? `${fmt(v / 1e6, v < 1e7 ? 2 : 1)} ms` : `${fmt(v / 1e3)} µs`
+  if (unit === "nanoseconds") return v >= 9.995e8 ? `${fmt(v / 1e9, v < 9.995e9 ? 2 : 1)} s` : v >= 1e5 ? `${fmt(v / 1e6, v < 9.995e6 ? 2 : 1)} ms` : `${fmt(v / 1e3)} µs`
   if (unit === "bytes") return v >= 2 ** 30 ? `${fmt(v / 2 ** 30)} GiB` : v >= 2 ** 20 ? `${fmt(v / 2 ** 20)} MiB` : `${fmt(v / 1024)} KiB`
   return int(v)
 }
 // One call's share of a value: ms per call for time, bytes per call for bytes.
 export const perCall = (v, calls, unit) => calls ? amount(v / calls, unit) : "—"
+
+// The Parca agent's line numbers for Go are the start line of the function before, not where the time went: CPU
+// samples (sampleType "samples") of .go files get no lines.
+export const cpuGo = (data, file) => data.sampleType === "samples" && /\.go$/.test(file ?? "")
 
 // ---------- flame graph ----------
 // tree: {n, v, s, f, l, c} from the server (diff: also va, the value on side A, and totals ta/tb).
@@ -89,7 +93,7 @@ export function flameGraph(el, data, opts = {}) {
     tip.innerHTML = `<b class="mono">${H(n.n)}</b><br>` +
       (diff ? `A: ${amount(n.va ?? 0, unit)} (${pct((n.va ?? 0) / root.va)}) → B: ${amount(n.v, unit)} (${pct(share)})` : `${amount(n.v, unit)}, ${pct(share)} of the total, ${pct(ofParent)} of its caller`) +
       (n.s ? `<br>itself (not in what it called): ${amount(n.s, unit)}` : "") +
-      (n.f ? `<br><span class="mono">${H(n.f)}</span>${n.l ? ` line${n.l.length > 1 ? "s" : ""} ${n.l.map(([l, v]) => `${l} (${pct(v / n.v)})`).join(", ")}` : ""}` : "")
+      (n.f ? `<br><span class="mono">${H(n.f)}</span>${n.l && !cpuGo(data, n.f) ? ` line${n.l.length > 1 ? "s" : ""} ${n.l.map(([l, v]) => `${l} (${pct(v / n.v)})`).join(", ")}` : ""}` : "")
     const r = el.getBoundingClientRect()
     tip.hidden = false
     tip.style.left = `${Math.min(e.clientX - r.left + 12, r.width - 380)}px`
@@ -119,7 +123,8 @@ export function diffTree(a, b) {
 // the validated categorical order (dataviz reference palette): blue, orange, aqua, yellow, magenta, green, violet, red
 const COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
 export function timeChart(el, { series, format = (v) => fmt(v), from, to, onRange, title = "" }) {
-  const shown = series.slice(0, 8), W = Math.max(el.clientWidth, 320), Hh = 170, R = 12, T = 10, B = 24
+  const shown = series.slice(0, 8).map((s, i) => ({ ...s, color: s.color ?? COLORS[i] }))
+  const W = Math.max(el.clientWidth, 320), Hh = 170, R = 12, T = 10, B = 24
   const pts = shown.flatMap((s) => s.points).filter((p) => p[1] != null && isFinite(p[1]))
   if (!pts.length) { el.innerHTML = `<p class="muted small">${H(title)}: no data in this time range.</p>`; return }
   const t0 = from ?? Math.min(...pts.map((p) => p[0])), t1 = to ?? Math.max(...pts.map((p) => p[0]))
@@ -134,15 +139,15 @@ export function timeChart(el, { series, format = (v) => fmt(v), from, to, onRang
   }
   // a point with no neighbour draws no line: mark it with a dot
   const dots = (s, i) => s.points.map(([t, v], k) => v == null || !isFinite(v) || s.points[k - 1]?.[1] != null || s.points[k + 1]?.[1] != null ? ""
-    : `<circle cx="${x(t).toFixed(1)}" cy="${y(v).toFixed(1)}" r="2.5" fill="${COLORS[i]}"/>`).join("")
+    : `<circle cx="${x(t).toFixed(1)}" cy="${y(v).toFixed(1)}" r="2.5" style="fill:${s.color}"/>`).join("")
   el.innerHTML = `<div class="chart-title small muted">${H(title)}${onRange ? " · drag across the chart to pick a time range" : ""}</div>
     <svg width="${W}" height="${Hh}" class="chart" role="img" aria-label="${H(title)}">
     ${ticks.map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" class="grid"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" class="axis">${H(format(v))}</text>`).join("")}
     ${times.map((t) => `<text x="${x(t)}" y="${Hh - 6}" text-anchor="middle" class="axis">${clock(t)}</text>`).join("")}
-    ${shown.map((s, i) => `<path d="${path(s)}" fill="none" stroke="${COLORS[i]}" stroke-width="1.6"/>${dots(s, i)}`).join("")}
+    ${shown.map((s, i) => `<path d="${path(s)}" fill="none" style="stroke:${s.color}" stroke-width="1.6"/>${dots(s, i)}`).join("")}
     <line class="cursor" y1="${T}" y2="${Hh - B}" visibility="hidden"/><rect class="sel" y="${T}" height="${Hh - T - B}" visibility="hidden"/>
     <rect class="hit" x="${L}" y="${T}" width="${W - L - R}" height="${Hh - T - B}" fill="transparent"/></svg>
-    ${shown.length > 1 || series.length > 8 ? `<div class="legend small">${shown.map((s, i) => `<span><i style="background:${COLORS[i]}"></i>${H(s.name)}</span>`).join("")}${series.length > 8 ? `<span class="muted">${series.length - 8} more not drawn</span>` : ""}</div>` : ""}
+    ${shown.length > 1 || series.length > 8 ? `<div class="legend small">${shown.map((s) => `<span><i style="background:${s.color}"></i>${H(s.name)}</span>`).join("")}${series.length > 8 ? `<span class="muted">${series.length - 8} more not drawn</span>` : ""}</div>` : ""}
     <div class="chart-tip small" hidden></div>`
   const svg = el.querySelector("svg"), cursor = svg.querySelector(".cursor"), sel = svg.querySelector(".sel"), hit = svg.querySelector(".hit"), tip = el.querySelector(".chart-tip")
   const tOf = (e) => t0 + ((e.clientX - svg.getBoundingClientRect().left - L) / (W - L - R)) * (t1 - t0)
@@ -152,7 +157,7 @@ export function timeChart(el, { series, format = (v) => fmt(v), from, to, onRang
     cursor.setAttribute("x1", x(t)); cursor.setAttribute("x2", x(t)); cursor.setAttribute("visibility", "visible")
     const near = shown.map((s, i) => { const p = s.points.reduce((b, q) => Math.abs(q[0] - t) < Math.abs(b[0] - t) ? q : b, s.points[0] ?? [0, null]); return [i, s.name, p] })
     tip.hidden = false
-    tip.innerHTML = `${clock(near[0]?.[2][0] ?? t)}<br>` + near.map(([i, n, p]) => `<i style="background:${COLORS[i]}"></i>${shown.length > 1 ? H(n) + ": " : ""}${H(format(p[1]))}`).join("<br>")
+    tip.innerHTML = `${clock(near[0]?.[2][0] ?? t)}<br>` + near.map(([i, n, p]) => `<i style="background:${shown[i].color}"></i>${shown.length > 1 ? H(n) + ": " : ""}${H(format(p[1]))}`).join("<br>")
     tip.style.left = `${Math.min(x(t) + 10, W - 220)}px`
     if (start != null) { sel.setAttribute("x", Math.min(x(start), x(t))); sel.setAttribute("width", Math.abs(x(t) - x(start))); sel.setAttribute("visibility", "visible") }
   })
