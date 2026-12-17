@@ -35,6 +35,7 @@ config() {
   step "compose file" docker compose -f deploy/compose.yml config -q
   step "compose file, --profile parca" docker compose -f deploy/compose.yml --profile parca config -q
   for f in collector/scripts/*.mjs lab/tool-matrix/*.mjs; do step "node --check $f" node --check "$f"; done
+  step "compare.mjs pprof decoder test" node --test collector/scripts/compare.test.mjs
 }
 
 [ $# -eq 0 ] && set -- collector sdks config
