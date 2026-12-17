@@ -107,6 +107,20 @@ Operator metrics (`-metrics`): `prioby_traces_total`, `prioby_net_unjoined_total
 
 Each call costs one trap into the kernel. In the lab, counting a 9 ms Go function at about 800 calls per second cost nothing measurable ([NOTES](NOTES.md), section "P3"); the cost for functions called far more often was not measured. The compare script shows CPU per call for counted functions. A name no running program has yet is logged once at start; counting starts when a program with it starts.
 
+## Limits
+
+Fixed sizes in this version. Past them data is lost, not memory: none of them grows without bound except the per-window sums.
+
+| What | Size | When full |
+|---|---|---|
+| Open network rounds (one per TCP connection with a request in flight) | 65,536 | the least recently used round is forgotten and not reported |
+| Threads inside an `fsync` at one time | 16,384 | the oldest start time is forgotten; that call is not reported |
+| Ring buffer for round durations | 4 MiB | durations are dropped; `prioby_net_unjoined_total` rises |
+| Counted (process, function) pairs for `-calls` | 16,384 | the least recently used pair restarts from zero |
+| A network round's two halves must meet within | 30 s | the half is dropped and counted as unjoined (an idle pooled connection can lose its last round) |
+| Unsent windows while Parca is down | 30 (5 minutes at `-flush 10s`) | the oldest window is dropped, counted in `prioby_windows_dropped_total` |
+| Series per window | not capped | one series per (process, port) with activity; a host with very many short-lived processes makes large uploads. Not measured at scale |
+
 ## Compare two builds (optional)
 
 `collector/scripts/compare.mjs` compares one app's two builds per function (CPU, waits, time per call), and can fail a CI/CD step when a function got slower. It needs Node 18 or newer and nothing else. Label your builds with `org.opencontainers.image.version`, then:

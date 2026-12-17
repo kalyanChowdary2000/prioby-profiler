@@ -89,9 +89,9 @@ Requests served in 45 s by the same app with the SDK off and on, under the same 
 
 | Language | Requests, SDK off → on | Other cost |
 |---|---|---|
-| Node.js | 10,811 → 11,058 (+2.3%); another run 11,361 → 11,214 (−1.3%) | Optional: V8 inlining off for exact memory names, −2.2% (mixed load) to −8.5% (memory-heavy load) |
+| Node.js | 10,811 → 11,058 (+2.3%); another run 11,361 → 11,214 (−1.3%); with the `http`/`https` hook (0.1.0): 10,781 → 10,552 (−2.1%) | Optional: V8 inlining off for exact memory names, −2.2% (mixed load) to −8.5% (memory-heavy load) |
 | Bun | 12,317 → 12,184 (−1.1%) | — |
-| Python | 9,142 → 7,409 (−19%); another run −25% | Worst case: a GIL-bound app where every seventh request allocates 10,000 strings. Async hooks alone, no memory: −5%. Start-up ~15 s slower in the lab container (not measured precisely) |
+| Python | 9,142 → 7,409 (−19%); another run −25%; version 0.1.0: 8,617 → 6,218 (−28%) | Worst case: a GIL-bound app where every seventh request allocates 10,000 strings. Async hooks alone, no memory: −5%. Start-up ~15 s slower in the lab container (not measured precisely) |
 | Ruby | 4,849 → 4,877 (+0.6%) | — |
 | Java | 5,527 → 5,522 (−0.1%) | — |
 | .NET | 10,825 → 10,628 (−1.8%) | +55 MiB memory; idle CPU 0.1–0.2% → 0.5–3.4% |

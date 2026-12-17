@@ -255,3 +255,54 @@ Rerun the stock-Parca column at the shipped defaults (off-CPU 0.1, 19 Hz); pin a
 3. **Production and Kubernetes:** B3 DaemonSet/Helm with Kubernetes labels, node label, auth/TLS, retries and operator metrics, overhead on real nodes, retention guidance.
 4. **Compare as a product:** B11 packaged command, compare by version, SDK data included, CI regression gate.
 5. **Launch:** comparison page (section 10, after the reruns), docs site, screenshots/video, community files, roadmap, v1.0.0 tag.
+
+---
+
+## 12. Status after the fixes (2026-12-17)
+
+What was fixed, and what cannot be finished in this repository and why. Measurements: [NOTES](NOTES.md), section "Release readiness fixes".
+
+### Blockers
+
+| # | Status | What was done / what is left |
+|---|---|---|
+| B1 Publish the image | 🟡 ready, not run | `release.yml` builds amd64 + arm64, pushes to ghcr with SBOM, provenance and a cosign signature, and makes the GitHub release from the CHANGELOG, on a `v*` tag. **Left:** pushing the tag; held until B2 (the Step 6 gate) |
+| B2 x86_64 and LTS kernels | 🔴 open | Needs real machines: an x86_64 host, kernels 5.15/6.1/6.8, a real Kubernetes node. Nothing to run them on here. `prioby -check` makes such a test one command |
+| B3 Kubernetes | 🟡 done, not on a real node | `deploy/kubernetes/` (DaemonSet, read-only pod RBAC, agent labels), `docs/kubernetes.md`, Kubernetes labels (`namespace`, `pod`, `container`, `version`). In kind the manifests, RBAC and labels work; the eBPF profiler (ours and the stock agent's) does not load on kind's nested PIDs. Helm chart not made |
+| B4 CI | ✅ | `ci.yml`: image build with `go test` on amd64 and arm64 runners, SDK self-checks, compose checks, compare test; `scripts/check.sh` runs the same locally. A judge run in CI needs the lab and is left out. Runs once pushed |
+| B5 Publish the SDKs | 🔴 open | Packages are ready at 0.1.0 with licenses; publishing needs the owner's registry accounts and package names (B14) |
+| B6 SDK safety | ✅ | All five SDKs catch their own failures; self-checks run apps with forced failures. Also fixed: Java without `jdk.jfr` aborted the JVM before any SDK code ran; JFR and Node uploads could keep a finished program alive |
+| B7 Licenses in the image | ✅ | `/licenses` (Apache-2.0, GPL-2.0 eBPF + `GPL-SOURCE.md`, every linked Go module), OCI labels, base images pinned |
+| B8 Support check | ✅ | `prioby -check`, the same checks at start, [support.md](support.md) |
+| B9 Parca guide | ✅ | [find-in-parca.md](find-in-parca.md) with screenshots and ready query links |
+| B10 App name and version labels | ✅ | `container`, `version`, `node` (Kubernetes: `namespace`, `pod`) on every series |
+| B11 Packaged compare | ✅ | One file, Node 18+, no packages; by version; SDK data; `--fail-over` gate ([compare.md](compare.md)) |
+| B12 SDK activation recipes | ✅ | `docs/sdk/*.md`; `python -m prioby -m uvicorn …` and `prioby-run`. Untested recipes are marked (PM2, Celery, Rails, Sidekiq) |
+| B13 Troubleshooting | ✅ | [troubleshooting.md](troubleshooting.md) |
+| B14 Owner decisions | 🔴 open | Section 8, unchanged: they are the owner's |
+
+### Other items
+
+| Item | Status |
+|---|---|
+| Token / TLS | ✅ `PRIOBY_TOKEN` (collector, compare, SDKs), CA certificates in the image, `SSL_CERT_FILE` for a private CA |
+| Node label | ✅ |
+| Parca down | ✅ 30 windows kept and resent; drops counted; tracer stop exits 1 |
+| `/metrics`, flag validation, unknown `-calls` names | ✅ |
+| Try-it server exposed | ✅ 127.0.0.1 by default (`PARCA_BIND`); data still lost on `down` (documented) |
+| Agent gets all of `/run` | ✅ narrowed to the Docker socket; agent's rights in SECURITY.md |
+| Startup line, fork, upload timeout, service label, versions, LICENSE in packages | ✅ SDKs |
+| Library coverage | 🟡 added Node `http`/`https` (axios, node-fetch), Python `psycopg` async and `httpx`. Still missing: mysql2, ioredis, mongodb, undici direct, Prisma, SQLAlchemy, redis, Faraday, JDBC async, reactive Java |
+| SDK cost after the changes | ✅ measured: Node −2.1% (within earlier spread), Python −28% (earlier −19% / −25%); coverage unchanged or better. Python memory default stays an owner decision |
+| compare ignores SDK data | ✅ |
+| `GPL-SOURCE.md` | ✅ `calls.bpf.c`, how to find the commit |
+| CONTRIBUTING, code of conduct, templates, support | ✅ |
+| Guides (section 7) | ✅ all pages; docs index [docs/README.md](README.md) |
+| Plan codes in user docs, README claim | ✅ |
+| Stock Parca at the shipped defaults | ✅ measured: at off-CPU 0.1 its wait values are about a tenth of the real time (NOTES) |
+| Limits documented | ✅ [install.md](install.md#limits) |
+| Unit tests | 🟡 checks, labels, writer, resend, metrics, flags, compare decoder; call-count deltas and the lab scripts still untested |
+| Versions table and 3× repeats for a public comparison | 🔴 open: part of the owner's decision on publishing the comparison (B8 in section 8) |
+| Upload volume per host, overhead on real servers, scale | 🔴 open: needs real hosts (B2) |
+| GitHub settings (vulnerability reporting, description, topics) | 🔴 open: the owner's account |
+| Install without Docker (systemd), Helm chart, UI compare, Go/Rust SDKs, other I/O kinds | 🟢 not started |

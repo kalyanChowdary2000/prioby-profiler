@@ -240,6 +240,11 @@ One step per language, in this order: Node (P13), Python (P14), Ruby (P15), Java
 - **Done (2026-12-16), gate partly met:** `collector/bpf/calls.bpf.c` + `collector/calls.go`, flag `-calls` (default off), type `prioby_calls`; compare script prints CPU per call (B2). Go: counts equal `/stats`, `main.scoreOrders` 6.5 → 13.7 ms CPU per call for 2× work; cost within noise. **Rust `score_orders` has no symbol in the release build (inlined), so the gate's Rust item is not met** (owner: `#[inline(never)]` in the lab app, or accept Go). Needs kernel ≥ 6.6 (`uprobe_multi`; single uprobes needed `CAP_SYS_ADMIN`). NOTES "P3".
 - **Done when:** plan P3 gate.
 
+### Step 21 — release readiness (`docs/release-readiness.md`) — **done here; hardware, publishing and owner items open**
+
+- **Done (2026-12-17):** collector `-check` and start-up checks, `node`/`container`/`version` labels (Docker socket or Kubernetes API), resend of failed windows, `-metrics`, exit 1 on tracer stop, flag validation, `PRIOBY_TOKEN`, licenses/CA/OCI labels in the image, pinned bases; Kubernetes manifests (kind: manifests, RBAC and API labels work; the profiler does not load on nested-PID nodes, stock agent too); compare by version with no npm install, SDK data and a `--fail-over` gate; SDK safety, startup line, fork, token/service, 0.1.0, licenses, more libraries, launch recipes; CI and release workflows; community files; guides and a demo app. Status per item: `docs/release-readiness.md` §12.
+- **Open:** Step 6 (real arm64/x86_64 nodes, LTS kernels, a real Kubernetes node), publishing (image, tag, SDK registries: accounts and the Step 6 gate), owner decisions (§8 of that page), GitHub settings.
+
 ### If decided: P5 Bun names (not estimated), Go / Rust SDKs (B9)
 
 P5 follows the plan.md prompt and builds on `third_party/` from Step 3; estimate after its design step. Go and Rust SDKs would follow the Steps 11–16 pattern.

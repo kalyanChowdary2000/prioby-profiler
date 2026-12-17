@@ -635,3 +635,29 @@ Question: do we collect all the data from an app? `lab/tool-matrix/inventory.mjs
 
 - `version="v2"` is on the agent's types and the SDK's types; the collector's types have `container_id` only and get the version through the agent (compare script).
 - The Node app's `fireweave_net` includes `dport=7070`: the SDK's own uploads to Parca, timed as app network waits.
+
+## Release readiness fixes (2026-12-17, IMPLEMENTATION.md Step 21)
+
+**Stock Parca at the shipped defaults.** The judge's stock-Parca column had used the agent at `--off-cpu-threshold=1`; `deploy/compose.yml` ships 0.1 at 19 Hz. Rerun of all 8 plain apps with the lab agent at 0.1 (`lab/tool-matrix/results/fw-2026-12-17T05-10-27-028Z.json`; at 1: `fw-2026-12-16T11-08-52-829Z.json`), wait cells:
+
+| App | Cell | Stock Parca at 1 | at 0.1 |
+|---|---|---|---|
+| Java | db / net / disk | 89% / 83% / 72% | 12% / 12% / 74% |
+| .NET | db-sync / net-sync / disk | 49% / 46% / 47% | 8% / 8% / 7% |
+| .NET | db / net (async) | 0% / 0% | 0% / 0% |
+| Go | db / net / disk | 0% / 0% / 44% | 0% / 0% / 12% |
+| Python | db / net / disk / db-async / net-async | 29% / 30% / 27% / 1% / 0% | 10% / 10% / 8% / 1% / 0% |
+| Rust | db / net / db-async / net-async / disk | 90% / 84% / 81% / 85% / 88% | 11% / 11% / 12% / 11% / 60% |
+| Node, Ruby, Bun | db / net | 0% | 0% |
+
+At 0.1 Parca's wait values are about a tenth of the real time, as sampling predicts; the functions it names are the same, but the judge's 10% line puts several cells at "partly". Prioby in the same run: the same verdict in every cell as at 1 (largest moves: .NET disk 79 → 90%, Ruby disk 28 → 19%, Python disk 44 → 36%); this run is also the full regression check of the Step 21 collector.
+
+**Collector.** `-check` on a container without the settings: 5 FAIL lines (tracefs, host PIDs, BPF, PERFMON, CHECKPOINT_RESTORE), exit 1; with the lab settings all `ok`, exit 0. Labels: the collector's `fireweave_*` series carry `container`, `version`, `node` equal to the agent's for the same container (Docker socket; agent mount narrowed from `/run` to `/var/run/docker.sock`, its labels unchanged). Resend: collector cut off from Parca for 46 s (`docker network disconnect`) while one process made 200 fsyncs: 4 windows kept, all written on reconnect, 199 of 200 calls in Parca, `prioby_windows_dropped_total 0`. Short-lived processes (200 separate `dd` runs) were not seen at all: they end before the tracer learns them (not new).
+
+**Kubernetes (kind, 2026-12-17).** Parca v0.30.1 and agent v0.52.1 from their release manifests, `deploy/kubernetes/*`. The service account can list pods and not delete them; `-check` in a pod: all `ok`, `container labels: kubernetes (node …): 13 containers`. The tracer does not load: `failed to determine system configs: system analysis request was not handled for pid …`. The stock agent fails with the same error in the same cluster: kind's node is a container, so the pod's "host" PIDs are not the kernel's. Real nodes not tested.
+
+**compare (HTTP, no packages).** On the same window, the new script and the old gRPC one gave the same numbers in every cell (CPU, shares, calls, CPU per call, waits). By version: go-plain `cmp-a` (CPU_ITERS 196,889) vs `cmp-b` (393,778): `main.scoreOrders` 3,269.5 → 6,599.0 µs CPU per call (2.02×), `listProducts` 30.68 → 30.69 ms per database round; `--fail-over 20` exit 1, also flagging `saveReceiptSync` fsync 0.90 → 1.09 ms per call with unchanged code (fsync noise).
+
+**Demo (`deploy/demo/`) with the try-it stack.** `main.listProducts` 31.17 ms per database round over 1,157 calls (app's own: 31.4 ms), `main.saveReceiptSync` 2.01 ms per fsync over 1,153 calls (app: 2.06 ms).
+
+**SDK 0.1.0 cost and coverage** (`lab/tool-matrix/results/fw-2026-12-17T05-15-36-938Z.json`, 45 s, plain vs SDK app in one run). Node: 10,781 → 10,552 requests (−2.1%; earlier runs +2.3% and −1.3%); `prioby_async` DB 100%, HTTP 100%, memory 95%. Python: 8,617 → 6,218 (−28%; earlier −19% and −25%); async DB 93%, async HTTP 91%, memory 84% (was 71%). The lab apps do not use the newly hooked libraries (Node `http` only for the app's own Pyroscope uploader; no psycopg or httpx), so these runs measure the SDKs' other changes; the Python drop is within its earlier spread plus a few points and stays the owner's default decision (memory on or off).
