@@ -6,11 +6,18 @@
 
 - A Linux server with Docker, kernel 5.10 or newer. Check: `ls /sys/kernel/btf/vmlinux` must list a file. Tested: kernel 7.0 on arm64; x86_64 builds but has not been run yet. Kubernetes: [kubernetes.md](kubernetes.md).
 - Not supported: nodes whose PIDs are not the kernel's own (kind, k3d, minikube with the Docker driver, Docker in Docker). The eBPF profiler under both Prioby and the stock Parca agent fails to load there (tested with kind).
-- A copy of this repository on that server (`git clone https://github.com/kalyanChowdary2000/prioby-profiler`): the image is built from it until it is published.
+- The Compose file and its two config files in one folder on that server (the files of a release; or use a copy of this repository):
+
+  ```sh
+  mkdir prioby && cd prioby
+  for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.0.0/$f; done
+  ```
+
+  The images `ghcr.io/kalyanchowdary2000/prioby` and `ghcr.io/kalyanchowdary2000/prioby-ui` are pulled; nothing is built. To build from source instead, add `-f deploy/compose.build.yml` ([CONTRIBUTING](../CONTRIBUTING.md)).
 
 ## Install: one command
 
-Run from the repository folder. Pick one:
+The commands are written for a copy of this repository; in the folder with the three downloaded files, leave out `-f deploy/compose.yml`. Pick one:
 
 **Try it on one machine.** This also starts a Parca server to store the data; open the Prioby page at http://localhost:7171 afterwards ([ui.md](ui.md)). Both listen on this machine only (`PARCA_BIND` below); from another computer use `ssh -L 7171:localhost:7171 <server>`.
 
@@ -61,7 +68,6 @@ CPU sampling: 19 Hz, the agent's default, is what we tested most. 100 Hz gives a
 Run the stock `parca-agent` as Parca documents it, with `--off-cpu-threshold=0.1` and the relabel rules of `deploy/parca-agent.yaml` (`--config-path`). Then:
 
 ```sh
-docker build -f collector/Dockerfile -t prioby .
 docker run -d --name prioby --restart unless-stopped \
   --pid host --cgroupns host \
   --cap-add BPF --cap-add PERFMON --cap-add SYS_PTRACE \
@@ -70,10 +76,10 @@ docker run -d --name prioby --restart unless-stopped \
   -v /sys/fs/cgroup:/sys/fs/cgroup:ro \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -e NODE_NAME=$(hostname) \
-  prioby -server http://<parca-host>:7070 -fsync -net
+  ghcr.io/kalyanchowdary2000/prioby:v1.0.0 -server http://<parca-host>:7070 -fsync -net
 ```
 
-If the Parca server runs in Docker on the same host, add `--network <its network>` and use its container name in `-server`. Once published, the image will be `ghcr.io/kalyanchowdary2000/prioby:v0.1.0`.
+If the Parca server runs in Docker on the same host, add `--network <its network>` and use its container name in `-server`. The image is signed; to verify it: `cosign verify ghcr.io/kalyanchowdary2000/prioby:v1.0.0 --certificate-identity-regexp '^https://github.com/kalyanChowdary2000/prioby-profiler/' --certificate-oidc-issuer https://token.actions.githubusercontent.com`.
 
 Check: `docker exec prioby /prioby -check -server http://<parca-host>:7070`, then `docker logs prioby` shows `probe fsync_wait attached` and `probe net_wait attached`, then every 60 s a `frames (...)` line. A frame type whose frames are all unnamed (`total/unnamed` equal), other than `native`, means its runtime is not being walked. Health check (writes one tiny `prioby_ping` profile): `docker exec prioby /prioby -server http://<parca-host>:7070 -ping`.
 

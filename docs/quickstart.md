@@ -10,7 +10,7 @@ cd prioby-profiler
 docker compose -f deploy/compose.yml --profile parca up -d
 ```
 
-The first run builds the collector image (a few minutes). Then check:
+The first run pulls the images. Then check:
 
 ```sh
 docker compose -f deploy/compose.yml ps

@@ -50,9 +50,7 @@ spec:
       tolerations: [{ operator: Exists }] # every node, control plane included
       containers:
         - name: prioby
-          # Until the image is published: docker build -f collector/Dockerfile -t prioby:local . and
-          # load it into the cluster (kind load docker-image prioby:local), then set image: prioby:local.
-          image: ghcr.io/kalyanchowdary2000/prioby:v0.1.0
+          image: ghcr.io/kalyanchowdary2000/prioby:v1.0.0
           args: ["-server", "http://parca.parca.svc.cluster.local:7070", "-fsync", "-net", "-metrics", ":9464"]
           env:
             - name: NODE_NAME

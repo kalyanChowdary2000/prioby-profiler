@@ -18,7 +18,8 @@
 #                   server has no login, so open it wider only on a private network)
 #   PRIOBY_TOKEN    bearer token sent with every write, for a proxy in front of Parca   default none
 #   UI_PORT         host port of the Prioby page                default 7171 (on PARCA_BIND, like Parca's)
-# Needs Linux >= 5.10 with BTF (/sys/kernel/btf/vmlinux). The image is built from this repository until it is published.
+# Needs Linux >= 5.10 with BTF (/sys/kernel/btf/vmlinux). Without a copy of the repository: put this file, parca-agent.yaml and
+# parca.yaml in one folder and run the commands there without -f (docs/install.md). Build from source: compose.build.yml.
 name: prioby
 
 services:
@@ -44,8 +45,7 @@ services:
     restart: unless-stopped
 
   prioby:
-    build: { context: .., dockerfile: collector/Dockerfile }
-    image: prioby:local
+    image: ghcr.io/kalyanchowdary2000/prioby:v1.0.0
     command: ["-server", "http://${PARCA:-parca:7070}", "-fsync", "-net", "-calls=${PRIOBY_CALLS:-}", "-metrics", ":9464"] # /status for the Prioby page; not published on the host
     environment:
       NODE_NAME: ${NODE_NAME:-docker-host} # the same node label as the agent
@@ -70,8 +70,7 @@ services:
 
   # The Prioby page: apps and their waits per function, flame graphs, charts, compare two builds, SDK data, host status.
   ui:
-    build: { context: .., dockerfile: ui/Dockerfile }
-    image: prioby-ui:local
+    image: ghcr.io/kalyanchowdary2000/prioby-ui:v1.0.0
     environment:
       PARCA: http://${PARCA:-parca:7070}
       PRIOBY_STATUS: prioby:9464

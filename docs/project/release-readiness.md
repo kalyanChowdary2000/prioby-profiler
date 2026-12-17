@@ -266,7 +266,7 @@ What was fixed, and what cannot be finished in this repository and why. Measurem
 
 | # | Status | What was done / what is left |
 |---|---|---|
-| B1 Publish the image | 🟡 ready, not run | `release.yml` builds amd64 + arm64, pushes to ghcr with SBOM, provenance and a cosign signature, and makes the GitHub release from the CHANGELOG, on a `v*` tag. **Left:** pushing the tag; held until B2 (the Step 6 gate) |
+| B1 Publish the image | ✅ v1.0.0 (2026-12-17) | `ghcr.io/kalyanchowdary2000/prioby` and `prioby-ui`, amd64 + arm64, SBOM, provenance, cosign signature; public. Compose and the Kubernetes manifests use them; `deploy/compose.build.yml` builds from source. Published before B2: amd64 still not run on an x86 host |
 | B2 x86_64 and LTS kernels | 🔴 open | Needs real machines: an x86_64 host, kernels 5.15/6.1/6.8, a real Kubernetes node. Nothing to run them on here. `prioby -check` makes such a test one command |
 | B3 Kubernetes | 🟡 done, not on a real node | `deploy/kubernetes/` (DaemonSet, read-only pod RBAC, agent labels), `docs/kubernetes.md`, Kubernetes labels (`namespace`, `pod`, `container`, `version`). In kind the manifests, RBAC and labels work; the eBPF profiler (ours and the stock agent's) does not load on kind's nested PIDs. Helm chart not made |
 | B4 CI | ✅ | `ci.yml`: image build with `go test` on amd64 and arm64 runners, SDK self-checks, compose checks, compare test; `scripts/check.sh` runs the same locally. A judge run in CI needs the lab and is left out. Runs once pushed |
@@ -298,7 +298,7 @@ What was fixed, and what cannot be finished in this repository and why. Measurem
 | `GPL-SOURCE.md` | ✅ `calls.bpf.c`, how to find the commit |
 | CONTRIBUTING, code of conduct, templates, support | ✅ |
 | Guides (section 7) | ✅ all pages; docs index [docs/README.md](../README.md); one guide for users from install to CI: [how-to-use.md](../how-to-use.md) |
-| A Prioby UI (added 2026-12-17, plan D29) | ✅ [ui.md](../ui.md): apps and waits, one app's functions with time per call, a panel per function (history, callers, callees), Explore with flame graphs (D31), compare with the gate and a diff flame graph, SDK data, hosts and status. 🟡 the `prioby-ui` image is built by `release.yml` but not published (B1) |
+| A Prioby UI (added 2026-12-17, plan D29) | ✅ [ui.md](../ui.md): apps and waits, one app's functions with time per call, a panel per function (history, callers, callees), Explore with flame graphs (D31), compare with the gate and a diff flame graph, SDK data, hosts and status. `prioby-ui` image published with v1.0.0 (B1) |
 | One profile-type prefix | ✅ `prioby_*` (plan D28) |
 | End-to-end test | ✅ `tests/e2e/run.mjs`, 15 scenarios, 15 of 15 pass on Docker Desktop arm64 (2026-12-17, two runs) ([tests/e2e/](../../tests/e2e/README.md)); run it again on each B2 machine |
 | Plan codes in user docs, README claim | ✅ |

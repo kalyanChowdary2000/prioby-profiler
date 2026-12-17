@@ -1,0 +1,10 @@
+# Build the collector and the page from this repository instead of pulling the published images: for development and
+# the end-to-end test. Add it after compose.yml, from the repository:
+#   docker compose -f deploy/compose.yml -f deploy/compose.build.yml --profile parca up -d --build
+services:
+  prioby:
+    build: { context: .., dockerfile: collector/Dockerfile }
+    image: prioby:local
+  ui:
+    build: { context: .., dockerfile: ui/Dockerfile }
+    image: prioby-ui:local

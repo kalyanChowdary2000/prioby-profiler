@@ -6,7 +6,7 @@ Prioby runs as a DaemonSet (one collector per node) next to Parca's own server a
 
 - The manifests apply cleanly, the permissions are minimal (the collector can list pods and nothing else), and the collector read the namespace, pod and container names of every container on its node from the Kubernetes API. Tested in a kind cluster, 2026-12-17.
 - **Not yet tested on a real node.** In kind the eBPF profiler under both Prioby and the stock agent does not load, because kind's nodes are containers whose PIDs are not the kernel's own. The same holds for k3d, minikube with the Docker driver, and Docker in Docker. Real nodes and VM-based clusters are expected to work like the Docker install, but that is not measured yet.
-- The image `ghcr.io/kalyanchowdary2000/prioby:v0.1.0` is not published yet. Until it is, build it and push it to a registry your cluster can pull from, then change `image:` in `deploy/kubernetes/prioby.yaml`.
+- The manifests use the published images `ghcr.io/kalyanchowdary2000/prioby:v1.0.0` and `prioby-ui:v1.0.0` (amd64 and arm64).
 
 ## 1. Parca server and agent
 
@@ -51,7 +51,7 @@ kubectl apply -f deploy/kubernetes/ui.yaml
 kubectl -n parca port-forward svc/prioby-ui 7171 &
 ```
 
-Open http://localhost:7171 ([what it shows](ui.md)). `ui.yaml` adds a headless Service, `prioby-status`, whose name resolves to every collector pod, so the Hosts page shows each node. It also adds the page's Deployment (it runs as non-root, with a read-only file system and no API token) and a Service. The page has no login: reach it with `port-forward`, or put an authenticating proxy in front of it. Until the image is published, build it (`docker build -f ui/Dockerfile -t prioby-ui:local .`), load it into the cluster and set `image: prioby-ui:local`.
+Open http://localhost:7171 ([what it shows](ui.md)). `ui.yaml` adds a headless Service, `prioby-status`, whose name resolves to every collector pod, so the Hosts page shows each node. It also adds the page's Deployment (it runs as non-root, with a read-only file system and no API token) and a Service. The page has no login: reach it with `port-forward`, or put an authenticating proxy in front of it.
 
 ## Labels
 

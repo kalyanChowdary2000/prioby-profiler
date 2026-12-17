@@ -32,9 +32,7 @@ spec:
       automountServiceAccountToken: false # reads Parca and the collectors over HTTP only
       containers:
         - name: ui
-          # Until the image is published: docker build -f ui/Dockerfile -t prioby-ui:local . and load it into
-          # the cluster (kind load docker-image prioby-ui:local), then set image: prioby-ui:local.
-          image: ghcr.io/kalyanchowdary2000/prioby-ui:v0.1.0
+          image: ghcr.io/kalyanchowdary2000/prioby-ui:v1.0.0
           env:
             - { name: PARCA, value: "http://parca.parca.svc.cluster.local:7070" }
             - { name: PRIOBY_STATUS, value: "prioby-status.parca.svc.cluster.local:9464" }

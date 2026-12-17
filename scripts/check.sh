@@ -34,6 +34,7 @@ sdks() {
 config() {
   step "compose file" docker compose -f deploy/compose.yml config -q
   step "compose file, --profile parca" docker compose -f deploy/compose.yml --profile parca config -q
+  step "compose file, built from source" docker compose -f deploy/compose.yml -f deploy/compose.build.yml --profile parca config -q
   step "demo compose file" docker compose -f deploy/demo/compose.yml config -q
   for f in tools/compare/*.mjs ui/*.mjs scripts/*.mjs tests/e2e/*.mjs lab/tool-matrix/*.mjs; do step "node --check $f" node --check "$f"; done
   for f in ui/*.js; do step "node --check $f (browser module)" sh -c 'node --input-type=module --check < "$1"' sh "$f"; done

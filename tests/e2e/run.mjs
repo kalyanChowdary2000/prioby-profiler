@@ -14,7 +14,7 @@ import { dirname, join, resolve } from "node:path"
 const ROOT = resolve(dirname(new URL(import.meta.url).pathname), "../..")
 const KEEP = process.argv.includes("--keep"), SHOTS = process.argv.includes("--shots")
 const ENV = { ...process.env, PARCA_PORT: "7080", UI_PORT: "7181", NODE_NAME: "e2e-node", PRIOBY_CALLS: "main.scoreOrders" }
-const TRY = ["compose", "-p", "prioby-e2e", "-f", "deploy/compose.yml", "--profile", "parca"]
+const TRY = ["compose", "-p", "prioby-e2e", "-f", "deploy/compose.yml", "-f", "deploy/compose.build.yml", "--profile", "parca"]
 const DEMO = ["compose", "-p", "prioby-e2e-demo", "-f", "deploy/demo/compose.yml", "-f", "tests/e2e/compose.yml"]
 const UI = "http://127.0.0.1:7181", SHOP = "http://127.0.0.1:9180", PARCA = "http://127.0.0.1:7080"
 const NET = "Waits on the database and other services (network)", FSYNC = "Disk flushes (fsync)", ADB = "Async database calls (SDK)", AHTTP = "Async HTTP calls (SDK)"
@@ -288,7 +288,7 @@ try {
     check(!gone.length, `containers that were running before and are not now: ${gone}`)
     return { untouched: before.length }
   })
-  else log("--keep: remove with: docker compose -p prioby-e2e-demo -f deploy/demo/compose.yml -f tests/e2e/compose.yml down -v; docker compose -p prioby-e2e -f deploy/compose.yml --profile parca down -v")
+  else log("--keep: remove with: docker compose -p prioby-e2e-demo -f deploy/demo/compose.yml -f tests/e2e/compose.yml down -v; docker compose -p prioby-e2e -f deploy/compose.yml -f deploy/compose.build.yml --profile parca down -v")
 }
 
 const summary = Object.fromEntries(["pass", "fail", "skipped", "not run"].map((s) => [s, results.filter((r) => r.status === s).length]))

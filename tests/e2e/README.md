@@ -16,7 +16,7 @@ The fast checks without a kernel (unit tests, image builds, compose files, links
 
 | # | Scenario | What the test does | Passes when |
 |---|---|---|---|
-| S1 | Install | `docker compose -f deploy/compose.yml --profile parca up -d --build` | the collector and the UI report healthy; Parca answers; the UI page loads |
+| S1 | Install | `docker compose -f deploy/compose.yml -f deploy/compose.build.yml --profile parca up -d --build` (the images built from this repository) | the collector and the UI report healthy; Parca answers; the UI page loads |
 | S2 | Host checks | `prioby -check` inside the running collector | Parca reachable, container labels from Docker, node label set; FAIL lines counted, warnings listed |
 | S3 | Apps appear | starts the demo shop (build `1.0`), the Node.js app with the SDK, and load on both; waits until Parca names the shop's Go frames (the agent uploads its debug info first); stops the load 75 s later | the UI's Apps page lists `demo-shop` 1.0 with network and disk waits, and its CPU table names `main.scoreOrders` |
 | S4 | Database and network waits | the UI's app page for `demo-shop` 1.0, own code only (`^main\.`) | `main.listProducts` (Postgres) is named, with ms per call within 15% of the app's own `/stats`; destination ports 5432 (Postgres) and 8080 (shipping) are both seen. The shipping call is not tied to `main.getShippingQuote`: Go's HTTP client waits on its own goroutine ([support](../../docs/support.md)); S8 checks an HTTP call by name through the SDK |

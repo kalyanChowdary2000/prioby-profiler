@@ -72,20 +72,20 @@ flowchart LR
 
 ### Install
 
-From a copy of this repository (the images are built from it until they are published):
+The Compose file and its two config files, in one folder (the images are pulled from ghcr.io; nothing is built):
 
 ```sh
-git clone https://github.com/kalyanChowdary2000/prioby-profiler
-cd prioby-profiler
+mkdir prioby && cd prioby
+for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.0.0/$f; done
 
 # try it: also starts a Parca server on this machine
-docker compose -f deploy/compose.yml --profile parca up -d
+docker compose --profile parca up -d
 
 # or: send to your own Parca server
-PARCA=10.0.0.5:7070 docker compose -f deploy/compose.yml up -d
+PARCA=10.0.0.5:7070 docker compose up -d
 ```
 
-The first run builds the images (a few minutes). Then:
+The commands below are written for a copy of this repository; in the folder with the three downloaded files, leave out `-f deploy/compose.yml`. Then:
 
 ```sh
 docker compose -f deploy/compose.yml ps                 # prioby and ui turn healthy within a minute
@@ -120,7 +120,7 @@ All settings (`NODE_NAME`, `UI_PORT`, `PARCA_BIND`, `OFF_CPU`, `CPU_HZ`, `PRIOBY
 
 ## 4. Kubernetes
 
-> **Status:** the manifests apply cleanly and the labels were tested in a kind cluster. The probes have **not yet been run on a real node** (kind's nodes cannot load the eBPF profiler, for the stock agent too). The images are not published yet: build them and push them to a registry your cluster pulls from. [kubernetes.md](kubernetes.md#status).
+> **Status:** the manifests apply cleanly and the labels were tested in a kind cluster. The probes have **not yet been run on a real node** (kind's nodes cannot load the eBPF profiler, for the stock agent too). The manifests use the published images. [kubernetes.md](kubernetes.md#status).
 
 ### What runs where
 

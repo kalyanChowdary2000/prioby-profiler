@@ -35,10 +35,10 @@ docker run -d --name prioby --restart unless-stopped \
   -v /sys/fs/cgroup:/sys/fs/cgroup:ro \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -e NODE_NAME=<the agent's --node value> \
-  prioby -server http://<parca-host>:7070 -fsync -net
+  ghcr.io/kalyanchowdary2000/prioby:v1.0.0 -server http://<parca-host>:7070 -fsync -net
 ```
 
-Use the same `NODE_NAME` as the agent's `--node`, so both write the same `node` label. The image is built from this repository until it is published ([install](install.md#install-without-compose)).
+Use the same `NODE_NAME` as the agent's `--node`, so both write the same `node` label. More on this command: [install](install.md#install-without-compose).
 
 Kubernetes: `kubectl apply -f deploy/kubernetes/prioby.yaml` after changing the `-server` address to your Parca Service ([kubernetes.md](kubernetes.md)).
 

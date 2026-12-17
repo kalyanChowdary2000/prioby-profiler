@@ -17,6 +17,8 @@ Security problems: do not open an issue. See [SECURITY.md](SECURITY.md).
 docker build -f collector/Dockerfile -t prioby .   # from the repo root
 ```
 
+Run what you built with the try-it stack: `docker compose -f deploy/compose.yml -f deploy/compose.build.yml --profile parca up -d --build`.
+
 The build runs `go generate` (bpf2go compiles the eBPF C), `go test`, then `go build`. A failing test fails the build.
 
 ## Check a change: one command
@@ -77,6 +79,6 @@ Compare the new `results/fw-*.json` with the last one. Put the run file and what
 
 ## Releases (maintainers)
 
-Add a `## vX.Y.Z` section to CHANGELOG.md, then push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. `.github/workflows/release.yml` builds and pushes the image for amd64 and arm64 to `ghcr.io/kalyanchowdary2000/prioby`, signs it and creates the GitHub release from that CHANGELOG section. The SDKs are not published yet.
+Add a `## vX.Y.Z` section to CHANGELOG.md and set the image tags to `vX.Y.Z` in `deploy/compose.yml`, `deploy/kubernetes/prioby.yaml` and `deploy/kubernetes/ui.yaml` (and in the docs: `grep -rn 'prioby:v\|prioby-ui:v\|download/v' README.md docs`). Then push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. `.github/workflows/release.yml` builds and pushes the collector and UI images for amd64 and arm64 to ghcr.io, signs them, publishes the SDKs (each at its own package version) and creates the GitHub release from that CHANGELOG section.
 
 By contributing you agree that your contribution is licensed under the license of the files you change, and you follow the [Code of Conduct](CODE_OF_CONDUCT.md).

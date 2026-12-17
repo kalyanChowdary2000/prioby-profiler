@@ -15,8 +15,8 @@ An upgrade does not change data already in Parca. Read the CHANGELOG for renamed
 Compose:
 
 ```sh
-git pull
-docker compose -f deploy/compose.yml up -d --build
+git pull   # or download the new version's compose.yml (install.md); its image tags name the version
+docker compose -f deploy/compose.yml up -d
 ```
 
 Kubernetes: change `image:` in `deploy/kubernetes/prioby.yaml`, then `kubectl apply -f deploy/kubernetes/prioby.yaml`. The DaemonSet replaces one node's pod after the other.
@@ -25,7 +25,7 @@ During the restart (a few seconds) waits are not recorded. Data the old collecto
 
 ## Roll back
 
-Compose: `git checkout <previous tag>` and `docker compose -f deploy/compose.yml up -d --build`. Kubernetes: set the previous image and apply.
+Compose: `git checkout <previous tag>` (or that tag's compose.yml) and `docker compose -f deploy/compose.yml up -d`. Kubernetes: set the previous image and apply.
 
 ## Remove
 

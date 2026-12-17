@@ -2,7 +2,7 @@
 
 **Prioby names the function behind database, network and disk waits that stock Parca leaves unnamed.** It is an eBPF collector that runs alongside an unmodified [Parca](https://www.parca.dev/) server and the stock `parca-agent`. No Parca patch, no app code change.
 
-> Status: pre-release. v0.1.0 is not tagged and the image is not published yet ([CHANGELOG](CHANGELOG.md), [what is still open](docs/project/release-readiness.md)). **How to use it** (Docker, Kubernetes, SDKs, CI): [docs/how-to-use.md](docs/how-to-use.md). All documentation: [docs/](docs/README.md). Evidence: [docs/project/NOTES.md](docs/project/NOTES.md).
+> Status: v1.0.0, images on ghcr.io; x86_64 hosts are not tested yet ([CHANGELOG](CHANGELOG.md), [what is still open](docs/project/release-readiness.md)). **How to use it** (Docker, Kubernetes, SDKs, CI): [docs/how-to-use.md](docs/how-to-use.md). All documentation: [docs/](docs/README.md). Evidence: [docs/project/NOTES.md](docs/project/NOTES.md).
 
 ## How it works
 
@@ -66,14 +66,17 @@ Optional: **`prioby_calls`** (`-calls`) counts every call of the native function
 
 ## Quick start
 
-On a Linux server with Docker, from a copy of this repository:
+On a Linux server with Docker (no build: the images are on ghcr.io, `ghcr.io/kalyanchowdary2000/prioby` and `prioby-ui`):
 
 ```sh
+mkdir prioby && cd prioby
+for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.0.0/$f; done
+
 # try it on one machine (also starts a Parca server to store the data; the Prioby page: http://localhost:7171)
-docker compose -f deploy/compose.yml --profile parca up -d
+docker compose --profile parca up -d
 
 # or send to your own Parca server
-PARCA=10.0.0.5:7070 docker compose -f deploy/compose.yml up -d
+PARCA=10.0.0.5:7070 docker compose up -d
 ```
 
 This runs the stock Parca agent, the Prioby collector and the Prioby page, already set up. A demo app with known slow functions and a walk-through: [quick start](docs/quickstart.md). Settings and the install without Compose: [install](docs/install.md); Kubernetes: [kubernetes](docs/kubernetes.md); with a Parca you already run: [existing Parca](docs/existing-parca.md). Something wrong: `prioby -check` and [troubleshooting](docs/troubleshooting.md).

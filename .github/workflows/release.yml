@@ -96,7 +96,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+        # The Compose install files are attached, so a user can download them without the repository (docs/install.md).
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" deploy/compose.yml deploy/parca-agent.yaml deploy/parca.yaml
 
   # The SDKs, one job per registry, each at the version in its own package file (0.1.0; the image tag does not
   # set it). A version already on a registry is skipped, so a later image tag does not fail these jobs. A job whose
