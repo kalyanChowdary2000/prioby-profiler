@@ -116,7 +116,8 @@ export function diffTree(a, b) {
 // ---------- time chart ----------
 // series: [{name, points: [[t, v]]}]; format(v) for the axis and the hover; onRange(from, to) when the reader
 // drags across the chart. At most 8 lines are drawn; the legend says how many more there are.
-const COLORS = ["#4f46e5", "#c2410c", "#2563eb", "#9333ea", "#ca8a04", "#db2777", "#0891b2", "#4d7c0f"]
+// the validated categorical order (dataviz reference palette): blue, orange, aqua, yellow, magenta, green, violet, red
+const COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
 export function timeChart(el, { series, format = (v) => fmt(v), from, to, onRange, title = "" }) {
   const shown = series.slice(0, 8), W = Math.max(el.clientWidth, 320), Hh = 170, R = 12, T = 10, B = 24
   const pts = shown.flatMap((s) => s.points).filter((p) => p[1] != null && isFinite(p[1]))
@@ -175,3 +176,12 @@ export function chartLines(out, { perCallLine = false, name = (l) => Object.valu
   return out.series.map((s) => ({ name: name(s.labels), points: s.points.map(([t, v]) => [t, out.delta ? v / step : v]) }))
 }
 export const rateFormat = (unit, delta) => (v) => unit === "nanoseconds" ? (delta ? `${fmt(v / 1e6)} ms/s` : amount(v, unit)) : unit === "bytes" ? amount(v, unit) + (delta ? "/s" : "") : delta ? `${fmt(v)}/s` : fmt(v)
+
+// A sparkline: values in equal slices of the range, as an area under a line, in a CSS color (var(--cpu)).
+// title is the hover text. All zero: a flat line at the bottom.
+export function spark(values, color, { w = 120, h = 28, title = "" } = {}) {
+  const max = Math.max(...values, 0) || 1, n = values.length, x = (i) => (n > 1 ? (i / (n - 1)) * w : w / 2), y = (v) => h - 1.5 - (v / max) * (h - 3)
+  const line = values.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("")
+  return `<svg class="spark" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" preserveAspectRatio="none" role="img" aria-label="${H(title)}"><title>${H(title)}</title>` +
+    `<path d="${line}L${w},${h}L0,${h}Z" fill="${color}" opacity=".14"/><path d="${line}" fill="none" stroke="${color}" stroke-width="1.6" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>`
+}

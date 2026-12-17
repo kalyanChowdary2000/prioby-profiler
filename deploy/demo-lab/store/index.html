@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo store · load lab</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f5f6f8; --card: #fff; --ink: #14171c; --mute: #6b7380; --line: #e4e7ec; --accent: #1f6fd6; --db: #00b894; --api: #257de0; --disk: #f47230; --cpu: #6a4ce2; --live: #12a150; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #0b0e13; --card: #12161d; --ink: #e8ecf2; --mute: #8a94a3; --line: #232a35; --accent: #5aa2f2; --db: #00a888; --api: #338ced; --disk: #e76624; --cpu: #9887ef; --live: #3ddc84; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  main { max-width: 1180px; margin: 0 auto; padding: 28px 24px 60px; }
+  header { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 6px; }
+  h1 { margin: 0; font-size: 26px; letter-spacing: -.4px; }
+  .logo { width: 34px; height: 34px; border-radius: 9px; background: linear-gradient(135deg, var(--db), var(--api)); display: grid; place-items: center; color: #fff; font-size: 18px; }
+  .spacer { flex: 1; }
+  a.open { background: var(--accent); color: #fff; padding: 9px 16px; border-radius: 9px; font-weight: 650; text-decoration: none; }
+  p.lead { color: var(--mute); margin: 4px 0 22px; max-width: 80ch; }
+  .flow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; margin-bottom: 22px; font-size: 13px; }
+  .flow b { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; padding: 3px 8px; border-radius: 6px; background: color-mix(in srgb, var(--k) 14%, transparent); color: var(--ink); border: 1px solid color-mix(in srgb, var(--k) 45%, transparent); }
+  .flow span { color: var(--mute); }
+  h2 { font-size: 16px; margin: 26px 0 10px; }
+  .buttons { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+  .btn { text-align: left; font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--k); border-radius: 12px; padding: 14px 16px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 1px 2px #0000000d; transition: transform .08s; }
+  .btn:hover { transform: translateY(-1px); border-color: var(--k); }
+  .btn:active { transform: translateY(1px); }
+  .btn .t { font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+  .btn .d { color: var(--mute); font-size: 13px; }
+  .btn .see { font-size: 12.5px; } .btn .see b { color: var(--k); }
+  .btn .state { font-size: 12px; font-weight: 650; color: var(--mute); }
+  .btn.on { background: color-mix(in srgb, var(--k) 10%, var(--card)); } .btn.on .state { color: var(--k); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--mute); display: inline-block; }
+  .on .dot, .dot.live { background: var(--live); animation: pulse 1.4s infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  th, td { padding: 10px 14px; border-bottom: 1px solid var(--line); text-align: left; }
+  th { font-size: 11.5px; text-transform: uppercase; letter-spacing: .4px; color: var(--mute); }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  td.fn { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
+  i.k { display: inline-block; width: 9px; height: 9px; border-radius: 2px; background: var(--k); margin-right: 8px; }
+  svg { display: block; }
+  .note { color: var(--mute); font-size: 12.5px; margin-top: 10px; }
+</style>
+</head>
+<body>
+<main>
+  <header><span class="logo">🛒</span><h1>Demo store</h1><span class="small"><span class="dot live"></span> running</span><div class="spacer"></div><a class="open" id="open" href="#" target="_blank" rel="noopener">Open demo-store in Prioby →</a></header>
+  <p class="lead">A small shop to show what Prioby sees. Every checkout runs four steps. Press a button: it adds load for 30 seconds (press again to extend). Then open the app in Prioby and watch the same spike, with the exact function behind it. Nothing in this app knows about Prioby.</p>
+  <div class="flow"><span>checkout →</span><b style="--k:var(--db)">queryInventory</b><span>database, ~20 ms →</span><b style="--k:var(--api)">chargePayment</b><span>payments API, ~60 ms →</span><b style="--k:var(--disk)">saveOrder</b><span>write + fsync →</span><b style="--k:var(--cpu)">computeTotals</b><span>CPU</span></div>
+
+  <h2>Make something happen</h2>
+  <div class="buttons" id="buttons"></div>
+
+  <h2>Live, as the app itself measures it</h2>
+  <table><thead><tr><th>Step</th><th class="n">Calls per second</th><th class="n">Time per call</th><th>Last 60 seconds (time per call)</th></tr></thead><tbody id="steps"></tbody></table>
+  <p class="note">These numbers come from timers inside this app. Prioby measures the same steps from outside, in the Linux kernel, without any of this code.</p>
+</main>
+<script>
+const BUTTONS = [
+  ["spike", "Traffic spike", "24 shoppers check out at once.", "every step: <b>calls per second</b> jump; <b>checkout</b> and its four steps on top", "var(--api)"],
+  ["slowdb", "Slow database", "The inventory query gets slow: 250 ms instead of 20 ms.", "<b>queryInventory</b> time per call goes up 10×; Network is now most of checkout's time", "var(--db)"],
+  ["payments", "Payment API burst", "32 parallel calls to the payments service.", "<b>chargePayment</b> network calls per second spike, under <b>runPaymentBurst</b>", "var(--api)"],
+  ["disk", "Disk flush storm", "8 workers write orders and fsync each one.", "<b>Disk</b> flushes per second spike under <b>saveOrder</b>", "var(--disk)"],
+  ["cpu", "CPU burn", "4 workers recompute totals without a pause.", "<b>CPU</b> % rises; <b>computeTotals</b> tops the CPU list", "var(--cpu)"],
+]
+const STEPS = [["checkout", "var(--ink)"], ["queryInventory", "var(--db)"], ["chargePayment", "var(--api)"], ["saveOrder", "var(--disk)"], ["computeTotals", "var(--cpu)"]]
+const $ = (s) => document.querySelector(s)
+$("#buttons").innerHTML = BUTTONS.map(([k, t, d, see, c]) => `<button class="btn" data-b="${k}" style="--k:${c}"><span class="t"><span class="dot"></span>${t}</span><span class="d">${d}</span><span class="see">In Prioby: ${see}</span><span class="state">Press to start · 30 s</span></button>`).join("")
+$("#buttons").addEventListener("click", async (e) => { const b = e.target.closest("[data-b]"); if (b) { await fetch(`api/load/${b.dataset.b}`, { method: "POST" }); tick() } })
+let prev = null, hist = Object.fromEntries(STEPS.map(([s]) => [s, []]))
+const spark = (v, color) => { const w = 260, h = 30, max = Math.max(...v, 1); const pts = v.map((x, i) => `${(i / 29) * w},${h - 2 - (x / max) * (h - 4)}`).join(" "); return `<svg width="${w}" height="${h}"><polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.8"/></svg>` }
+async function tick() {
+  let s
+  try { s = await (await fetch("api/status")).json() } catch { return }
+  const base = s.prioby || `${location.protocol}//${location.hostname}:7171`
+  $("#open").href = `${base}/#/app?container=demo-store`
+  document.querySelectorAll("[data-b]").forEach((b) => { const left = s.running[b.dataset.b]; b.classList.toggle("on", !!left); b.querySelector(".state").textContent = left ? `Running · ${left} s left · press to extend` : "Press to start · 30 s" })
+  const now = Date.now()
+  if (prev) {
+    const dt = (now - prev.t) / 1000
+    $("#steps").innerHTML = STEPS.map(([name, color]) => {
+      const a = prev.steps[name] ?? { calls: 0, totalMs: 0 }, b = s.steps[name] ?? { calls: 0, totalMs: 0 }
+      const calls = b.calls - a.calls, per = calls ? (b.totalMs - a.totalMs) / calls : null
+      hist[name] = [...hist[name], per ?? 0].slice(-30)
+      return `<tr><td class="fn"><i class="k" style="--k:${color}"></i>${name}</td><td class="n">${(calls / dt).toFixed(1)}/s</td><td class="n">${per == null ? "—" : per.toFixed(1) + " ms"}</td><td>${spark(hist[name], color)}</td></tr>`
+    }).join("")
+  }
+  prev = { t: now, steps: s.steps }
+}
+tick(); setInterval(tick, 2000)
+</script>
+</body>
+</html>

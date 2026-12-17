@@ -80,6 +80,14 @@ function rootsOf(totals) {
   for (const t of totals) for (const [f, v] of Object.entries(t.fns)) { const r = rootOf(f); if (r) by.set(r, Math.max(by.get(r) ?? 0, t.total ? v / t.total : 0)) }
   return [...by].sort((x, y) => y[1] - x[1]).map(([root]) => ({ root, pattern: `^${root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[./]` }))
 }
+// Which functions a page lists: match=auto picks the app's own code (Go's package main, else a namespace named like
+// the container: cartservice in ob-cartservice), else every function; any other match is a regular expression.
+function scopeOf(q, sides) {
+  const auto = q.get("match") === "auto", roots = rootsOf(sides.flatMap((A) => [A.cpu, ...Object.values(A.waits).map((w) => w.wait)]))
+  const words = q.get("container").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4)
+  const own = auto ? roots.find((r) => r.root === "main") ?? roots.find((r) => words.includes(r.root.toLowerCase())) : null
+  return { own, roots, match: own ? new RegExp(own.pattern) : auto ? null : regex(q.get("match")) }
+}
 const regex = (s) => { try { return s ? new RegExp(s) : null } catch (e) { throw new Bad(`match: ${e.message}`) } }
 const exact = (s) => { if (!s) throw new Bad("container is required"); return "^" + s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$" }
 const NET = WAITS[0], FSYNC = WAITS[1]
@@ -148,41 +156,81 @@ const api = {
   },
 
   // Every app the agent profiles (by container and version), with its database/network and disk waits.
+  // Each app also gets its activity over the range in BUCKETS slices (spark: cpu, netNs, netCalls, fsyncNs,
+  // fsyncCalls), for the sparklines and the peak times, and its live memory when an SDK sends it.
   async apps(q) {
-    const r = range(q), by = ["container", "version"]
-    const [cpu, net, netCalls, fs, fsCalls] = await Promise.all([
-      p.series(CPU + "{}", r, [...by, "node"]), p.series(NET[1] + "{}", r, by), p.series(NET[2] + "{}", r, by),
-      p.series(FSYNC[1] + "{}", r, by), p.series(FSYNC[2] + "{}", r, by),
+    const r = range(q), by = ["container", "version"], step = `${stepOf(r)}s`, BUCKETS = 40
+    const memType = (await types()).find((t) => t.name === "prioby_memory" && t.sampleType === "inuse_space")
+    const [cpu, net, netCalls, fs, fsCalls, mem] = await Promise.all([
+      p.series(CPU + "{}", r, [...by, "node", "container_id"], step), p.series(NET[1] + "{}", r, by, step), p.series(NET[2] + "{}", r, by, step),
+      p.series(FSYNC[1] + "{}", r, by, step), p.series(FSYNC[2] + "{}", r, by, step), memType ? p.series(memType.id + "{}", r, ["container_id"], step) : [],
     ])
-    const apps = new Map(), key = (l) => `${l.container}\u0000${l.version ?? ""}`
+    const apps = new Map(), key = (l) => `${l.container}\u0000${l.version ?? ""}`, byId = new Map()
+    const bucket = (t) => Math.min(BUCKETS - 1, Math.max(0, Math.floor((t - r[0]) / (r[1] - r[0]) * BUCKETS)))
+    const add = (a, field, s) => { a[field] += s.total; for (const [t, v] of s.points) a.spark[field][bucket(t)] += v }
     for (const s of cpu) {
       if (!s.labels.container) continue // processes outside containers
-      const a = apps.get(key(s.labels)) ?? { container: s.labels.container, version: s.labels.version ?? "", nodes: [], cpuNs: 0, last: 0, netNs: 0, netCalls: 0, fsyncNs: 0, fsyncCalls: 0 }
+      const a = apps.get(key(s.labels)) ?? { container: s.labels.container, version: s.labels.version ?? "", nodes: [], cpuNs: 0, last: 0, netNs: 0, netCalls: 0, fsyncNs: 0, fsyncCalls: 0, memBytes: null,
+        spark: Object.fromEntries(["cpuNs", "netNs", "netCalls", "fsyncNs", "fsyncCalls"].map((f) => [f, new Array(BUCKETS).fill(0)])) }
       if (s.labels.node && !a.nodes.includes(s.labels.node)) a.nodes.push(s.labels.node)
-      a.cpuNs += s.total; a.last = Math.max(a.last, s.last)
+      if (s.labels.container_id) byId.set(s.labels.container_id, a)
+      add(a, "cpuNs", s); a.last = Math.max(a.last, s.last)
       apps.set(key(s.labels), a)
     }
     for (const [list, field] of [[net, "netNs"], [netCalls, "netCalls"], [fs, "fsyncNs"], [fsCalls, "fsyncCalls"]])
-      for (const s of list) { const a = apps.get(key(s.labels)); if (a) a[field] += s.total }
-    return { apps: [...apps.values()].sort((x, y) => x.container.localeCompare(y.container) || x.version.localeCompare(y.version)) }
+      for (const s of list) { const a = apps.get(key(s.labels)); if (a) add(a, field, s) }
+    // live memory is a snapshot: take each container's latest one, summed over the app's containers
+    for (const s of mem) { const a = byId.get(s.labels.container_id), lastV = s.points.at(-1)?.[1]; if (a && lastV != null) a.memBytes = (a.memBytes ?? 0) + lastV }
+    return { from: r[0], to: r[1], buckets: BUCKETS, apps: [...apps.values()].sort((x, y) => x.container.localeCompare(y.container) || x.version.localeCompare(y.version)) }
   },
 
   // One app: per function, its waits, CPU, and SDK data, in one time range. roots: the code namespaces seen, most
   // time first, to narrow to with one click. match=auto picks the app's own code: Go's package main, else a
   // namespace named like the container (cartservice in ob-cartservice); otherwise every function.
   async app(q) {
-    const auto = q.get("match") === "auto", asked = auto ? null : regex(q.get("match")), A = await collect(p, exact(q.get("container")), q.get("version") || null, range(q))
+    if (q.get("match") !== "auto") regex(q.get("match")) // a bad pattern is a 400 before any query
+    const A = await collect(p, exact(q.get("container")), q.get("version") || null, range(q))
     if (!A.side.containerIds.length) throw new Bad(`no CPU profiles for ${q.get("container")} in this time range`, 404)
-    const roots = rootsOf([A.cpu, ...Object.values(A.waits).map((w) => w.wait)])
-    const words = q.get("container").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4)
-    const own = auto ? roots.find((r) => r.root === "main") ?? roots.find((r) => words.includes(r.root.toLowerCase())) : null
-    const out = compare(A, A, { match: own ? new RegExp(own.pattern) : asked, top: Number(q.get("top") || 15) })
+    const { match, own, roots } = scopeOf(q, [A])
+    const out = compare(A, A, { match, top: Number(q.get("top") || 15) })
     return { ...out, queries: A.queries, match: own?.pattern ?? null, roots: roots.slice(0, 8) }
+  },
+
+  // One function's life: for each signal (query, repeated; calls, repeated in the same order, "" for none), its
+  // total, calls and the steps it spent that time in (the functions it called, "(itself)" for its own code).
+  async steps(q) {
+    const fn = q.get("fn"), queries = q.getAll("query"), calls = q.getAll("calls")
+    if (!fn) throw new Bad("fn: want a function name")
+    if (!queries.length || queries.length > 8) throw new Bad("query: want 1 to 8 queries")
+    const r = range(q)
+    const parts = await Promise.all(queries.map(async (s, i) => {
+      const { query, type } = await expr(new URLSearchParams({ query: s }))
+      const c = calls[i] ? (await expr(new URLSearchParams({ query: calls[i] }))).query : null
+      const [n, nc] = await Promise.all([samplesOf(query, r).then((x) => neighbours(x, fn)), c ? samplesOf(c, r).then((x) => neighbours(x, fn)) : null])
+      const callsOf = (f) => nc ? nc.callees.find((x) => x[0] === f)?.[1] ?? 0 : null
+      return { unit: type.unit, total: n.total, calls: nc?.total ?? null, file: n.file, steps: n.callees.slice(0, 12).map(([f, v]) => ({ fn: f, v, calls: callsOf(f) })), callers: n.callers.slice(0, 5).map(([f, v]) => ({ fn: f, v })) }
+    }))
+    return { fn, parts }
+  },
+
+  // Per function, its value and calls in each slice of the range: the load lines of a function table. One merged
+  // profile per slice serves every function asked (fn, repeated), so a table of 15 costs what one function does.
+  async fnseries(q) {
+    const { query, type } = await expr(q), calls = await expr(q, "calls", true), fns = q.getAll("fn").slice(0, 100)
+    if (!fns.length) throw new Bad("fn: want function names")
+    const r = range(q), slices = Math.min(30, Math.max(4, Number(q.get("slices") || 12))), width = (r[1] - r[0]) / slices
+    const points = await pool(Array.from({ length: slices }, (_, i) => async () => {
+      const sr = [r[0] + i * width, r[0] + (i + 1) * width]
+      const [v, c] = await Promise.all([p.pprof(query, sr), calls ? p.pprof(calls.query, sr) : null])
+      return [v ? fnTotals(v).fns : {}, c ? fnTotals(c).fns : {}]
+    }))
+    return { unit: type.unit, from: r[0], width: Math.round(width), fns: Object.fromEntries(fns.map((f) => [f, points.map(([v, c]) => [v[f] ?? 0, calls ? c[f] ?? 0 : null])])) }
   },
 
   // Two versions of one app, with the gate of compare.mjs --fail-over.
   async compare(q) {
-    const r = range(q), c = exact(q.get("container")), match = regex(q.get("match")), sides = {}
+    const r = range(q), c = exact(q.get("container")), sides = {}
+    if (q.get("match") !== "auto") regex(q.get("match"))
     const failOver = q.get("failOver") === "" || q.get("failOver") == null ? null : Number(q.get("failOver"))
     if (failOver != null && !(failOver >= 0)) throw new Bad("failOver: want a percentage")
     for (const w of ["a", "b"]) if (!q.get(w)) throw new Bad(`${w}: pick a version`)
@@ -190,8 +238,9 @@ const api = {
       sides[w] = await collect(p, c, q.get(w), r)
       if (!sides[w].side.containerIds.length) throw new Bad(`no CPU profiles for ${q.get("container")} version ${q.get(w)} in this time range`, 404)
     }
-    const out = compare(sides.a, sides.b, { match, top: Number(q.get("top") || 15), failOver })
-    return { ...out, failOver, queries: { a: sides.a.queries, b: sides.b.queries } }
+    const scope = scopeOf(q, [sides.a, sides.b])
+    const out = compare(sides.a, sides.b, { match: scope.match, top: Number(q.get("top") || 15), failOver })
+    return { ...out, failOver, queries: { a: sides.a.queries, b: sides.b.queries }, match: scope.own?.pattern ?? null }
   },
 
   // Apps that send SDK data, joined to their container by the container_id the agent saw.

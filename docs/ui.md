@@ -1,6 +1,6 @@
 # The Prioby page
 
-The Prioby page is where you read Prioby's data. For each app it lists the functions that waited on the database, other services and the disk, with calls and time per call. Click a function to see its call paths, who called it, what it called, and how it changed over time. Explore shows any profile in Parca as a chart and a flame graph. Compare checks two builds with a pass or fail gate. Two more pages list the apps that send SDK data and show whether each host's collector is healthy.
+The Prioby page is where you read Prioby's data. For each app it lists the functions that waited on the database, other services and the disk, with calls and time per call. Click a function to see its call paths, who called it, what it called, and how it changed over time. The menu has three pages: Apps, Compare builds (is the new build slower?) and Health (is Prioby working?).
 
 It is one small container. It only reads: Parca's HTTP query API, and each collector's status. Parca is the store; it is not changed. Parca still serves its own page on its port, but you do not need it.
 
@@ -8,11 +8,13 @@ It is one small container. It only reads: Parca's HTTP query API, and each colle
 
 With the [quick start](quickstart.md) or [install](install.md) Compose file it already runs: **http://localhost:7171**. On Kubernetes: [kubernetes.md](kubernetes.md#4-the-prioby-page).
 
-Pick the time range at the top right: 15 minutes to 7 days. It applies to every page. On any chart, **drag across it** to zoom into that stretch of time. A chip then shows the range picked; its × goes back to the list.
+Pick the time range at the top right: 5 minutes to 7 days. **Live** refreshes the page every 10 seconds (not while a function panel or flame graph is open); ◐ switches between light and dark. It applies to every page. On any chart, **drag across it** to zoom into that stretch of time. A chip then shows the range picked; its × goes back to the list.
 
 ## Apps
 
-At the top: what Prioby does, the install commands (Docker, your own Parca, Kubernetes, with a copy button), and four numbers for the time range: apps watched, time spent waiting, calls and flushes timed, and the app waiting longest. Below them, every container the Parca agent profiles in the time range, one row per build (the `version` label), the app that waited longest first. For each: its total time waiting (network and disk), its database and service calls with the average time per call, its disk flushes (`fsync`) with the time per flush, its CPU time and the hosts it ran on. Type in the filter box to find an app; click a row to open it. Prioby's and Parca's own containers are hidden; a checkbox shows them.
+At the top: what Prioby does, the install commands (Docker, your own Parca, Kubernetes, with a copy button), and the headline numbers for the time range, each with its activity over the range: apps watched and how many are live, CPU in use, calls and flushes timed, time spent waiting, and the busiest app. **Hide intro** folds the top away.
+
+Below, the **activity monitor**: every container the Parca agent profiles in the time range, one row per build (the `version` label). Sort by **CPU**, **Memory**, **Network**, **Disk** or **Waiting** with the buttons, or click any column. For each: % CPU (100% is one core, on average over the range), live memory (from the SDK; "—" without it), network calls per second and time per call, disk flushes per second and time per flush, total time waiting, a line of its activity over the range, and when its last data came. A green dot means data in the last 2 minutes. Type in the filter box to find an app; click a row to open it. Prioby's and Parca's own containers are hidden; a checkbox shows them.
 
 ![Apps page](img/ui-apps.png)
 
@@ -20,12 +22,17 @@ No apps? The agent is not running, or it lacks the relabel rules that add the `c
 
 ## One app
 
-First, one line names the function that waited longest, with its total wait, calls and time per call (the top row of the biggest wait section). Then the app's totals: time waiting on databases and services, on disk flushes, CPU, and whether it sends SDK data. Click one to jump to its section. Then one section per kind of wait, then CPU, then what the app's SDK sent:
+One page with everything Prioby knows about the app, from every source at once. The header says whether it is live, its host and its builds (**Compare builds** when there are two or more). **Data from** shows which sources send data for it: the **Parca agent** (CPU per function), the **Prioby collector** (network and disk waits per function) and the **Prioby SDK** (async calls and memory per function, optional).
 
-- **Waits on the database and other services (network)**: two charts (calls per second, time per call), then each function whose calls waited on a TCP reply, with calls, total wait and **time per call**. A function counts every wait that happened below it, so a handler shows the sum of the queries it made.
-- **Disk flushes (fsync)**: the same for `fsync`; the count is exact.
-- **CPU per function**: a chart and the CPU time and share of the app's CPU per function (sampled by the stock agent). With the collector's `-calls` for native code, also calls and CPU per call ([install.md](install.md)).
-- **From the SDK**: async database and HTTP waits, and memory per function ([SDKs](sdk/README.md)).
+Then: the function that waited longest; CPU, network calls, disk flushes and memory (average, now, and a line over the range); **Peak times**, the slice of the range when each was highest, against the average; and **Functions**, every function from every source on one list, with what it spent its time on, a **load line** over the range (calls in each slice, or CPU when calls are not counted) with its peak, calls, total time and time per call. The buttons above it show one kind only (CPU, Network, Disk, the SDK's calls). With SDK memory, memory per function follows; at the bottom, flame graphs for CPU, network and disk.
+
+### One function's page
+
+**open ↗** next to a function (or **open its own page** in its trace) opens a page for that function alone: how many times it ran and how many times per minute, its average time per run with the fastest and slowest windows, its total time split by CPU, network and disk, and when it was first and last seen. **When it ran** lists each window of the range in which it ran (30 per range), newest first: start, end, runs and time per run. Prioby adds calls up in 10-second windows and does not keep each single call, so one run's own start and end are not stored. Below: its charts over time and its trace, step by step.
+
+### Trace a function
+
+Click a function on the app page. Its panel shows **where its time went**: a bar split by CPU, network (databases and services), disk and the SDK's calls, with the time, calls and time per call of each. Then **its steps**: the functions it called, each with what it spent the time on, calls, time per call and its share of the function's time (for a checkout: the inventory query 20 ms, the payment call 60 ms, the order flush 2 ms…). Click a step to follow it down; the trail at the top goes back. **Called by** goes up. At the bottom, its calls and time per call over the range. A link with `&fn=<function>` opens the app with that function traced.
 
 Each table lists the functions with the most time first. The network and disk tables leave out the kernel frames at the bottom of each stack. The page opens on your own code when it can tell which it is: Go's `main` package, or a namespace named like the container (`cartservice` in `ob-cartservice`); a note says so, with **Show all functions**. **Only code in** lists the namespaces seen in the app (Go packages, .NET and Java namespaces), one click each. Or type a name or a regular expression in **Only functions matching**.
 
@@ -47,7 +54,10 @@ Click a function name. A panel opens under its row:
 
 The charts take 20 queries to Parca for each line (Parca cannot draw one function over time in one query). Measured on the lab: about half a second for an hour.
 
-## Explore
+## Explore (`#/explore`, not in the menu)
+
+Opened from a function's panel (**Open its flame graph**), or at `#/explore`.
+
 
 Any profile type in Parca, filtered and split by any label. Use it when the app page does not answer the question: a time range that the tables average away, one host or one destination port, a profile type Prioby does not summarize (for example Go or Rust heap profiles that you send to Parca yourself).
 
@@ -94,31 +104,21 @@ The root is at the top. Each box is a function, its width is its share of the to
 
 Boxes under 0.1% of the total are merged into one "more" box per caller, to keep the page fast.
 
-## Compare
+## Compare builds
 
-Pick an app and two of its builds (versions). Every function gets its numbers for A and B and the change. A cell turns red when a function got slower by more than the threshold, and green when it got that much faster. The box at the top is the gate: **pass**, or **fail** with the functions that got worse. These are the numbers and the gate of [`compare.mjs`](compare.md), the command to run in CI, so the page and the pipeline agree.
+One question: did a new build of an app make anything slower? Pick the app, the build **Before** and the build **After**. The answer is one line at the top: "2.0 is slower than 1.0", with the functions that got more than 20% slower, or "2.0 is not slower than 1.0". Below it, one row per function: what it spent its time on, its time per call before and after (or its share of the app's CPU, when calls are not counted), and the change, slowest first. It lists your own code by default; **all functions** lists everything.
 
-Rows with fewer than 10 calls on a side are not judged; neither are functions without call counts, unless their share of the app's CPU rose. Set the threshold above your normal noise: in our end-to-end test the disk flushes of unchanged code moved from 1.63 to 1.98 ms per call (+21%), so a 20% gate named them next to the function that really got slower.
+A function needs 10 calls in each build to be judged. It is the gate of [`compare.mjs`](compare.md) `--fail-over 20`, the command to run in CI.
 
-**Where the shares moved** at the bottom is a flame graph of build B, colored by the change from A: red where a function's share of the total grew, green where it shrank. Pick CPU, network waits, disk flushes or an SDK type above it. Hover a box for A → B.
+Only one build listed? Your builds need a version label: `org.opencontainers.image.version` on the container, or `app.kubernetes.io/version` on the pod ([compare.md](compare.md)). Widen the time range to cover both builds.
 
-![Compare: build 2.0 doubled the CPU of scoreOrders](img/ui-compare.png)
-
-Only one version listed? Your builds need a version label: `org.opencontainers.image.version` on the container, or `app.kubernetes.io/version` on the pod ([compare.md](compare.md)). Widen the time range to cover both builds.
-
-## SDK data
+## SDK data (`#/sdk`, not in the menu)
 
 Apps that run a Prioby SDK: their service name, process, SDK version, async database and HTTP calls with time per call, and the kinds of memory they send. The table below it says what "memory" means in each language: live bytes (Node.js, Python, Ruby) or bytes allocated (Java, .NET).
 
-## Hosts
+## Health
 
-For each collector, its own report:
-
-- **Last write to Parca**: the collector writes only when it has seen a wait, so an idle host can be quiet for a while.
-- **Write errors** are retried. **Windows waiting** are held while Parca cannot be reached, up to 5 minutes. **Windows dropped** means Parca was away longer than that.
-- **Checks**: the start-up checks that `prioby -check` prints (kernel, BTF, capabilities, `uprobe_multi`).
-
-Below that, when Parca last received data from each host, from the agent and from the collector.
+Is Prioby working? One line per part, green or red, with what to do when red: Parca (the store) reachable; per host, when the Parca agent last sent CPU data and when the Prioby collector last sent waits (it sends only when apps make network calls or disk flushes); and each collector's own report, with its start-up checks and whether its writes to Parca are held or dropped.
 
 The page finds collectors through `PRIOBY_STATUS`. The collector must run with `-metrics :9464` (the Compose file and the Kubernetes manifest do). A collector without `-metrics` is missing here, but its data still arrives in Parca.
 

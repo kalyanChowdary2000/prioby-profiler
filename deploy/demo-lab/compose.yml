@@ -1,0 +1,25 @@
+# Demo store with load buttons, to show Prioby live. Not for production.
+#   PRIOBY_URL=http://localhost:7171 docker compose -f deploy/demo-lab/compose.yml up -d --build
+#   open http://localhost:9190, press a button, then "Open demo-store in Prioby"
+#   docker compose -f deploy/demo-lab/compose.yml down
+# Runs on a host where Prioby already runs (deploy/compose.yml): Prioby sees every container on the host.
+name: prioby-demo-lab
+
+services:
+  db:
+    image: postgres:16
+    environment: { POSTGRES_PASSWORD: store }
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "postgres"], interval: 2s, retries: 30 }
+
+  payments: # answers after about 60 ms, like a third-party API
+    image: node:24-slim
+    command: ["node", "/srv/shipping.mjs"]
+    volumes: ["../../lab/tool-matrix/base/shipping.mjs:/srv/shipping.mjs:ro"]
+
+  store:
+    build: store
+    container_name: demo-store # the app's name in Prioby
+    labels: { org.opencontainers.image.version: "1.0" } # its build in Prioby
+    environment: { PRIOBY_URL: "${PRIOBY_URL:-http://localhost:7171}" }
+    ports: ["127.0.0.1:9190:8080"]
+    depends_on: { db: { condition: service_healthy } }

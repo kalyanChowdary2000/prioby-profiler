@@ -33,8 +33,8 @@ function parca(path, q) {
   if (path === "/api/profiles/query_range") {
     const by = q.getAll("sumBy").join(",")
     if (by === "version") return { series: [series({ version: "1.0" }, 5), series({ version: "2.0" }, 9), series({}, 1)] }
-    if (query.startsWith("parca_agent") && query.endsWith("{}") && by === "container,version,node")
-      return { series: [series({ container: "shop", version: "1.0", node: "n1" }, 2e9), series({ container: "shop", version: "2.0", node: "n1" }, 1e9), series({ node: "n1" }, 5e9)] }
+    if (query.startsWith("parca_agent") && query.endsWith("{}") && by === "container,version,node,container_id")
+      return { series: [series({ container: "shop", version: "1.0", node: "n1", container_id: "aaa" }, 2e9), series({ container: "shop", version: "2.0", node: "n1", container_id: "bbb" }, 1e9), series({ node: "n1" }, 5e9)] }
     if (query.startsWith("parca_agent") && query.endsWith("{}")) return { series: [series({ node: "n1", container_id: "aaa", container: "shop" }, 1)] }
     if (query.startsWith("parca_agent")) return { series: ids.map((v) => series({ container_id: ID[v], version: v, container: "shop" }, 1)) }
     if (query.startsWith("prioby_net:net_wait") && by === "container,version") return { series: [series({ container: "shop", version: "1.0" }, 300e6)] }
@@ -115,6 +115,9 @@ test("apps: one row per container and version, waits joined, host processes left
   assert.equal(s, 200)
   assert.deepEqual(apps.map((a) => `${a.container}@${a.version}`), ["shop@1.0", "shop@2.0"])
   assert.equal(apps[0].netCalls, 10); assert.equal(apps[0].netNs, 300e6); assert.deepEqual(apps[0].nodes, ["n1"])
+  // activity over the range for the sparklines, the same totals; live memory from the SDK, by container id
+  assert.equal(apps[0].spark.cpuNs.reduce((a, b) => a + b), 2e9); assert.equal(apps[0].spark.netCalls.reduce((a, b) => a + b), 10)
+  assert.equal(apps[0].memBytes, 1024); assert.equal(apps[1].memBytes, null)
 })
 
 test("one app: waits per function with time per call, and the queries behind them", async () => {
@@ -183,4 +186,19 @@ test("bad input is a 400, an unknown app a 404, other methods and paths refused"
   assert.equal((await get("/api/apps", { method: "POST" }))[0], 405)
   assert.equal((await get("/api/constructor"))[0], 404)
   assert.equal((await get("/etc/passwd"))[0], 404)
+})
+
+test("function load lines: every function asked, its value and calls per slice", async () => {
+  const [s, out] = await get(`/api/fnseries?query=${enc(NETQ + '{version="1.0"}')}&calls=${enc(CALLSQ + '{version="1.0"}')}&fn=main.listProducts&fn=nope&slices=4`)
+  assert.equal(s, 200); assert.equal(out.fns["main.listProducts"].length, 4)
+  assert.deepEqual(out.fns["main.listProducts"][0], [300e6, 10]); assert.deepEqual(out.fns.nope[0], [0, 0])
+  assert.equal((await get(`/api/fnseries?query=${enc(NETQ + "{}")}`))[0], 400)
+})
+
+test("one function's steps: per signal, its total, calls and the functions it spent the time in", async () => {
+  const [s, out] = await get(`/api/steps?fn=main.handler&query=${enc(NETQ + '{version="1.0"}')}&calls=${enc(CALLSQ + '{version="1.0"}')}`)
+  assert.equal(s, 200); assert.equal(out.parts.length, 1)
+  assert.equal(out.parts[0].total, 300e6); assert.equal(out.parts[0].calls, 10)
+  assert.deepEqual(out.parts[0].steps, [{ fn: "main.listProducts", v: 300e6, calls: 10 }])
+  assert.equal((await get(`/api/steps?query=${enc(NETQ + "{}")}`))[0], 400)
 })

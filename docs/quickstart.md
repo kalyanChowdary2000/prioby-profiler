@@ -70,6 +70,16 @@ Measured with the demo (the app's own timings in brackets):
 
 The same table also lists CPU per function (`main.scoreOrders` first). Comparing two builds of your own app is the same command with two versions: [compare.md](compare.md).
 
+## Optional: press a button, watch Prioby catch it
+
+The demo store has a checkout in four steps (a database query, a payment API call, an order written with `fsync`, some CPU) and a page with buttons that add load for 30 seconds: a traffic spike, a slow database, a payment burst, a disk-flush storm, a CPU burn.
+
+```sh
+docker compose -f deploy/demo-lab/compose.yml up -d --build
+```
+
+Open **http://localhost:9190**, press a button, then **Open demo-store in Prioby**. Set the time range to the last 5 or 15 minutes and turn on **Live**: the spike shows on the app's lines and peak times, and clicking `main.checkout` shows each step's time per call (with **Slow database**, `queryInventory` goes from about 20 ms to 250 ms). Remove it with `docker compose -f deploy/demo-lab/compose.yml down`.
+
 ## 6. Remove everything
 
 ```sh

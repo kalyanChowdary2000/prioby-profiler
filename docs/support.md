@@ -43,7 +43,7 @@ Measured in this repository's lab: one test app per language with known slow fun
 | Node.js | app only | app only | named | Node SDK (pg, fetch, http/https, grpc-js) | Node SDK |
 | Bun | app only | app only | counts only | Node SDK under Bun | none |
 
-Client libraries that send from their own thread hide the caller: the wait shows under the library's writer thread. Prioby follows the hand-off for **StackExchange.Redis** (.NET; its socket threads are named `DefaultSocketMa`, kernel 5.16+): the Redis wait shows under the method that made the call, above a `[handed off to another thread]` frame. Other libraries with a writer thread (Lettuce, Netty) are not followed.
+Client libraries that send from their own thread hide the caller: the wait shows under the library's writer thread. Prioby follows the hand-off for **StackExchange.Redis** (.NET; its socket threads are named `DefaultSocketMa`, kernel 5.16+): the Redis wait shows under the method that made the call, above a `[handed off to another thread]` frame. Other libraries with a writer thread (Lettuce, Netty) are not followed. Neither is Go's `net/http` client (HTTP/1.1): it sends from its `persistConn.writeLoop` goroutine, so the wait shows under `net/http.(*persistConn).writeLoop`, not the function that made the request. Go gRPC is followed.
 
 CPU by function comes from the stock Parca agent in every language. Call counts (`-calls`) work for compiled code only: Go, Rust, C, C++, and only for functions the compiler did not inline. The SDKs: [docs/sdk/](sdk/README.md).
 
