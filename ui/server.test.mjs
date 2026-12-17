@@ -1,0 +1,130 @@
+// node --test ui/server.test.mjs : every endpoint of the Prioby UI against a fake Parca and a fake collector.
+import { test, before, after } from "node:test"
+import assert from "node:assert/strict"
+import { createServer } from "node:http"
+import { gzipSync } from "node:zlib"
+
+// minimal pprof encoder: one sample per entry, stack [fn, "main.handler"]
+const varint = (n) => { const b = []; do { let x = n % 128; n = Math.floor(n / 128); if (n) x |= 128; b.push(x) } while (n); return b }
+const field = (f, v) => typeof v === "number" ? [...varint(f * 8), ...varint(v)] : [...varint(f * 8 + 2), ...varint(v.length), ...v]
+function pprof(values) { // {fn: value}
+  const names = ["", "main.handler", ...Object.keys(values)], out = []
+  names.slice(1).forEach((_, i) => { out.push(...field(5, [...field(1, i + 1), ...field(2, i + 1)]), ...field(4, [...field(1, i + 1), ...field(4, field(1, i + 1))])) })
+  Object.values(values).forEach((v, i) => out.push(...field(2, [...field(1, [...varint(i + 2), ...varint(1)]), ...field(2, varint(v))])))
+  names.forEach((s) => out.push(...field(6, [...Buffer.from(s)])))
+  return gzipSync(Buffer.from(out)).toString("base64")
+}
+
+// shop 1.0 (container id aaa): 10 database calls of 30 ms; shop 2.0 (bbb): 10 of 45 ms. One host process without a container.
+const ID = { "1.0": "aaa", "2.0": "bbb" }
+function parca(path, q) {
+  const query = q.get("query") ?? q.get("merge.query") ?? ""
+  const ids = Object.entries(ID).filter(([v, id]) => query.includes(`version="${v}"`) || new RegExp(`container_id=~"[^"]*${id}`).test(query)).map(([v]) => v)
+  const series = (labels, v) => ({ labelset: { labels: Object.entries(labels).map(([name, value]) => ({ name, value })) }, samples: [{ timestamp: new Date(Date.now() - 5000).toISOString(), value: String(v) }] })
+  if (path === "/api/profiles/types") return { types: [
+    { name: "prioby_async", sampleType: "async_wait", sampleUnit: "nanoseconds", periodType: "calls", periodUnit: "count", delta: true },
+    { name: "prioby_async", sampleType: "calls", sampleUnit: "count", periodType: "calls", periodUnit: "count", delta: true },
+    { name: "prioby_memory", sampleType: "inuse_space", sampleUnit: "bytes", periodType: "space", periodUnit: "bytes", delta: false },
+  ] }
+  if (path === "/api/profiles/query_range") {
+    const by = q.getAll("sumBy").join(",")
+    if (query.startsWith("parca_agent") && query.endsWith("{}") && by === "container,version,node")
+      return { series: [series({ container: "shop", version: "1.0", node: "n1" }, 2e9), series({ container: "shop", version: "2.0", node: "n1" }, 1e9), series({ node: "n1" }, 5e9)] }
+    if (query.startsWith("parca_agent") && query.endsWith("{}")) return { series: [series({ node: "n1", container_id: "aaa", container: "shop" }, 1)] }
+    if (query.startsWith("parca_agent")) return { series: ids.map((v) => series({ container_id: ID[v], version: v, container: "shop" }, 1)) }
+    if (query.startsWith("prioby_net:net_wait") && by === "container,version") return { series: [series({ container: "shop", version: "1.0" }, 300e6)] }
+    if (query.startsWith("prioby_net:calls") && by === "container,version") return { series: [series({ container: "shop", version: "1.0" }, 10)] }
+    if (query.startsWith("prioby_net") && by === "node") return { series: [series({ node: "n1" }, 10)] }
+    if (query.startsWith("prioby_async")) return { series: [series({ container_id: "aaa", service: "shop", sdk_version: "0.1.0", comm: "node", kind: "db" }, query.includes(":calls:") ? 4 : 8e6)] }
+    if (query.startsWith("prioby_memory")) return { series: [series({ container_id: "aaa", service: "shop", sdk_version: "0.1.0", comm: "node" }, 1024)] }
+    return { series: [] }
+  }
+  if (path === "/api/profiles/query") {
+    const v = ids[0]
+    if (!v) return { pprof: pprof({}) }
+    if (query.startsWith("prioby_net:net_wait")) return { pprof: pprof({ "main.listProducts": (v === "1.0" ? 30e6 : 45e6) * 10 }) }
+    if (query.startsWith("prioby_net:calls")) return { pprof: pprof({ "main.listProducts": 10 }) }
+    if (query.startsWith("parca_agent")) return { pprof: pprof({ "main.scoreOrders": 1e9 }) }
+    return { pprof: pprof({}) }
+  }
+  return null
+}
+
+let fake, collector, base, server
+before(async () => {
+  const listen = (s) => new Promise((r) => s.listen(0, "127.0.0.1", () => r(s.address().port)))
+  fake = createServer((req, res) => { const u = new URL(req.url, "http://x"); const b = parca(u.pathname, u.searchParams); res.writeHead(b ? 200 : 404, { "Content-Type": "application/json" }); res.end(JSON.stringify(b ?? { message: "not found" })) })
+  collector = createServer((req, res) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify({ version: "0.1.0", node: "n1", checks: [{ name: "BTF", status: "ok" }], lastWrite: Math.floor(Date.now() / 1000), windowsDropped: 0 })) })
+  const [pp, cp] = await Promise.all([listen(fake), listen(collector)])
+  Object.assign(process.env, { PARCA: `127.0.0.1:${pp}`, PARCA_LINK: "http://parca.example:7070", PRIOBY_STATUS: `127.0.0.1:${cp},127.0.0.1:1` })
+  server = (await import("./server.mjs")).server
+  base = `http://127.0.0.1:${await listen(server)}`
+})
+after(() => { for (const s of [fake, collector, server]) s.close() })
+const get = async (p, init) => { const r = await fetch(base + p, init); return [r.status, r.headers.get("content-type").startsWith("application/json") ? await r.json() : await r.text()] }
+
+test("the page and its config", async () => {
+  const [s, html] = await get("/")
+  assert.equal(s, 200); assert.match(html, /<title>Prioby<\/title>/)
+  assert.deepEqual((await get("/api/config"))[1], { parcaLink: "http://parca.example:7070" })
+})
+
+test("apps: one row per container and version, waits joined, host processes left out", async () => {
+  const [s, { apps }] = await get("/api/apps?since=1h")
+  assert.equal(s, 200)
+  assert.deepEqual(apps.map((a) => `${a.container}@${a.version}`), ["shop@1.0", "shop@2.0"])
+  assert.equal(apps[0].netCalls, 10); assert.equal(apps[0].netNs, 300e6); assert.deepEqual(apps[0].nodes, ["n1"])
+})
+
+test("one app: waits per function with time per call, and the Parca queries for the links", async () => {
+  const [s, out] = await get("/api/app?container=shop&version=1.0")
+  assert.equal(s, 200)
+  const row = out.waits["Waits on the database and other services (network)"].find((r) => r.fn === "main.listProducts")
+  assert.equal(row.a.calls, 10); assert.equal(row.a.nsPerCall, 30e6)
+  assert.match(out.queries.cpu, /container=~"\^shop\$",version="1\.0"/)
+  assert.equal(out.cpu.find((r) => r.fn === "main.scoreOrders").a.share, 1)
+})
+
+test("compare: the gate names the function that got slower", async () => {
+  const [s, out] = await get("/api/compare?container=shop&a=1.0&b=2.0&failOver=20")
+  assert.equal(s, 200)
+  // main.handler calls main.listProducts, so it got slower too
+  assert.deepEqual(out.regressions.sort(), ["main.handler", "main.listProducts"].map((f) => `${f}: waits on the database and other services (network) 30.00 → 45.00 ms per call`))
+  assert.equal((await get("/api/compare?container=shop&a=1.0&b=2.0&failOver=60"))[1].regressions.length, 0)
+})
+
+test("SDK senders, joined to their container", async () => {
+  const [, { senders }] = await get("/api/sdk")
+  assert.equal(senders.length, 1)
+  assert.equal(senders[0].container, "shop"); assert.equal(senders[0].db.calls, 4); assert.deepEqual(senders[0].memory, ["inuse_space"])
+})
+
+test("hosts: each collector's /status, an unreachable one as an error, and Parca's last data per node", async () => {
+  const [, out] = await get("/api/hosts")
+  assert.equal(out.collectors.length, 2)
+  assert.equal(out.collectors.find((c) => c.node === "n1").checks[0].status, "ok")
+  assert.ok(out.collectors.find((c) => c.address === "127.0.0.1:1").error)
+  assert.equal(out.nodes[0].node, "n1"); assert.ok(out.nodes[0].agent > 0 && out.nodes[0].collector > 0)
+})
+
+test("hosts with Parca down: the collectors' status still shows", async () => {
+  const saved = fake.listeners("request")[0]
+  fake.removeAllListeners("request").on("request", (req, res) => { res.writeHead(503); res.end("{}") })
+  try {
+    const [s, out] = await get("/api/hosts")
+    assert.equal(s, 200); assert.match(out.parcaError, /503/)
+    assert.equal(out.collectors.find((c) => c.node === "n1").version, "0.1.0")
+  } finally { fake.removeAllListeners("request").on("request", saved) }
+})
+
+test("bad input is a 400, an unknown app a 404, other methods and paths refused", async () => {
+  assert.equal((await get("/api/apps?since=soon"))[0], 400)
+  assert.equal((await get("/api/app?container=shop&match=(("))[0], 400)
+  assert.equal((await get("/api/app"))[0], 400)
+  assert.equal((await get("/api/compare?container=shop&a=1.0"))[0], 400)
+  assert.equal((await get("/api/compare?container=shop&a=1.0&b=2.0&failOver=lots"))[0], 400)
+  assert.equal((await get("/api/app?container=nope"))[0], 404)
+  assert.equal((await get("/api/apps", { method: "POST" }))[0], 405)
+  assert.equal((await get("/api/constructor"))[0], 404)
+  assert.equal((await get("/etc/passwd"))[0], 404)
+})

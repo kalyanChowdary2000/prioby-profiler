@@ -24,7 +24,7 @@ import jdk.jfr.consumer.RecordedFrame;
 import jdk.jfr.consumer.RecordingStream;
 
 /**
- * Prioby SDK for Java (docs/sdk-spec.md). Load with {@code -javaagent:prioby.jar}; does nothing unless
+ * Prioby SDK for Java (docs/sdk/spec.md). Load with {@code -javaagent:prioby.jar}; does nothing unless
  * PRIOBY_SDK_ENABLED=1. No bytecode changes: everything comes from JFR, in-process (RecordingStream, JDK 14+).
  * Never stops the app: any failure (no jdk.jfr module, unreachable server) is caught and logged.
  * - prioby_async kind=http: java.net.http.HttpClient.send parks the calling thread until the reply; jdk.ThreadPark

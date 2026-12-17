@@ -1,0 +1,6 @@
+# Build context is the repo root: send only what the UI image copies.
+*
+!LICENSE
+!tools/compare/compare.mjs
+!ui/server.mjs
+!ui/index.html

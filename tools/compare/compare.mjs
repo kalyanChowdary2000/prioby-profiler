@@ -2,7 +2,7 @@
 // Compare one app before and after a change (two builds, or two time windows), per function:
 //   CPU (stock agent): CPU time, share of the app's CPU; with the collector's -calls (prioby_calls) also calls and
 //                      CPU per call
-//   waits (collector): database and other services (fireweave_net), disk flushes (fireweave_fsync): calls, time,
+//   waits (collector): database and other services (prioby_net), disk flushes (prioby_fsync): calls, time,
 //                      time per call
 //   SDKs:              async database and HTTP waits (prioby_async), memory (prioby_memory), when an app sends them
 // Needs only Node 18 or newer: no packages. Reads Parca's HTTP query API (the one its web page uses).
@@ -79,39 +79,117 @@ export function fnTotals(gz) {
 }
 
 // --- Parca HTTP query API ---
-const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d }
-const PARCA = (/^https?:\/\//.test(arg("parca", "")) ? arg("parca") : `http://${arg("parca", "localhost:7070")}`).replace(/\/$/, "")
-async function get(path, params) {
-  const q = new URLSearchParams()
-  for (const [k, v] of Object.entries(params)) for (const x of [v].flat()) q.append(k, x)
-  const headers = process.env.PRIOBY_TOKEN ? { Authorization: `Bearer ${process.env.PRIOBY_TOKEN}` } : {}
-  const r = await fetch(`${PARCA}/api${path}?${q}`, { headers, signal: AbortSignal.timeout(120000) })
-  const body = await r.json().catch(() => ({}))
-  if (r.ok) return body
-  if (/no data found|no profiles|not found/i.test(body.message ?? "")) return null
-  throw new Error(`${path}: ${r.status} ${body.message ?? ""}`)
-}
 const iso = (ms) => new Date(ms).toISOString()
-async function profile(query, [from, to]) {
-  const r = await get("/profiles/query", { mode: "MODE_MERGE", "merge.query": query, "merge.start": iso(from), "merge.end": iso(to), reportType: "REPORT_TYPE_PPROF" })
-  return r?.pprof ? fnTotals(Buffer.from(r.pprof, "base64")) : { total: 0, fns: {} }
-}
-async function labelValues(query, [from, to], names) {
-  const r = await get("/profiles/query_range", { query, start: iso(from), end: iso(to), step: "10s", sumBy: names })
-  const out = Object.fromEntries(names.map((n) => [n, new Set()]))
-  for (const s of r?.series ?? []) for (const l of s.labelset?.labels ?? []) out[l.name]?.add(l.value)
-  return Object.fromEntries(names.map((n) => [n, [...out[n]].sort()]))
+// A client for one Parca server (the Prioby UI uses this too).
+export function parcaClient(server = "http://localhost:7070", token = process.env.PRIOBY_TOKEN) {
+  const base = (/^https?:\/\//.test(server) ? server : `http://${server}`).replace(/\/$/, "")
+  async function get(path, params = {}) {
+    const q = new URLSearchParams()
+    for (const [k, v] of Object.entries(params)) for (const x of [v].flat()) q.append(k, x)
+    const headers = token ? { Authorization: `Bearer ${token}` } : {}
+    const r = await fetch(`${base}/api${path}?${q}`, { headers, signal: AbortSignal.timeout(120000) })
+    const body = await r.json().catch(() => ({}))
+    if (r.ok) return body
+    if (/no data found|no profiles|not found/i.test(body.message ?? "")) return null
+    throw new Error(`${path}: ${r.status} ${body.message ?? ""}`)
+  }
+  return {
+    get,
+    async profile(query, [from, to]) {
+      const r = await get("/profiles/query", { mode: "MODE_MERGE", "merge.query": query, "merge.start": iso(from), "merge.end": iso(to), reportType: "REPORT_TYPE_PPROF" })
+      return r?.pprof ? fnTotals(Buffer.from(r.pprof, "base64")) : { total: 0, fns: {} }
+    },
+    // series of one query, summed by the given labels: [{labels: {name: value}, total, last (ms)}]
+    async series(query, [from, to], sumBy) {
+      const r = await get("/profiles/query_range", { query, start: iso(from), end: iso(to), step: "10s", sumBy })
+      return (r?.series ?? []).map((s) => ({
+        labels: Object.fromEntries((s.labelset?.labels ?? []).map((l) => [l.name, l.value])),
+        total: (s.samples ?? []).reduce((t, x) => t + Number(x.value ?? 0), 0),
+        last: Math.max(0, ...(s.samples ?? []).map((x) => Date.parse(x.timestamp) || 0)),
+      }))
+    },
+    async labelValues(query, range, names) {
+      const out = Object.fromEntries(names.map((n) => [n, new Set()]))
+      for (const s of await this.series(query, range, names)) for (const [k, v] of Object.entries(s.labels)) out[k]?.add(v)
+      return Object.fromEntries(names.map((n) => [n, [...out[n]].sort()]))
+    },
+  }
 }
 
 // --- the comparison ---
-const CPU = "parca_agent:samples:count:cpu:nanoseconds:delta"
-const CALLS = "prioby_calls:calls:count:calls:count:delta"
-const WAITS = [ // title, wait type, calls type, extra matcher
-  ["Waits on the database and other services (network)", "fireweave_net:net_wait:nanoseconds:calls:count:delta", "fireweave_net:calls:count:calls:count:delta", ""],
-  ["Disk flushes (fsync)", "fireweave_fsync:fsync_wait:nanoseconds:calls:count:delta", "fireweave_fsync:calls:count:calls:count:delta", ""],
+export const CPU = "parca_agent:samples:count:cpu:nanoseconds:delta"
+export const CALLS = "prioby_calls:calls:count:calls:count:delta"
+export const WAITS = [ // title, wait type, calls type, extra matcher
+  ["Waits on the database and other services (network)", "prioby_net:net_wait:nanoseconds:calls:count:delta", "prioby_net:calls:count:calls:count:delta", ""],
+  ["Disk flushes (fsync)", "prioby_fsync:fsync_wait:nanoseconds:calls:count:delta", "prioby_fsync:calls:count:calls:count:delta", ""],
   ["Async database calls (SDK)", "prioby_async:async_wait:nanoseconds:calls:count:delta", "prioby_async:calls:count:calls:count:delta", ',kind="db"'],
   ["Async HTTP calls (SDK)", "prioby_async:async_wait:nanoseconds:calls:count:delta", "prioby_async:calls:count:calls:count:delta", ',kind="http"'],
 ]
+export const esc = (v) => v.replace(/["\\]/g, "\\$&")
+export const typeQuery = (t) => `${t.name}:${t.sampleType}:${t.sampleUnit}:${t.periodType}:${t.periodUnit}${t.delta ? ":delta" : ""}`
+
+// One side: what Parca holds for one app (container regex, optional version) in a time range.
+// Without CPU profiles for it, only the side's description comes back (no containerIds).
+export async function collect(p, container, version, range) {
+  const agentSel = `{container=~"${esc(container)}"${version != null ? `,version="${esc(version)}"` : ""}}`
+  const l = await p.labelValues(CPU + agentSel, range, ["container_id", "version", "container"])
+  const side = { from: iso(range[0]), to: iso(range[1]), version: version ?? null, versions: l.version, containers: l.container, containerIds: l.container_id }
+  if (!side.containerIds.length) return { side }
+  // collector and SDK series carry container_id: select them by the ids the agent saw
+  const idSel = (extra = "") => `{container_id=~"${side.containerIds.join("|")}"${extra}}`
+  const types = ((await p.get("/profiles/types", {}))?.types ?? []).filter((t) => t.name === "prioby_memory")
+  const queries = { cpu: CPU + agentSel, calls: CALLS + idSel() }
+  for (const [title, waitT, callsT, extra] of WAITS) { queries[title] = waitT + idSel(extra); queries[title + " calls"] = callsT + idSel(extra) }
+  for (const t of types) queries["memory " + t.sampleType] = typeQuery(t) + idSel()
+  const got = Object.fromEntries(await Promise.all(Object.entries(queries).map(async ([k, q]) => [k, await p.profile(q, range)])))
+  return {
+    side, queries,
+    cpu: got.cpu, calls: got.calls,
+    waits: Object.fromEntries(WAITS.map(([title]) => [title, { wait: got[title], calls: got[title + " calls"] }])),
+    memory: Object.fromEntries(types.map((t) => [t.sampleType, { live: !t.delta, prof: got["memory " + t.sampleType] }])),
+  }
+}
+
+// Per-function rows of side A against side B, and the gate (failOver: percent, or null for none).
+export function compare(A, B, { fns, match, top = 15, failOver = null } = {}) {
+  const choose = (a, b) => fns ?? [...new Set([...Object.keys(a.fns), ...Object.keys(b.fns)])].filter((f) => !match || match.test(f)).sort((x, y) => Math.max(a.fns[y] ?? 0, b.fns[y] ?? 0) - Math.max(a.fns[x] ?? 0, b.fns[x] ?? 0)).slice(0, top)
+  const out = { sides: { a: A.side, b: B.side }, cpu: [], waits: {}, memory: {}, cpuTotalNs: { a: A.cpu.total, b: B.cpu.total }, regressions: [] }
+  const cpu = { a: A.cpu, b: B.cpu }, calls = { a: A.calls, b: B.calls }
+  for (const fn of choose(cpu.a, cpu.b)) {
+    const one = (w) => { const ns = cpu[w].fns[fn] ?? 0, n = calls[w].fns[fn] ?? 0; return { ns, share: cpu[w].total ? ns / cpu[w].total : 0, calls: n, nsPerCall: n ? ns / n : null } }
+    const a = one("a"), b = one("b")
+    out.cpu.push({ fn, a, b, deltaPoints: 100 * (b.share - a.share) })
+  }
+  for (const [title] of WAITS) {
+    const wait = { a: A.waits[title].wait, b: B.waits[title].wait }, n = { a: A.waits[title].calls, b: B.waits[title].calls }
+    const rows = []
+    for (const fn of choose(wait.a, wait.b)) {
+      const one = (w) => { const ns = wait[w].fns[fn] ?? 0, c = n[w].fns[fn] ?? 0; return { calls: c, ns, nsPerCall: c ? ns / c : null } }
+      const a = one("a"), b = one("b")
+      if (a.calls || b.calls) rows.push({ fn, a, b })
+    }
+    out.waits[title] = rows
+  }
+  const none = { total: 0, fns: {} }
+  for (const type of new Set([...Object.keys(A.memory), ...Object.keys(B.memory)])) {
+    const m = { a: A.memory[type]?.prof ?? none, b: B.memory[type]?.prof ?? none }
+    // live memory (not a delta) is a series of snapshots: their sum over a window has no meaning, their shares do
+    if (m.a.total || m.b.total) out.memory[type] = { live: (A.memory[type] ?? B.memory[type]).live, rows: choose(m.a, m.b).map((fn) => ({ fn, a: m.a.fns[fn] ?? 0, b: m.b.fns[fn] ?? 0, shareA: m.a.total ? (m.a.fns[fn] ?? 0) / m.a.total : 0, shareB: m.b.total ? (m.b.fns[fn] ?? 0) / m.b.total : 0 })) }
+  }
+  // --- gate ---
+  const rose = (a, b) => a > 0 && b > a * (1 + failOver / 100)
+  if (failOver != null) {
+    for (const r of out.cpu) {
+      if (r.a.calls >= 10 && r.b.calls >= 10 && rose(r.a.nsPerCall, r.b.nsPerCall)) out.regressions.push(`${r.fn}: CPU per call ${(r.a.nsPerCall / 1e3).toFixed(1)} → ${(r.b.nsPerCall / 1e3).toFixed(1)} µs`)
+      else if (!(r.a.calls && r.b.calls) && r.a.share >= 0.01 && rose(r.a.share, r.b.share)) out.regressions.push(`${r.fn}: share of the app's CPU ${(100 * r.a.share).toFixed(1)}% → ${(100 * r.b.share).toFixed(1)}%`)
+    }
+    for (const [title, rows] of Object.entries(out.waits)) for (const r of rows)
+      if (r.a.calls >= 10 && r.b.calls >= 10 && rose(r.a.nsPerCall, r.b.nsPerCall)) out.regressions.push(`${r.fn}: ${title.toLowerCase()} ${(r.a.nsPerCall / 1e6).toFixed(2)} → ${(r.b.nsPerCall / 1e6).toFixed(2)} ms per call`)
+  }
+  return out
+}
+
+const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d }
 
 async function main() {
   const CONTAINER = arg("container"), TOP = Number(arg("top", 15)), FNS = arg("fn")?.split(",").map((s) => s.trim()).filter(Boolean)
@@ -130,62 +208,18 @@ async function main() {
   }
   const S = { a: side(arg("a")), b: side(arg("b")) }
   const failOver = arg("fail-over") == null ? null : Number(arg("fail-over"))
-  const esc = (v) => v.replace(/["\\]/g, "\\$&")
-  const agentSel = (w) => `{container=~"${esc(CONTAINER)}"${S[w].version != null ? `,version="${esc(S[w].version)}"` : ""}}`
-
-  const out = { container: CONTAINER, sides: {}, cpu: [], waits: {}, memory: {} }
+  const p = parcaClient(arg("parca", "localhost:7070"))
+  const got = {}
   for (const w of ["a", "b"]) {
-    const l = await labelValues(CPU + agentSel(w), S[w].range, ["container_id", "version", "container"])
-    out.sides[w] = { from: iso(S[w].range[0]), to: iso(S[w].range[1]), version: S[w].version ?? null, versions: l.version, containers: l.container, containerIds: l.container_id }
-  }
-  for (const w of ["a", "b"]) if (!out.sides[w].containerIds.length) {
-    console.error(`side ${w.toUpperCase()}: no CPU profiles for container=~"${CONTAINER}"${S[w].version != null ? ` version="${S[w].version}"` : ""} between ${out.sides[w].from} and ${out.sides[w].to}. Check the name and version in Parca (labels container, version), or widen --since.`)
-    process.exit(2)
+    got[w] = await collect(p, CONTAINER, S[w].version, S[w].range)
+    if (!got[w].side.containerIds.length) {
+      console.error(`side ${w.toUpperCase()}: no CPU profiles for container=~"${CONTAINER}"${S[w].version != null ? ` version="${S[w].version}"` : ""} between ${got[w].side.from} and ${got[w].side.to}. Check the name and version in Parca (labels container, version), or widen --since.`)
+      process.exit(2)
+    }
   }
   if (S.a.version == null && S.b.version == null && S.a.range[1] + 10e3 > S.b.range[0] && S.b.range[1] + 10e3 > S.a.range[0])
     console.error("note: the two windows are less than 10 s apart; prioby writes every 10 s, so one window may count the other's calls")
-  // collector and SDK series carry container_id: select them by the ids the agent saw for each side
-  const idSel = (w, extra = "") => `{container_id=~"${out.sides[w].containerIds.join("|")}"${extra}}`
-  const choose = (a, b) => FNS ?? [...new Set([...Object.keys(a.fns), ...Object.keys(b.fns)])].filter((f) => !MATCH || MATCH.test(f)).sort((x, y) => Math.max(a.fns[y] ?? 0, b.fns[y] ?? 0) - Math.max(a.fns[x] ?? 0, b.fns[x] ?? 0)).slice(0, TOP)
-
-  const cpu = { a: await profile(CPU + agentSel("a"), S.a.range), b: await profile(CPU + agentSel("b"), S.b.range) }
-  const calls = { a: await profile(CALLS + idSel("a"), S.a.range), b: await profile(CALLS + idSel("b"), S.b.range) }
-  out.cpuTotalNs = { a: cpu.a.total, b: cpu.b.total }
-  for (const fn of choose(cpu.a, cpu.b)) {
-    const one = (w) => { const ns = cpu[w].fns[fn] ?? 0, n = calls[w].fns[fn] ?? 0; return { ns, share: cpu[w].total ? ns / cpu[w].total : 0, calls: n, nsPerCall: n ? ns / n : null } }
-    const a = one("a"), b = one("b")
-    out.cpu.push({ fn, a, b, deltaPoints: 100 * (b.share - a.share) })
-  }
-  for (const [title, waitT, callsT, extra] of WAITS) {
-    const wait = { a: await profile(waitT + idSel("a", extra), S.a.range), b: await profile(waitT + idSel("b", extra), S.b.range) }
-    const n = { a: await profile(callsT + idSel("a", extra), S.a.range), b: await profile(callsT + idSel("b", extra), S.b.range) }
-    const rows = []
-    for (const fn of choose(wait.a, wait.b)) {
-      const one = (w) => { const ns = wait[w].fns[fn] ?? 0, c = n[w].fns[fn] ?? 0; return { calls: c, ns, nsPerCall: c ? ns / c : null } }
-      const a = one("a"), b = one("b")
-      if (a.calls || b.calls) rows.push({ fn, a, b })
-    }
-    out.waits[title] = rows
-  }
-  const types = (await get("/profiles/types", {}))?.types ?? []
-  for (const t of types.filter((t) => t.name === "prioby_memory")) {
-    const q = `${t.name}:${t.sampleType}:${t.sampleUnit}:${t.periodType}:${t.periodUnit}${t.delta ? ":delta" : ""}`
-    const m = { a: await profile(q + idSel("a"), S.a.range), b: await profile(q + idSel("b"), S.b.range) }
-    // live memory (not a delta) is a series of snapshots: their sum over a window has no meaning, their shares do
-    if (m.a.total || m.b.total) out.memory[t.sampleType] = { live: !t.delta, rows: choose(m.a, m.b).map((fn) => ({ fn, a: m.a.fns[fn] ?? 0, b: m.b.fns[fn] ?? 0, shareA: m.a.total ? (m.a.fns[fn] ?? 0) / m.a.total : 0, shareB: m.b.total ? (m.b.fns[fn] ?? 0) / m.b.total : 0 })) }
-  }
-
-  // --- gate ---
-  const rose = (a, b) => a > 0 && b > a * (1 + failOver / 100)
-  out.regressions = []
-  if (failOver != null) {
-    for (const r of out.cpu) {
-      if (r.a.calls >= 10 && r.b.calls >= 10 && rose(r.a.nsPerCall, r.b.nsPerCall)) out.regressions.push(`${r.fn}: CPU per call ${(r.a.nsPerCall / 1e3).toFixed(1)} → ${(r.b.nsPerCall / 1e3).toFixed(1)} µs`)
-      else if (!(r.a.calls && r.b.calls) && r.a.share >= 0.01 && rose(r.a.share, r.b.share)) out.regressions.push(`${r.fn}: share of the app's CPU ${(100 * r.a.share).toFixed(1)}% → ${(100 * r.b.share).toFixed(1)}%`)
-    }
-    for (const [title, rows] of Object.entries(out.waits)) for (const r of rows)
-      if (r.a.calls >= 10 && r.b.calls >= 10 && rose(r.a.nsPerCall, r.b.nsPerCall)) out.regressions.push(`${r.fn}: ${title.toLowerCase()} ${(r.a.nsPerCall / 1e6).toFixed(2)} → ${(r.b.nsPerCall / 1e6).toFixed(2)} ms per call`)
-  }
+  const out = { container: CONTAINER, ...compare(got.a, got.b, { fns: FNS, match: MATCH, top: TOP, failOver }) }
 
   // --- report ---
   const ms = (ns) => (ns / 1e6).toFixed(1)
@@ -225,4 +259,4 @@ async function main() {
   process.exit(out.regressions.length ? 1 : 0)
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) main().catch((e) => { console.error(e.message); process.exit(2) })
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().catch((e) => { console.error(e.message); process.exit(2) })

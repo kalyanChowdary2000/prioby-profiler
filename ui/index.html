@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prioby</title>
+<style>
+  :root { --bg: #f7f7f5; --card: #fff; --ink: #1d1d1b; --mute: #6b6b66; --line: #e3e2dc; --accent: #0f6e56; --bad: #b42318; --badbg: #fdecea; --good: #146c2e; --goodbg: #e7f5ea; --warn: #8a5a00; --warnbg: #fff4d6; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #161615; --card: #1f1f1d; --ink: #ecebe6; --mute: #a3a29b; --line: #34332f; --accent: #4cc39d; --bad: #ff8a80; --badbg: #3a1d1b; --good: #7fd69a; --goodbg: #17301f; --warn: #f3c969; --warnbg: #342a12; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  header { display: flex; align-items: center; gap: 24px; padding: 10px 24px; background: var(--card); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .brand { font-weight: 700; font-size: 18px; letter-spacing: .2px; color: var(--ink); text-decoration: none; }
+  .brand span { color: var(--accent); }
+  nav { display: flex; gap: 4px; }
+  nav a { padding: 6px 12px; border-radius: 6px; color: var(--mute); text-decoration: none; }
+  nav a[aria-current="page"] { background: var(--bg); color: var(--ink); font-weight: 600; }
+  .spacer { flex: 1; }
+  main { padding: 20px 24px 48px; max-width: 1400px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 28px 0 8px; display: flex; gap: 12px; align-items: baseline; }
+  p.lead { color: var(--mute); margin: 0 0 16px; max-width: 80ch; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 7px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; color: var(--mute); font-size: 12px; white-space: nowrap; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.fn { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; word-break: break-all; }
+  tr:last-child td { border-bottom: 0; }
+  tbody tr:hover { background: var(--bg); }
+  a { color: var(--accent); }
+  .muted { color: var(--mute); }
+  .small { font-size: 12px; }
+  form.bar { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; margin: 0 0 16px; }
+  label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--mute); }
+  input, select, button { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--ink); }
+  button { background: var(--accent); color: #fff; border-color: var(--accent); cursor: pointer; padding: 6px 14px; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; }
+  .ok { background: var(--goodbg); color: var(--good); } .fail { background: var(--badbg); color: var(--bad); } .warn { background: var(--warnbg); color: var(--warn); }
+  td.worse { background: var(--badbg); color: var(--bad); font-weight: 600; } td.better { background: var(--goodbg); color: var(--good); }
+  .box { padding: 12px 16px; border-radius: 8px; margin: 16px 0; border: 1px solid var(--line); background: var(--card); }
+  .box.fail { border-color: var(--bad); } .box.ok { border-color: var(--good); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; }
+  .err { color: var(--bad); }
+  .loading { color: var(--mute); padding: 24px 0; }
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="#/apps">Prio<span>by</span></a>
+  <nav>
+    <a href="#/apps" data-page="apps">Apps</a>
+    <a href="#/compare" data-page="compare">Compare</a>
+    <a href="#/sdk" data-page="sdk">SDK data</a>
+    <a href="#/hosts" data-page="hosts">Hosts</a>
+  </nav>
+  <div class="spacer"></div>
+  <label>Time range
+    <select id="since" aria-label="Time range">
+      <option value="15m">Last 15 minutes</option><option value="1h" selected>Last hour</option><option value="6h">Last 6 hours</option>
+      <option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option>
+    </select>
+  </label>
+  <a id="parca" href="#" target="_blank" rel="noopener">Open Parca ↗</a>
+</header>
+<main id="main"><div class="loading">Loading…</div></main>
+<script>
+"use strict"
+const $ = (s) => document.querySelector(s)
+const H = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c])
+const fmt = (x, d = 1) => x == null ? "—" : Number(x).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d })
+const int = (x) => x == null ? "—" : Math.round(x).toLocaleString()
+const ms = (ns) => ns == null ? "—" : fmt(ns / 1e6, ns / 1e6 < 10 ? 2 : 1)
+const pct = (x) => x == null ? "—" : fmt(100 * x, 1) + "%"
+const ago = (t) => { if (!t) return "never"; const s = Math.round((Date.now() - t) / 1000); return s < 90 ? `${s} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago` }
+let CONFIG = { parcaLink: "" }
+const since = () => $("#since").value
+const timeSel = () => { const m = /^(\d+)([mhd])$/.exec(since()); return `relative:${{ m: "minute", h: "hour", d: "day" }[m[2]]}|${m[1]}` }
+// a link to Parca's own page: the profile type and labels preselected, optionally only the stacks through one function
+const parcaURL = (query, fn) => {
+  const q = new URLSearchParams({ expression_a: query, time_selection_a: timeSel() })
+  if (fn) q.set("profile_filters", `s:fn:=:${encodeURIComponent(fn)}`)
+  return `${CONFIG.parcaLink}/?${q}`
+}
+const flame = (query, fn) => query ? `<a href="${H(parcaURL(query, fn))}" target="_blank" rel="noopener" title="Flame graph in Parca">flame graph ↗</a>` : ""
+async function get(path, params = {}) {
+  const r = await fetch(`api/${path}?${new URLSearchParams({ since: since(), ...params })}`)
+  const body = await r.json().catch(() => ({ error: `HTTP ${r.status}` }))
+  if (!r.ok || body.error) throw new Error(body.error ?? `HTTP ${r.status}`)
+  return body
+}
+const route = () => { const [path, qs] = location.hash.slice(2).split("?"); return { page: path || "apps", q: new URLSearchParams(qs) } }
+const go = (page, params) => { location.hash = `#/${page}?${new URLSearchParams(params)}` }
+const table = (head, rows, empty = "No data in this time range.") => rows.length
+  ? `<div class="card"><table><thead><tr>${head.map(([t, c]) => `<th${c ? ` class="${c}"` : ""}>${t}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`
+  : `<p class="muted">${empty}</p>`
+const OWN_CODE_HINT = `Rows are the functions with the most time, runtime and kernel frames included. Type a pattern in <b>Only functions matching</b> to keep your own code: <code>^main\\.</code> (Go), a package or class name (<code>shop</code>).`
+const MEMORY = [
+  ["Node.js", "inuse_space", "bytes still alive, sampled about once per 32 KiB allocated"],
+  ["Python", "inuse_space", "bytes still alive of the objects allocated during 0.2 s of every 10 s"],
+  ["Ruby", "inuse_space", "bytes still alive of the objects allocated during 0.2 s of every 10 s; one frame per sample"],
+  ["Java", "alloc_space", "bytes allocated (the allocation rate), not what is still alive"],
+  [".NET", "alloc_space", "bytes allocated (the allocation rate), not what is still alive"],
+  ["Bun", "—", "no memory data: Bun has no sampling heap profiler"],
+]
+
+// ---------- Apps ----------
+async function apps() {
+  const { apps } = await get("apps")
+  const per = (ns, n) => n ? ms(ns / n) : "—"
+  return `<h1>Apps</h1><p class="lead">Every container the Parca agent profiles in this time range, with the time its code spent waiting on the database and other services, and on disk flushes, as Prioby measured it. Open an app for the functions behind the waits.</p>` +
+    table([["App (container)"], ["Version"], ["Hosts"], ["Network calls", "n"], ["ms per network call", "n"], ["Disk flushes", "n"], ["ms per flush", "n"], ["CPU s", "n"], ["Last profile"]],
+      apps.map((a) => `<tr><td><a href="#/app?${H(new URLSearchParams({ container: a.container, version: a.version }))}">${H(a.container)}</a></td><td>${H(a.version) || '<span class="muted">none</span>'}</td><td>${H(a.nodes.join(", "))}</td>` +
+        `<td class="n">${int(a.netCalls)}</td><td class="n">${per(a.netNs, a.netCalls)}</td><td class="n">${int(a.fsyncCalls)}</td><td class="n">${per(a.fsyncNs, a.fsyncCalls)}</td><td class="n">${fmt(a.cpuNs / 1e9)}</td><td>${ago(a.last)}</td></tr>`),
+      "No containers in this time range. Is the Parca agent running, with the relabel rules that add the container label (deploy/parca-agent.yaml)?")
+}
+
+// ---------- One app ----------
+function waitTable(title, rows, query) {
+  return `<h2>${H(title)} ${flame(query)}</h2>` + table([["Function"], ["Calls", "n"], ["Wait ms", "n"], ["ms per call", "n"], [""]],
+    rows.map((r) => `<tr><td class="fn">${H(r.fn)}</td><td class="n">${int(r.a.calls)}</td><td class="n">${ms(r.a.ns)}</td><td class="n"><b>${ms(r.a.nsPerCall)}</b></td><td>${flame(query, r.fn)}</td></tr>`))
+}
+async function app(q) {
+  const container = q.get("container"), version = q.get("version") ?? "", match = q.get("match") ?? ""
+  const head = `<h1>${H(container)}${version ? ` <span class="muted">version ${H(version)}</span>` : ""}</h1>
+    <form class="bar" id="f"><label>Only functions matching (regular expression)<input name="match" value="${H(match)}" placeholder="e.g. ^main\\. or shop" size="30"></label>
+    <label>Version<input name="version" value="${H(version)}" placeholder="all" size="10"></label><button>Show</button></form>`
+  let out
+  try { out = await get("app", { container, version, match }) } catch (e) { return head + `<p class="err">${H(e.message)}</p>` }
+  const s = out.sides.a, Q = out.queries
+  const counted = out.cpu.some((r) => r.a.calls)
+  let h = head + `<p class="lead">Containers ${H(s.containers.join(", "))} (${H(s.containerIds.map((c) => c.slice(0, 12)).join(", "))}), versions ${H(s.versions.join(", ") || "none")}. Each row: the time spent in calls that passed through this function.</p>`
+  if (!match) h += `<p class="muted small">${OWN_CODE_HINT}</p>`
+  const [net, fsync, adb, ahttp] = Object.keys(out.waits)
+  h += waitTable("Waits on the database and other services (network)", out.waits[net], Q[net])
+  h += waitTable("Disk flushes (fsync)", out.waits[fsync], Q[fsync])
+  h += `<h2>CPU per function ${flame(Q.cpu)}</h2>` + table([["Function"], ["CPU ms", "n"], ["Share of app CPU", "n"], ...(counted ? [["Calls", "n"], ["CPU µs per call", "n"]] : []), [""]],
+    out.cpu.map((r) => `<tr><td class="fn">${H(r.fn)}</td><td class="n">${ms(r.a.ns)}</td><td class="n">${pct(r.a.share)}</td>` + (counted ? `<td class="n">${int(r.a.calls)}</td><td class="n">${r.a.nsPerCall == null ? "—" : fmt(r.a.nsPerCall / 1e3)}</td>` : "") + `<td>${flame(Q.cpu, r.fn)}</td></tr>`))
+  if (!counted) h += `<p class="muted small">CPU per call needs the collector's <code>-calls</code> (native code; docs/install.md).</p>`
+  const sdk = out.waits[adb].length || out.waits[ahttp].length || Object.keys(out.memory).length
+  h += `<h2>From the SDK</h2>`
+  if (!sdk) h += `<p class="muted">No SDK data from this app. Node.js, Python, Ruby, Java, .NET and Bun apps can send async waits and memory with one line (docs/sdk/README.md).</p>`
+  else {
+    if (out.waits[adb].length) h += waitTable("Async database calls (SDK)", out.waits[adb], Q[adb])
+    if (out.waits[ahttp].length) h += waitTable("Async HTTP calls (SDK)", out.waits[ahttp], Q[ahttp])
+    for (const [type, m] of Object.entries(out.memory)) {
+      const qy = Q["memory " + type]
+      h += `<h2>${m.live ? "Live memory (bytes still alive)" : "Memory allocated"} <span class="muted small">${H(type)}</span> ${flame(qy)}</h2>` +
+        table(m.live ? [["Function"], ["Share of live memory", "n"], [""]] : [["Function"], ["MiB allocated", "n"], ["Share", "n"], [""]],
+          m.rows.map((r) => `<tr><td class="fn">${H(r.fn)}</td>${m.live ? "" : `<td class="n">${fmt(r.a / 2 ** 20)}</td>`}<td class="n">${pct(r.shareA)}</td><td>${flame(qy, r.fn)}</td></tr>`))
+      if (m.live) h += `<p class="muted small">Live memory is a series of snapshots, so only the shares have a meaning over a time range. What "memory" means differs by language: see <a href="#/sdk">SDK data</a>.</p>`
+    }
+  }
+  return h
+}
+
+// ---------- Compare ----------
+function changeCell(a, b, f, failOver, lowerIsBetter = true) {
+  if (a == null || b == null || !a) return `<td class="n">${f(a)} → ${f(b)}</td><td class="n">—</td>`
+  const ch = 100 * (b - a) / a, lim = failOver ?? 20
+  const cls = ch > lim ? (lowerIsBetter ? "worse" : "") : ch < -lim ? (lowerIsBetter ? "better" : "") : ""
+  return `<td class="n">${f(a)} → ${f(b)}</td><td class="n ${cls}">${Math.round(ch) > 0 ? "+" : ""}${fmt(Math.round(ch) || 0, 0)}%</td>`
+}
+async function comparePage(q) {
+  const { apps } = await get("apps")
+  const containers = [...new Set(apps.map((a) => a.container))]
+  const c = q.get("container") ?? containers[0] ?? ""
+  const versions = apps.filter((a) => a.container === c && a.version).map((a) => a.version)
+  const A = q.get("a") ?? versions[0] ?? "", B = q.get("b") ?? versions[1] ?? versions[0] ?? ""
+  const failOver = q.get("failOver") ?? "20", match = q.get("match") ?? ""
+  const opt = (list, v) => list.map((x) => `<option${x === v ? " selected" : ""}>${H(x)}</option>`).join("")
+  let h = `<h1>Compare two builds</h1><p class="lead">One app, two versions (its <code>version</code> label), per function: the same numbers and the same gate as <code>compare.mjs</code> in CI. Cells turn red when a function got more than the threshold slower.</p>
+    <form class="bar" id="f"><label>App<select name="container" id="c">${opt(containers, c)}</select></label>
+    <label>Version A (before)<select name="a">${opt(versions, A)}</select></label><label>Version B (after)<select name="b">${opt(versions, B)}</select></label>
+    <label>Only functions matching<input name="match" value="${H(match)}" placeholder="e.g. ^main\\." size="18"></label>
+    <label>Fail if slower by more than (%)<input name="failOver" value="${H(failOver)}" size="4"></label><button>Compare</button></form>`
+  if (!containers.length) return h + `<p class="muted">No apps in this time range.</p>`
+  if (versions.length < 2) h += `<p class="muted">${H(c)} has ${versions.length ? `one version (${H(versions[0])})` : "no version label"} in this time range. Set the label app.kubernetes.io/version, or org.opencontainers.image.version on the container (docs/compare.md), and widen the time range to cover both builds.</p>`
+  if (!A || !B || !q.get("container")) return h
+  let out
+  try { out = await get("compare", { container: c, a: A, b: B, match, failOver }) } catch (e) { return h + `<p class="err">${H(e.message)}</p>` }
+  const fo = out.failOver
+  h += out.regressions.length
+    ? `<div class="box fail"><span class="pill fail">Gate: fail</span> ${out.regressions.length} function${out.regressions.length > 1 ? "s" : ""} got more than ${fo}% worse<ul>${out.regressions.map((r) => `<li class="fn">${H(r)}</li>`).join("")}</ul><span class="small muted">Rows with fewer than 10 calls on a side are not judged.</span></div>`
+    : fo != null ? `<div class="box ok"><span class="pill ok">Gate: pass</span> nothing rose by more than ${fo}% (rows with 10 or more calls on both sides).</div>` : ""
+  if (!match) h += `<p class="muted small">${OWN_CODE_HINT}</p>`
+  const QA = out.queries.a, QB = out.queries.b
+  const links = (k, fn) => `${flame(QA[k], fn).replace("flame graph", "A")} ${flame(QB[k], fn).replace("flame graph", "B")}`
+  const [net, fsync, adb, ahttp] = Object.keys(out.waits)
+  for (const t of [net, fsync, adb, ahttp]) {
+    if (!out.waits[t].length && (t === adb || t === ahttp)) continue
+    h += `<h2>${H(t)}</h2>` + table([["Function"], ["Calls A → B", "n"], ["ms per call A → B", "n"], ["Change", "n"], ["Flame graphs"]],
+      out.waits[t].map((r) => `<tr><td class="fn">${H(r.fn)}</td><td class="n">${int(r.a.calls)} → ${int(r.b.calls)}</td>${r.a.calls >= 10 && r.b.calls >= 10 ? changeCell(r.a.nsPerCall, r.b.nsPerCall, ms, fo) : `<td class="n">${ms(r.a.nsPerCall)} → ${ms(r.b.nsPerCall)}</td><td class="n muted">few calls</td>`}<td>${links(t, r.fn)}</td></tr>`))
+  }
+  const counted = out.cpu.some((r) => r.a.calls && r.b.calls)
+  h += `<h2>CPU per function <span class="muted small">app CPU ${ms(out.cpuTotalNs.a)} → ${ms(out.cpuTotalNs.b)} ms</span></h2>` +
+    table([["Function"], ["Share of app CPU A → B", "n"], ["Change, points", "n"], ...(counted ? [["CPU µs per call A → B", "n"], ["Change", "n"]] : []), ["Flame graphs"]],
+      out.cpu.map((r) => `<tr><td class="fn">${H(r.fn)}</td><td class="n">${pct(r.a.share)} → ${pct(r.b.share)}</td><td class="n">${r.deltaPoints >= 0 ? "+" : ""}${fmt(r.deltaPoints)}</td>` +
+        (counted ? (r.a.calls >= 10 && r.b.calls >= 10 ? changeCell(r.a.nsPerCall, r.b.nsPerCall, (v) => v == null ? "—" : fmt(v / 1e3), fo) : `<td class="n">—</td><td class="n muted">${r.a.calls || r.b.calls ? "few calls" : "not counted"}</td>`) : "") + `<td>${links("cpu", r.fn)}</td></tr>`))
+  for (const [type, m] of Object.entries(out.memory))
+    h += `<h2>${m.live ? "Live memory, share per function" : `Memory allocated (${H(type)})`}</h2>` + table([["Function"], ...(m.live ? [] : [["MiB A → B", "n"]]), ["Share A → B", "n"]],
+      m.rows.map((r) => `<tr><td class="fn">${H(r.fn)}</td>${m.live ? "" : `<td class="n">${fmt(r.a / 2 ** 20)} → ${fmt(r.b / 2 ** 20)}</td>`}<td class="n">${pct(r.shareA)} → ${pct(r.shareB)}</td></tr>`))
+  return h
+}
+
+// ---------- SDK ----------
+async function sdk() {
+  const { senders } = await get("sdk")
+  const per = (k) => k?.calls ? ms(k.ns / k.calls) : "—"
+  return `<h1>SDK data</h1><p class="lead">Apps that run a Prioby SDK send what the kernel cannot see: async database and HTTP waits (the function that started the call, even after it returned) and memory per function. Open an app for its functions.</p>` +
+    table([["Service"], ["App (container)"], ["Process"], ["SDK"], ["Version"], ["DB calls", "n"], ["ms per DB call", "n"], ["HTTP calls", "n"], ["ms per HTTP call", "n"], ["Memory"], ["Last upload"]],
+      senders.map((s) => `<tr><td>${H(s.service) || '<span class="muted">not set</span>'}</td><td>${s.container ? `<a href="#/app?${H(new URLSearchParams({ container: s.container }))}">${H(s.container)}</a>` : `<span class="muted">${H(s.container_id.slice(0, 12)) || "?"}</span>`}</td><td>${H(s.comm)}</td><td>${H(s.sdk_version)}</td><td>${H(s.version)}</td>` +
+        `<td class="n">${int(s.db.calls)}</td><td class="n">${per(s.db)}</td><td class="n">${int(s.http.calls)}</td><td class="n">${per(s.http)}</td><td>${H(s.memory.join(", ")) || "—"}</td><td>${ago(s.last)}</td></tr>`),
+      "No SDK data in this time range. An app sends it with PRIOBY_SDK_ENABLED=1 and one line at start-up (docs/sdk/README.md).") +
+    `<h2>What "memory" means in each language</h2>` + table([["Language"], ["Profile"], ["What the number is"]], MEMORY.map((m) => `<tr><td>${m[0]}</td><td class="fn">${m[1]}</td><td>${m[2]}</td></tr>`)) +
+    `<p class="muted small">"Still alive" answers what holds memory; "allocated" answers what makes the garbage collector work. Go and Rust memory comes from their own pprof endpoints, which Parca scrapes.</p>`
+}
+
+// ---------- Hosts ----------
+async function hosts() {
+  const out = await get("hosts")
+  let h = `<h1>Hosts</h1><p class="lead">Each collector's own report (its start-up checks, as <code>prioby -check</code> prints them, and how its writes to Parca go), and when Parca last received data from each host.</p><h2>Collectors</h2>`
+  if (!out.configured.length) h += `<p class="muted">No collector addresses set. Start the collector with <code>-metrics :9464</code> and give this page <code>PRIOBY_STATUS=&lt;host&gt;:9464</code> (several: comma-separated; Kubernetes: the headless Service, deploy/kubernetes/prioby.yaml).</p>`
+  h += `<div class="grid">` + out.collectors.map((c) => {
+    if (c.error) return `<div class="box fail"><b>${H(c.address)}</b><p class="err">${H(c.error)}</p></div>`
+    const fails = c.checks.filter((x) => x.status === "fail").length, warns = c.checks.filter((x) => x.status === "warn").length
+    const stale = !c.lastWrite || Date.now() / 1000 - c.lastWrite > 120
+    return `<div class="box ${c.writeErrors && c.pendingWindows || fails ? "fail" : "ok"}"><b>${H(c.node)}</b> <span class="muted small">${H(c.address)} · prioby ${H(c.version)}</span>
+      <table class="small"><tbody>
+      <tr><td>Last write to Parca</td><td class="n">${c.lastWrite ? ago(c.lastWrite * 1000) : "none yet"}${stale ? ' <span class="pill warn" title="the collector writes only windows that have data">quiet</span>' : ""}</td></tr>
+      <tr><td>Series written</td><td class="n">${int(c.seriesWritten)}</td></tr>
+      <tr><td>Write errors (retried)</td><td class="n">${int(c.writeErrors)}</td></tr>
+      <tr><td>Windows waiting</td><td class="n">${c.pendingWindows ? `<span class="pill warn">${int(c.pendingWindows)}</span>` : "0"}</td></tr>
+      <tr><td>Windows dropped</td><td class="n">${c.windowsDropped ? `<span class="pill fail">${int(c.windowsDropped)}</span>` : "0"}</td></tr>
+      <tr><td>Stacks from the kernel</td><td class="n">${int(c.traces)}</td></tr>
+      </tbody></table>
+      <details${fails || warns ? " open" : ""}><summary>Checks: ${c.checks.length - fails - warns} ok${warns ? `, ${warns} warning${warns > 1 ? "s" : ""}` : ""}${fails ? `, ${fails} failed` : ""}</summary><table class="small"><tbody>
+      ${c.checks.map((x) => `<tr><td><span class="pill ${x.status}">${x.status}</span></td><td>${H(x.name)}${x.detail ? `<div class="muted">${H(x.detail)}</div>` : ""}</td></tr>`).join("")}</tbody></table></details></div>`
+  }).join("") + `</div>`
+  h += `<h2>Data in Parca, per host</h2>` + (out.parcaError ? `<p class="err">Parca cannot be reached (${H(out.parcaError)}). The collectors keep what they record for up to 5 minutes and send it when Parca is back: see <b>Windows waiting</b> above.</p>` : "") + table([["Host (node label)"], ["Last CPU profile (agent)"], ["Last wait profile (Prioby)"]],
+    out.nodes.map((n) => `<tr><td>${H(n.node) || '<span class="muted">no node label</span>'}</td><td>${ago(n.agent)}</td><td>${ago(n.collector)}</td></tr>`))
+  return h
+}
+
+// ---------- router ----------
+const PAGES = { apps, app, compare: comparePage, sdk, hosts }
+let seq = 0
+async function render() {
+  const { page, q } = route(), n = ++seq
+  document.querySelectorAll("nav a").forEach((a) => a.dataset.page === (page === "app" ? "apps" : page) ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"))
+  $("#main").innerHTML = `<div class="loading">Loading…</div>`
+  let h
+  try { h = await (PAGES[page] ?? apps)(q) } catch (e) { h = `<p class="err">${H(e.message)}</p>` }
+  if (n !== seq) return // a newer page started meanwhile
+  $("#main").innerHTML = h
+  const f = $("#f")
+  if (f) {
+    f.addEventListener("submit", (e) => { e.preventDefault(); const p = Object.fromEntries(new FormData(f)); if (page === "app") p.container = q.get("container"); go(page === "app" ? "app" : "compare", p) })
+    $("#c")?.addEventListener("change", (e) => go("compare", { container: e.target.value }))
+  }
+}
+$("#since").addEventListener("change", render)
+addEventListener("hashchange", render)
+fetch("api/config").then((r) => r.json()).then((c) => { CONFIG = c; $("#parca").href = c.parcaLink + "/" }).finally(render)
+</script>
+</body>
+</html>

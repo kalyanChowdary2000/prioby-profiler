@@ -1,0 +1,39 @@
+# End-to-end test additions to the demo (deploy/demo/compose.yml); tests/e2e/run.mjs starts them as:
+#   docker compose -p prioby-e2e-demo -f deploy/demo/compose.yml -f tests/e2e/compose.yml up -d --build
+# Relative paths resolve from deploy/demo/, the first file's folder.
+services:
+  shop: # two builds of one app: the second does twice the CPU work in scoreOrders
+    environment: { CPU_ITERS: "${SHOP_CPU_ITERS:-1000000}" }
+    labels: { org.opencontainers.image.version: "${SHOP_VERSION:-1.0}" }
+
+  # The same shop in Node.js with the Prioby SDK: async database and HTTP waits, live memory.
+  shop-node:
+    build: ../../lab/tool-matrix/apps/node
+    container_name: e2e-shop-node
+    command: ["node", "--require", "/sdk/index.cjs", "src/server.ts"]
+    environment:
+      PRIOBY_SDK_ENABLED: "1"
+      PRIOBY_SERVER: http://parca:7070
+      PRIOBY_SERVICE: e2e-shop-node
+      PRIOBY_VERSION: "1.0"
+    labels: { org.opencontainers.image.version: "1.0" }
+    volumes: ["../../sdk/node:/sdk:ro"]
+    depends_on: { db: { condition: service_healthy } }
+    networks: [demo, prioby] # prioby: the try-it stack's network, where its Parca server is
+
+  load-node:
+    image: curlimages/curl:8.11.1
+    depends_on: [shop-node]
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        sleep 8
+        while true; do
+          curl -s -o /dev/null http://shop-node:8080/db
+          curl -s -o /dev/null http://shop-node:8080/net
+          curl -s -o /dev/null -X POST http://shop-node:8080/memory
+        done
+    networks: [demo]
+
+networks:
+  prioby: { external: true, name: prioby-e2e_default }

@@ -10,7 +10,7 @@ How this list was made: seven reviewers read the repository (collector and insta
 
 ## 1. Where Prioby is today
 
-**It works, and it is measured** (lab, 8 apps in 8 languages, scored against each app's own timings; [results page](../lab/tools-by-language.html), [NOTES](NOTES.md)):
+**It works, and it is measured** (lab, 8 apps in 8 languages, scored against each app's own timings; [results page](../../lab/tools-by-language.html), [NOTES](NOTES.md)):
 
 | What a user gets | Measured |
 |---|---|
@@ -41,7 +41,7 @@ How this list was made: seven reviewers read the repository (collector and insta
 | B8 | **"Is my system supported?" check**: a support page plus a preflight (`prioby -check`) that says kernel too old, no BTF, `-calls` needs 6.6 | On an unsupported host the user sees a container restarting forever with a low-level eBPF error | `SECURITY.md:19` (no version check), `collector/main.go:145-148` |
 | B9 | **Guide: find your slow function in the Parca web page** (which profile type, which label, what the numbers mean) | Users install it and then do not know where to look | no such page |
 | B10 | **Filter wait profiles by app name and version in Parca** (collector adds `container` and `version` labels like the agent does) | Today a user must look up a container ID by hand; before/after by version is impossible in the UI | `collector/profile.go:165-171` |
-| B11 | **Package the compare command** (in the image or as `npx`/binary; compare by version, not hand-typed times) | Today it needs a repo checkout, Node, `npm ci` in `lab/`, ISO time windows and a 10 s gap rule | `collector/scripts/compare.mjs`, `docs/install.md` |
+| B11 | **Package the compare command** (in the image or as `npx`/binary; compare by version, not hand-typed times) | Today it needs a repo checkout, Node, `npm ci` in `lab/`, ISO time windows and a 10 s gap rule | `tools/compare/compare.mjs`, `docs/install.md` |
 | B12 | **SDK activation recipes** for real launches: `NODE_OPTIONS`, `JAVA_TOOL_OPTIONS`, `RUBYOPT`, gunicorn/uvicorn/celery, Puma/Sidekiq, Spring Boot, ASP.NET Core, Dockerfile and Kubernetes examples | The docs only cover `node app.js`-style launches; `python -m prioby` cannot wrap uvicorn or gunicorn | `docs/sdk/*.md`, `sdk/python/prioby/__main__.py:16-17` |
 | B13 | **Troubleshooting page** (nothing appears, frames unnamed, SDK not sending, kernel errors), with commands that work under Compose | First problem = support ticket or lost user | no such page |
 | B14 | **Owner decisions** that gate the release (section 8): name check (B5), SDK package names, defaults, what the public comparison says | Release cannot be tagged without them | `IMPLEMENTATION.md` §2 |
@@ -127,7 +127,7 @@ Every page below is missing today. Plain words, a screenshot per step, no intern
 | **Quick start in 5 minutes with a demo app** | Try-it mode plus a small sample app that has a slow query, so something shows up at once |
 | **Find your slow function in Parca** | Pick the profile type, filter by app, read the flame graph, what `dport` means |
 | **Understanding the numbers** | Exact timings vs sampled, sends vs calls, live vs allocated memory, why Parca's own off-CPU shows ~10% |
-| **Glossary of profile types** | `fireweave_net`, `fireweave_fsync`, `prioby_calls`, `prioby_async`, `prioby_memory` (the mixed prefix needs explaining, or renaming) |
+| **Glossary of profile types** | `prioby_net`, `prioby_fsync`, `prioby_calls`, `prioby_async`, `prioby_memory` (one prefix since D28) |
 | **Compare two deploys** | Label your build, run compare, read the table, use it in CI |
 | **Per-language pages** | What you get, what to add (SDK, pprof scrape for Go/Rust memory), framework and container recipes |
 | **Kubernetes install** | Once B3 exists |
@@ -154,7 +154,7 @@ Also: a docs site (GitHub shows the results and architecture pages as HTML sourc
 | **Public comparison (B8)** | Publish the benchmark page or not, and how it presents Parca, Pyroscope and Coroot |
 | **Backends beyond Parca** | Polar Signals Cloud (hosted Parca), Grafana/Pyroscope, OTLP |
 | **Licensing story for users** | Apache-2.0 + GPL-2.0 eBPF split; counsel review still open |
-| **Profile-type prefix** | Keep `fireweave_*` (D4) or alias to `prioby_*` before users depend on it |
+| **Profile-type prefix** | Done: renamed `prioby_*` (plan D28) |
 | **Housekeeping** | Turn on GitHub private vulnerability reporting (SECURITY.md points to it), archive `ebpf.git` with a pointer README, publish a roadmap |
 
 ## 9. Engineering, release and community
@@ -182,7 +182,7 @@ Also: a docs site (GitHub shows the results and architecture pages as HTML sourc
 
 ### Measured in our lab
 
-Same apps, same planted problems, scored against each app's own timings. Prioby and stock Parca were measured **in the same run** (`lab/tool-matrix/results/fw-2026-12-16T11-08-52-829Z.json`). Pyroscope, Coroot and raw eBPF were measured **once, on 2026-12-14**, and are not rerun ([results page](../lab/tools-by-language.html)); OBI on 2026-12-14 too.
+Same apps, same planted problems, scored against each app's own timings. Prioby and stock Parca were measured **in the same run** (`lab/tool-matrix/results/fw-2026-12-16T11-08-52-829Z.json`). Pyroscope, Coroot and raw eBPF were measured **once, on 2026-12-14**, and are not rerun ([results page](../../lab/tools-by-language.html)); OBI on 2026-12-14 too.
 
 | Problem | Prioby (no code change) | Stock Parca (agent off-CPU at 1) | Pyroscope (SDK in each app) | Coroot | OBI (traces) |
 |---|---|---|---|---|---|
@@ -273,12 +273,12 @@ What was fixed, and what cannot be finished in this repository and why. Measurem
 | B5 Publish the SDKs | 🔴 open | Packages are ready at 0.1.0 with licenses; publishing needs the owner's registry accounts and package names (B14) |
 | B6 SDK safety | ✅ | All five SDKs catch their own failures; self-checks run apps with forced failures. Also fixed: Java without `jdk.jfr` aborted the JVM before any SDK code ran; JFR and Node uploads could keep a finished program alive |
 | B7 Licenses in the image | ✅ | `/licenses` (Apache-2.0, GPL-2.0 eBPF + `GPL-SOURCE.md`, every linked Go module), OCI labels, base images pinned |
-| B8 Support check | ✅ | `prioby -check`, the same checks at start, [support.md](support.md) |
-| B9 Parca guide | ✅ | [find-in-parca.md](find-in-parca.md) with screenshots and ready query links |
+| B8 Support check | ✅ | `prioby -check`, the same checks at start, [support.md](../support.md) |
+| B9 Parca guide | ✅ | [find-in-parca.md](../find-in-parca.md) with screenshots and ready query links |
 | B10 App name and version labels | ✅ | `container`, `version`, `node` (Kubernetes: `namespace`, `pod`) on every series |
-| B11 Packaged compare | ✅ | One file, Node 18+, no packages; by version; SDK data; `--fail-over` gate ([compare.md](compare.md)) |
+| B11 Packaged compare | ✅ | One file, Node 18+, no packages; by version; SDK data; `--fail-over` gate ([compare.md](../compare.md)) |
 | B12 SDK activation recipes | ✅ | `docs/sdk/*.md`; `python -m prioby -m uvicorn …` and `prioby-run`. Untested recipes are marked (PM2, Celery, Rails, Sidekiq) |
-| B13 Troubleshooting | ✅ | [troubleshooting.md](troubleshooting.md) |
+| B13 Troubleshooting | ✅ | [troubleshooting.md](../troubleshooting.md) |
 | B14 Owner decisions | 🔴 open | Section 8, unchanged: they are the owner's |
 
 ### Other items
@@ -297,10 +297,13 @@ What was fixed, and what cannot be finished in this repository and why. Measurem
 | compare ignores SDK data | ✅ |
 | `GPL-SOURCE.md` | ✅ `calls.bpf.c`, how to find the commit |
 | CONTRIBUTING, code of conduct, templates, support | ✅ |
-| Guides (section 7) | ✅ all pages; docs index [docs/README.md](README.md) |
+| Guides (section 7) | ✅ all pages; docs index [docs/README.md](../README.md) |
+| A Prioby UI (added 2026-12-17, plan D29) | ✅ [ui.md](../ui.md): apps and waits, one app's functions with time per call and flame-graph links, compare with the gate, SDK data, hosts and status. 🟡 the `prioby-ui` image is built by `release.yml` but not published (B1) |
+| One profile-type prefix | ✅ `prioby_*` (plan D28) |
+| End-to-end test | ✅ `tests/e2e/run.mjs`, 14 scenarios, 14 of 14 pass on Docker Desktop arm64 ([tests/e2e/](../../tests/e2e/README.md)); run it again on each B2 machine |
 | Plan codes in user docs, README claim | ✅ |
 | Stock Parca at the shipped defaults | ✅ measured: at off-CPU 0.1 its wait values are about a tenth of the real time (NOTES) |
-| Limits documented | ✅ [install.md](install.md#limits) |
+| Limits documented | ✅ [install.md](../install.md#limits) |
 | Unit tests | 🟡 checks, labels, writer, resend, metrics, flags, compare decoder; call-count deltas and the lab scripts still untested |
 | Versions table and 3× repeats for a public comparison | 🔴 open: part of the owner's decision on publishing the comparison (B8 in section 8) |
 | Upload volume per host, overhead on real servers, scale | 🔴 open: needs real hosts (B2) |

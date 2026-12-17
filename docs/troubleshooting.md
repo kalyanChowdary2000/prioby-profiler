@@ -27,7 +27,7 @@ docker compose -f deploy/compose.yml logs --tail 50 prioby
 ## Nothing appears in Parca
 
 1. Is prioby writing? The log shows `flushed N series` every 10 s. `N` is 0 when no app on the host made network rounds or disk flushes in that time: send some traffic.
-2. Is the profile type there? In Parca's **Profile type** list, look for `fireweave_net` and `fireweave_fsync`. They appear after the first write with data.
+2. Is the profile type there? In Parca's **Profile type** list, look for `prioby_net` and `prioby_fsync`. They appear after the first write with data.
 3. Is your filter right? Try without a filter first, then `container="<name>"` with the name `docker ps` shows. Kubernetes `container` is the name inside the pod; use `pod` or `namespace` to narrow.
 4. Is the time range right? Parca shows the last 15 minutes by default.
 

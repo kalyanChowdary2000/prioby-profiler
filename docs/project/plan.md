@@ -1,7 +1,7 @@
 # `plan.md` — Prioby profiler master plan
 
 > **This file is the master plan** (decided 2026-12-16, D15). `NOTES.md` holds the measurements and evidence; this plan cites it.
-> **One repo** (D17): everything we own lives in `prioby-profiler`; paths below are relative to its root. The old `Fireweave_ebpf/plan.md` is superseded. Phase numbers here (P0–P9) are **not** NOTES' "Phase 0–9" (those are the original build); cite those as "NOTES Phase N".
+> **One repo** (D17): everything we own lives in `prioby-profiler`; paths below are relative to its root. The old `ebpf/plan.md` is superseded. Phase numbers here (P0–P9) are **not** NOTES' "Phase 0–9" (those are the original build); cite those as "NOTES Phase N".
 
 ---
 
@@ -13,14 +13,13 @@
 | **Repository** | `prioby-profiler` — the **only** repo (D17): collector, docs, lab, and any patched upstream code |
 | **Audience** | **Customer-facing — published** (D16). Everything in the repo is public; GPL and Apache obligations apply |
 | **What it is** | Three layers next to stock Parca (D20): **L1** the eBPF collector + stock agent (no code change); **L2** a higher CPU sampling rate on the stock agent (config, D19); **L3** an opt-in SDK per language for what the kernel cannot see (one line per app) |
-| **What it is not** | A new profiler backend, a new UI, a Parca replacement, or a forked Parca |
+| **What it is not** | A new profiler backend, a Parca replacement, or a forked Parca. The Prioby UI (`ui/`, D29) is a separate small page that reads Parca's query API and links to Parca's own page for flame graphs |
 | **Primary backend** | Stock Parca server `v0.30.1` |
 | **Stock agent version** | `parca-agent v0.52.1` |
 | **Profiler library** | Parca's fork of the OpenTelemetry eBPF profiler, commit `e145e0e5` |
 | **Test harness** | `lab/tool-matrix/fw-judge.mjs` (fwcollector + stock Parca; 8 languages; DB, network, disk; CPU and memory for stock Parca, ported from the deleted `judge.mjs` (D21)) |
 | **Collector binary** | `prioby` (built from `collector/`; image `ghcr.io/kalyanchowdary2000/prioby`). Named `fwcollector` before D27: NOTES and every result before 2026-12-16 10:30 UTC use the old name |
-| **Profile-type prefix** | `fireweave_*` **kept as-is** (already stored, already queried; do not rename retroactively) |
-| **New profile-type prefix** | `prioby_*` for **every** new type, from the collector or an SDK (e.g. P3 `prioby_calls`, P12 `prioby_async`). Existing `fireweave_*` types keep their names (D4) |
+| **Profile-type prefix** | `prioby_*` for every type, from the collector or an SDK: `prioby_net`, `prioby_fsync`, `prioby_ping`, `prioby_calls`, `prioby_async`, `prioby_memory` (D28; before D28 the first three were `fireweave_*`, and data stored then keeps those names) |
 
 ### Repo layout (D17)
 
@@ -29,15 +28,15 @@ Layout of `prioby-profiler`. The consolidation (IMPLEMENTATION.md Step 1) was do
 | What | In `prioby-profiler` | Before Step 1 | In git? |
 |---|---|---|---|
 | Plans | `plan.md`, `IMPLEMENTATION.md` | same | yes |
-| Collector (Go, `bpf/*.bpf.c`, `Dockerfile`, `scripts/`) | `collector/` | `~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/companion` (repo `ebpf.git`) | yes |
-| Evidence and architecture | `docs/NOTES.md`, `docs/architecture.html` | `~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/` | yes |
-| Lab deploy of the collector | `deploy/compose.lab.yml` | `companion/compose.yml` | yes |
-| Judge, apps, load, results, results page | `lab/tool-matrix/` (+ `lab/tools-by-language.html`) | `~/Projects/fireweave/research/profiling-lab/basic_test/research/tool-matrix-lab`, `~/Projects/fireweave/research/profiling-lab/basic_test/research/tools-by-language.html` (not in git) | yes |
-| Lab Parca server + agent | `lab/parca/` | `~/Projects/fireweave/research/profiling-lab/basic_test/parca-lab` (not in git) | yes |
+| Collector (Go, `bpf/*.bpf.c`, `Dockerfile`, `scripts/`) | `collector/` | the earlier collector repo (`companion/`) (repo `ebpf.git`) | yes |
+| Evidence and architecture | `docs/project/NOTES.md`, `docs/architecture.html` | the earlier collector repo | yes |
+| Lab deploy of the collector | `lab/compose.yml` | `companion/compose.yml` | yes |
+| Judge, apps, load, results, results page | `lab/tool-matrix/` (+ `lab/tools-by-language.html`) | the earlier lab (`research/tool-matrix-lab`), the earlier lab (`research/tools-by-language.html`) (not in git) | yes |
+| Lab Parca server + agent | `lab/parca/` | the earlier lab (`parca-lab`) (not in git) | yes |
 | SDKs (L3, from P13 on) | `sdk/<language>/` | — | yes |
-| Judge's gRPC client + Parca protos | `lab/package.json` (`@grpc/grpc-js`, `@grpc/proto-loader`); protos from `upstream/parca` | borrowed from `~/Projects/fireweave/research/profiling-lab/basic_test/custom_ui` | `package.json` yes; `node_modules` no |
+| Judge's gRPC client + Parca protos | `lab/package.json` (`@grpc/grpc-js`, `@grpc/proto-loader`); protos from `upstream/parca` | borrowed from the earlier lab (`custom_ui`) | `package.json` yes; `node_modules` no |
 | Patched profiler (from P4 on) | `third_party/opentelemetry-ebpf-profiler/` (vendored copy of Parca's fork + our commits) | — | yes |
-| Upstream reference checkouts at the pins | `upstream/parca`, `upstream/parca-agent`, `upstream/opentelemetry-ebpf-profiler` | `~/Projects/fireweave/research/profiling-lab/basic_test/Fireweave_ebpf/*` | **no** (`.gitignore`; `scripts/fetch-upstream.sh` checks out the pins) |
+| Upstream reference checkouts at the pins | `upstream/parca`, `upstream/parca-agent`, `upstream/opentelemetry-ebpf-profiler` | the earlier lab | **no** (`.gitignore`; `scripts/fetch-upstream.sh` checks out the pins) |
 
 Pins: Parca server `v0.30.1` (d9b8bc4f), parca-agent `v0.52.1` (37014a9f), profiler `e145e0e5`.
 
@@ -108,7 +107,7 @@ Docker Desktop VM, kernel 7.0, load on 2 apps (NOTES Phase 9) — not a real nod
 7. **Gaps are stated up front** (§3), each with the layer that closes it or as an open item — never implied as "works."
 8. **The judge harness is the acceptance test** — not "it compiles."
 9. **Do not invent APIs, flags, or file paths.** If a fact isn't in the repo, say "not sure."
-10. **Version pins are verified against `go.sum`** — no moving clones, no floating branches. **One exception (D17):** from P4 on, the profiler is `replace`d by the in-repo `third_party/opentelemetry-ebpf-profiler`; that copy is pinned by its git history in this repo, and its upstream base commit is recorded in `docs/NOTES.md`. No other local-path `replace`.
+10. **Version pins are verified against `go.sum`** — no moving clones, no floating branches. **One exception (D17):** from P4 on, the profiler is `replace`d by the in-repo `third_party/opentelemetry-ebpf-profiler`; that copy is pinned by its git history in this repo, and its upstream base commit is recorded in `docs/project/NOTES.md`. No other local-path `replace`.
 
 ---
 
@@ -122,7 +121,7 @@ Docker Desktop VM, kernel 7.0, load on 2 apps (NOTES Phase 9) — not a real nod
 | **Node async DB/HTTP function** | L3 Node SDK | P13 done | Without the SDK: 0% in every tool tested (the function returned before the wait). With `sdk/node`: `listProducts` and `getShippingQuote` ✓ 100% (NOTES "P13") |
 | **Bun async DB/HTTP function** | L3: the Node SDK under `bun --preload` | P18 done | With the SDK: `listProducts` and `getShippingQuote` ✓ 100%, −0.6% requests (NOTES "P18") |
 | **Managed-runtime memory** (Java, .NET, Python, Node, Ruby) | L3 SDKs | P13–P17 done | Parca 0% in 6/8 languages. With the SDKs: Node ✓ 95% (24–29% when V8 inlines the function), Python ✓ 71–77% (−19% to −25% requests: `tracemalloc` duty-cycled), Ruby ✓ 97%, Java ✓ 45% and .NET ✓ 96% of allocations (NOTES P13–P17) |
-| **Call counts for JIT functions** (Metric B2) | L3 SDKs (planned) | not built | Call counts do not exist in a CPU profile (D11). Wrapping by name needs a way into the defining module (or bytecode in Java/.NET); open for the owner (`docs/sdk-spec.md` §6) |
+| **Call counts for JIT functions** (Metric B2) | L3 SDKs (planned) | not built | Call counts do not exist in a CPU profile (D11). Wrapping by name needs a way into the defining module (or bytecode in Java/.NET); open for the owner (`docs/sdk/spec.md` §6) |
 | **Short CPU bursts** (a few ms, rare) | L2 sampling rate | P11 | Not measured yet |
 
 ### 3.2 No layer planned (D23)
@@ -142,7 +141,7 @@ The SDK list in D20 does not reach these. D23 amends D22: they are listed as "no
 |---|---|
 | Exact fsync counts | Kernel-level; an SDK would miss code paths it does not wrap |
 | Wait cause (disk vs lock vs sleep) from the kernel stack | Only the kernel sees it |
-| DB / network time per port (`fireweave_net`) | Measured at the socket, for every caller |
+| DB / network time per port (`prioby_net`) | Measured at the socket, for every caller |
 | CPU names for native code (C/C++/Rust/Go) | The stock agent's debuginfo upload names them at query time |
 
 ### 3.4 Not backends (non-goals, see §6)
@@ -216,9 +215,9 @@ The SDK list in D20 does not reach these. D23 amends D22: they are listed as "no
 
 | Profile | Sample types | Labels | Value |
 |---|---|---|---|
-| `fireweave_net` | `net_wait/nanoseconds`, `calls/count` | `comm`, `pid`, `container_id`, `dport` | First send → last reply bytes per round |
-| `fireweave_fsync` | `fsync_wait/nanoseconds`, `calls/count` | `comm`, `pid`, `container_id` | Duration of each `vfs_fsync_range` |
-| `fireweave_ping` | `wait/nanoseconds`, `calls/count` | `comm`, `pid` | One synthetic sample written by the container healthcheck (`prioby -ping`, every 5 min in `deploy/compose.lab.yml`) |
+| `prioby_net` | `net_wait/nanoseconds`, `calls/count` | `comm`, `pid`, `container_id`, `dport` | First send → last reply bytes per round |
+| `prioby_fsync` | `fsync_wait/nanoseconds`, `calls/count` | `comm`, `pid`, `container_id` | Duration of each `vfs_fsync_range` |
+| `prioby_ping` | `wait/nanoseconds`, `calls/count` | `comm`, `pid` | One synthetic sample written by the container healthcheck (`prioby -ping`, every 5 min in `lab/compose.yml`) |
 
 ### 4.3 Capability requirement
 
@@ -292,7 +291,7 @@ For A, B, or C to compare "old build vs new build," profiles must carry a **vers
 | Non-goal | Reason |
 |---|---|
 | A new Parca server | Stock server already accepts non-agent senders and arbitrary type names |
-| A new UI | Parca UI already renders all profile types |
+| A replacement or fork of Parca's UI | Parca's page renders every profile type and the flame graphs; the Prioby UI (D29) adds only the per-function and per-call tables, the compare gate and host status, and links to Parca |
 | A new profiler library | OTel profiler library is imported, not forked (unless a phase explicitly decides) |
 | A patched agent for sampling (e.g. Coroot-style weighted samples) | Needs an agent patch (rule 1). The higher rate itself is a stock-agent flag (D19, P11) |
 | Pyroscope backend | Requires in-app code; excluded by constraint 4 |
@@ -322,7 +321,7 @@ Every decision that shaped the project. Do not re-litigate without a new entry.
 | D12 | — | Metric C free; automation is a script | Query API already supports it |
 | D13 | — | Fold into agent: **deferred** | Companion works; fold only if 220 MiB/node becomes a real cost |
 | D14 | — | ~~SDK scope: tiny preload for Node async only (if chosen)~~ **Superseded by D20** | Larger SDK for memory is a separate decision |
-| D15 | 2026-12-16 | This `plan.md` is the master plan; `NOTES.md` holds evidence; `Fireweave_ebpf/plan.md` is superseded | Two plans had drifted apart |
+| D15 | 2026-12-16 | This `plan.md` is the master plan; `NOTES.md` holds evidence; `ebpf/plan.md` is superseded | Two plans had drifted apart |
 | D16 | 2026-12-16 | **Customer-facing** — Prioby will be published | Owner decision. Drives license files, install docs, support matrix, and the README split of what is ours vs reused (P10) |
 | D17 | 2026-12-16 | **One repo: `prioby-profiler`.** Collector, docs and lab move in; `ebpf.git` is archived. Upstream clones are not committed (fetched at the pins). A patched profiler is vendored in `third_party/`, not a separate fork repo | Owner does not want to maintain several repos |
 | D18 | 2026-12-16 | Release cuts: **v0.1.0** = the eBPF product (IMPLEMENTATION.md Steps 1–8); **v1.0.0** = + sampling rate (P11) + SDKs (P12–P20); **v1.1** = P2, P3 | Ship what is measured first; the SDK track does not block it |
@@ -335,6 +334,9 @@ Every decision that shaped the project. Do not re-litigate without a new entry.
 | D25 | 2026-12-16 | The Pyroscope SDK code stays in the 8 lab apps, unused, for v0.1.0; the README says the collector does not use Pyroscope. Clean up in v1.1 | Removing it touches all 8 apps and needs a new baseline; it buys nothing for v0.1.0 |
 | D26 | 2026-12-16 | Licenses: Apache-2.0 for the repo (Go code, lab, docs, scripts; root `LICENSE`); GPL-2.0 for the eBPF C (`collector/bpf/LICENSE`, SPDX header per file); `GPL-SOURCE.md` points at the eBPF source | Same license as Parca and the OTel profiler, with a patent grant; the kernel requires a GPL-compatible license for the eBPF programs |
 | D27 | 2026-12-16 | Binary, image and container renamed `fwcollector` → `prioby`; image `ghcr.io/kalyanchowdary2000/prioby` (GHCR needs lowercase), tags `v0.1.0`, commit SHA, `latest`. Profile types keep `fireweave_*` (D4) | Last cheap moment before v0.1.0; avoids a breaking rename later. Docker Hub avoided for its anonymous pull limits |
+| D28 | 2026-12-17 | Reverses D4 and the profile-type part of D27: every profile type starts with `prioby_` (`fireweave_net` → `prioby_net`, `fireweave_fsync` → `prioby_fsync`, `fireweave_ping` → `prioby_ping`). Data stored before the change keeps the old names; frozen results and NOTES entries before 2026-12-17 use them | Prioby is its own tool, not tied to any one company; one prefix is simpler to explain. Nothing is published yet, so no user depends on the old names |
+| D29 | 2026-12-17 | A Prioby UI: one small Node page (`ui/`, no packages) next to Parca. It reads Parca's HTTP query API with the code of `compare.mjs` (same numbers), the collectors' new `-metrics` `/status` JSON, and links to Parca's page for flame graphs. Parca stays unmodified (rule 1). Pages: apps and waits, compare two builds with the gate, SDK data, hosts and status | Users asked for per-function waits, per-call numbers, compare and host health in one place; Parca's page has none of these tables. A fork of Parca's UI would be a second large codebase to maintain |
+| D30 | 2026-12-17 | Folder layout: project records (`plan.md`, `IMPLEMENTATION.md`, `NOTES.md`, `release-readiness.md`) in `docs/project/`; `docs/sdk/spec.md` → `docs/sdk/spec.md`; `tools/compare/compare.mjs` → `tools/compare/`; `lab/compose.yml` → `lab/compose.yml` | The root and `docs/` hold what users read; the lab-only compose file sits with the lab; compare is a user tool, not part of the collector |
 
 ---
 
@@ -354,7 +356,7 @@ for d in parca parca-agent opentelemetry-ebpf-profiler; do echo "$d $(git -C ups
 grep -n "opentelemetry\|ebpf-profiler" upstream/parca-agent/go.mod collector/go.mod
 ```
 
-Record in `docs/NOTES.md`:
+Record in `docs/project/NOTES.md`:
 - Parca server tag: `v0.30.1` (d9b8bc4f)
 - parca-agent tag: `v0.52.1` (37014a9f)
 - OTel profiler commit: `e145e0e5`
@@ -381,7 +383,7 @@ Produce a written verification, no code changes:
 2. List the eBPF C files and confirm each has a GPL-compatible license
    string. Quote the license line from each.
 3. List the profile types the writer emits (grep the writer code).
-   Confirm they match: fireweave_net, fireweave_fsync, fireweave_ping.
+   Confirm they match: prioby_net, prioby_fsync, prioby_ping.
 4. Confirm the capability check function exists and what it checks
    (hasCap for CHECKPOINT_RESTORE / SYS_ADMIN). Quote the check.
 5. Confirm the four network-round bug fixes are present:
@@ -411,7 +413,7 @@ This phase closes the three "free" metrics. No fork needed.
 Repo: prioby-profiler (collector/).
 Data source: the Parca query API the UI uses. Working query code to reuse
 (not a harness for this phase):
-lab/tool-matrix/fw-judge.mjs (fireweave_net / fireweave_fsync; after
+lab/tool-matrix/fw-judge.mjs (prioby_net / prioby_fsync; after
 IMPLEMENTATION.md Step 1b also parcaCall("ProfileTypes"),
 parca_agent:samples:count:cpu:nanoseconds:delta and
 parca_agent:wallclock:nanoseconds:samples:count:delta, ported from
@@ -432,10 +434,10 @@ Task 1 — version label check:
     "not sure" where the code does not answer it.
 
 Task 2 — compare script (Metric A + C + B1):
-  Write collector/scripts/compare.mjs that:
+  Write tools/compare/compare.mjs that:
   - takes two windows (before commit X, after commit Y) and a profile type
   - queries the Parca server query API for both windows
-  - for fireweave_net / fireweave_fsync: prints per function:
+  - for prioby_net / prioby_fsync: prints per function:
       calls (window A → window B)
       total wait ns (A → B)
       ns per call (A → B)
@@ -478,7 +480,7 @@ Design only first (no code):
    Bound the size; evict when full?
 3. How does the counter reach Parca? New profile type prioby_calls/count
    with labels comm, pid, container_id, function? Or a label on the
-   existing fireweave_net?
+   existing prioby_net?
 4. How does the compare script join it with CPU samples (Phase P2) to
    compute B2? CPU samples come from the agent (label container=<name>),
    counts from the collector (container_id=<id>): use P2's mapping.
@@ -529,7 +531,7 @@ in collector/main.go.
    it: replace go.opentelemetry.io/ebpf-profiler =>
    ../third_party/opentelemetry-ebpf-profiler (the only local-path
    replace allowed, rule 10). The Docker build context must include
-   third_party/. Record the base commit in docs/NOTES.md. An upstream PR
+   third_party/. Record the base commit in docs/project/NOTES.md. An upstream PR
    is optional, after the gate. Show the replace line change
    (collector/go.mod).
 4. Test: run tm-ruby-plain, check the deployed collector names
@@ -538,7 +540,7 @@ in collector/main.go.
    (70% / 83% / 99% of /stats).
 
 Rules:
-- Record the vendored base commit and our patch commit in docs/NOTES.md.
+- Record the vendored base commit and our patch commit in docs/project/NOTES.md.
 - No change to parca-agent.
 - Report the rebase cost: which file(s) need re-applying per release.
 ```
@@ -594,7 +596,7 @@ Rules:
 
 ### Phase P6 — superseded
 
-Replaced by the SDK track (D20): P12 (SDK spec) and P13 (Node SDK). The rules from the old P6 prompt carry over: capture the caller's stack at the call site (AsyncLocalStorage only carries context), do not duplicate `fireweave_net` timing, default off.
+Replaced by the SDK track (D20): P12 (SDK spec) and P13 (Node SDK). The rules from the old P6 prompt carry over: capture the caller's stack at the call site (AsyncLocalStorage only carries context), do not duplicate `prioby_net` timing, default off.
 
 ---
 
@@ -636,7 +638,7 @@ Report the delta table. Flag any unexpected regression immediately.
 ```
 Update NOTES.md and the architecture page with:
 1. New project name (Prioby) and profile-type prefix rule
-   (fireweave_* preserved; new types use prioby_*).
+   (prioby_* preserved; new types use prioby_*).
 2. Updated coverage table with the Ruby/Bun/SDK cells.
 3. Updated gap map (plan §3: what each layer closed, the "no layer planned" items).
 4. Updated overhead numbers if Phase P9 ran.
@@ -655,13 +657,13 @@ Then rebuild the results page from the latest judge run; ensure the
 
 ### Phase P9 — Deploy and measure overhead
 
-**Status: done on Docker Desktop** (NOTES Phase 9): `deploy/compose.lab.yml` deploy and rollback, the six capabilities, `-ping` healthcheck, `probe … attached` / `failed` log lines, measured overhead (§1.4). **Left:** a real node, and a DaemonSet or systemd unit. **This phase also owns x86_64 and a second kernel** (§11): at least one real node is x86_64 with a kernel other than 7.0.
+**Status: done on Docker Desktop** (NOTES Phase 9): `lab/compose.yml` deploy and rollback, the six capabilities, `-ping` healthcheck, `probe … attached` / `failed` log lines, measured overhead (§1.4). **Left:** a real node, and a DaemonSet or systemd unit. **This phase also owns x86_64 and a second kernel** (§11): at least one real node is x86_64 with a kernel other than 7.0.
 
 **Prompt:**
 
 ```
 Deployment for fwcollector + stock agent + server on a real node.
-Existing: collector/Dockerfile, deploy/compose.lab.yml (caps, healthcheck,
+Existing: collector/Dockerfile, lab/compose.yml (caps, healthcheck,
 log lines; see NOTES Phase 9). Add only what a real node needs:
 - DaemonSet or systemd unit with the six required capabilities,
   pid/cgroup host, /sys/kernel/debug mounted
@@ -703,11 +705,11 @@ Output measured numbers; do not quote upstream figures.
 | README: ours vs reused | Pyroscope and Coroot appear only in the frozen results, as the original comparison baseline (D21). One paragraph: ours = probes, profile types, collector, lab and judge; reused = Parca server and agent (run unmodified, not shipped), Parca's OTel profiler fork (linked; vendored with our patches in `third_party/`, which keeps its own licenses) |
 | Security posture | Six capabilities + `pid`/`cgroup` host + `/sys/kernel/debug`, no `--privileged`; kernel ≥ 5.10 with BTF; why `CHECKPOINT_RESTORE` (reads `/proc/<pid>/map_files` to name runtime frames); WriteRaw has no auth, so the Parca server must be on a private network |
 | Version | `prioby` has **no** version flag today (`main.go` flags: `-server`, `-fsync`, `-net`, `-flush`, `-ping`). Add `-version`, set at build time |
-| Image | `deploy/compose.lab.yml` builds `image: prioby` locally. Publish a multi-arch image to `ghcr.io/kalyanchowdary2000/prioby`, tags `v0.1.0`, the commit SHA, `latest` (D27) |
+| Image | `lab/compose.yml` builds `image: prioby` locally. Publish a multi-arch image to `ghcr.io/kalyanchowdary2000/prioby`, tags `v0.1.0`, the commit SHA, `latest` (D27) |
 | CHANGELOG | First release entry |
 | Install doc | For someone who has never seen the repo: one `docker run` with the six caps, host access, and `-server http://<parca>:7070 -fsync -net` (the collector's flags; `--remote-store-address` is a parca-agent flag, not ours). Plus "run the stock agent too" (§4.4) |
 
-**Gate**: someone who has never seen the repo can `docker run` the published image against their own Parca server and see `fireweave_net` / `fireweave_fsync`; the repo has LICENSE, third-party licenses, NOTICE texts, and GPL source for everything in the binary; README states what is ours and what is reused.
+**Gate**: someone who has never seen the repo can `docker run` the published image against their own Parca server and see `prioby_net` / `prioby_fsync`; the repo has LICENSE, third-party licenses, NOTICE texts, and GPL source for everything in the binary; README states what is ours and what is reused.
 
 ---
 
@@ -745,7 +747,7 @@ Design only, no code. One spec all SDKs follow.
 - **Must not duplicate** the eBPF-only signals (§3.3).
 - **Build or reuse:** all 8 lab apps already embed Pyroscope's SDKs (`lab/tool-matrix/apps/*`). Decide whether L3 wraps an existing open-source SDK or is new code. Whether Parca can ingest those SDKs' output directly: not sure, check.
 
-**Gate**: `docs/sdk-spec.md` reviewed; the build-or-reuse decision recorded in §7.
+**Gate**: `docs/sdk/spec.md` reviewed; the build-or-reuse decision recorded in §7.
 
 ---
 
@@ -765,13 +767,13 @@ Order (D20 pushback: biggest gap surface first): Node, Python, Ruby, Java, .NET,
 **Prompt (per language):**
 
 ```
-Write the Prioby SDK for <language> in sdk/<language>/ to docs/sdk-spec.md.
+Write the Prioby SDK for <language> in sdk/<language>/ to docs/sdk/spec.md.
 Scope: async DB/HTTP attribution to the initiating function, memory
 (if the runtime allows), call counts. One activation line; default off.
 If the runtime cannot attribute the wait to the initiating function, say
 so and stop. Test on the lab app with the SDK on: the async DB and HTTP
-functions are named in Parca; the eBPF cells (fireweave_net,
-fireweave_fsync) are unchanged; measure the app's request rate SDK off
+functions are named in Parca; the eBPF cells (prioby_net,
+prioby_fsync) are unchanged; measure the app's request rate SDK off
 vs on.
 ```
 
@@ -811,7 +813,7 @@ Publish each SDK (npm, PyPI, RubyGems, Maven, NuGet, Bun preload); one install p
 
 ```bash
 cd lab/tool-matrix
-# once: docker compose -f apps/<lang>/compose.yml up -d <plain service>; lab/parca and deploy/compose.lab.yml up
+# once: docker compose -f apps/<lang>/compose.yml up -d <plain service>; lab/parca and lab/compose.yml up
 node fw-judge.mjs                    # Prioby collector + stock Parca, all targets, all 5 kinds
 node fw-judge.mjs --targets ruby-plain --kinds db,net,disk --seconds 45
 ```
@@ -829,10 +831,10 @@ Applies once P4 has vendored the profiler into `third_party/opentelemetry-ebpf-p
 1. Take the `replace` line from the new parca-agent release: our base is **Parca's fork** at that commit, not upstream OTel (NOTES bump procedure)
 2. `git subtree pull --prefix third_party/opentelemetry-ebpf-profiler https://github.com/parca-dev/opentelemetry-ebpf-profiler <commit> --squash`; resolve conflicts with our patch commits
 3. `GOOS=linux GOARCH=arm64 go mod tidy` in `collector/`
-4. `docker compose -f deploy/compose.lab.yml up -d --build` (runs `go generate`, `go test`, build)
+4. `docker compose -f lab/compose.yml up -d --build` (runs `go generate`, `go test`, build)
 5. Run `node fw-judge.mjs` on a subset (at least Ruby + Bun + one native)
 6. Compare with the last results file
-7. Record the new upstream base commit **and the `prioby-profiler` commit** in `docs/NOTES.md`
+7. Record the new upstream base commit **and the `prioby-profiler` commit** in `docs/project/NOTES.md`
 8. If any cell regressed: stop, investigate, do not ship
 
 ### Rebase cost estimate (updated after P4/P5)
@@ -866,8 +868,8 @@ Applies once P4 has vendored the profiler into `third_party/opentelemetry-ebpf-p
 
 ```
 Context: Prioby profiler — a companion eBPF collector for stock Parca.
-Repo: ~/Projects/fireweave/research/prioby-profiler (the only repo, D17).
-Plan: plan.md (master), IMPLEMENTATION.md. Evidence: docs/NOTES.md.
+Repo: prioby-profiler (the only repo, D17).
+Plan: plan.md (master), IMPLEMENTATION.md. Evidence: docs/project/NOTES.md.
 Code: collector/ (collector), lab/tool-matrix (fw-judge.mjs, the only
 judge after D21), lab/parca (lab server + agent), deploy/, sdk/ (P13 on).
 Patched profiler (from P4): third_party/opentelemetry-ebpf-profiler.
@@ -940,6 +942,7 @@ After P0–P20, by D22 nothing is an "accepted gap". What remains:
 | 2026-12-16 | D18 release cuts; D19 sampling rate (overturns D10's rate part); D20 SDK per language (overturns D14); D21 drop Pyroscope / one judge; D22 gap map; new phases P11–P20; P6 superseded |
 | 2026-12-16 | D23 amends D22 (no layer planned for Go/Rust network, Bun); D24 delete `lab/coroot`; D25 Pyroscope SDK code stays dormant in the apps |
 | 2026-12-16 | D26 licenses (Apache-2.0 + GPL-2.0 eBPF); D27 rename to `prioby`, GHCR |
+| 2026-12-17 | D28 profile types `prioby_*`; D29 Prioby UI; D30 folder layout |
 
 ---
 

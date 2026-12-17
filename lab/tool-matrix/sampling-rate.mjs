@@ -7,7 +7,7 @@
 //   - a short-burst test: one /cpu request per second on tm-go-plain (scoreOrders ≈ 10 ms),
 //     and the scoreOrders samples Parca holds per 10 s window.
 // usage: node sampling-rate.mjs [--hz 19,100,1000] [--seconds 45] [--targets go-plain,java-plain,python-plain]
-// needs: the judged lab running (lab/parca, the plain app services, deploy/compose.lab.yml). Leaves the agent at 19 Hz.
+// needs: the judged lab running (lab/parca, the plain app services, lab/compose.yml). Leaves the agent at 19 Hz.
 import { execFile } from "node:child_process"
 import { mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"

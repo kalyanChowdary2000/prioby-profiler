@@ -26,7 +26,30 @@ sh scripts/check.sh               # everything (the collector build takes a few 
 sh scripts/check.sh sdks config   # only some parts: collector, sdks, config
 ```
 
-It builds the collector image (with its tests), runs the five SDK self-checks, validates `deploy/compose.yml` and checks the syntax of the Node scripts. CI (`.github/workflows/ci.yml`) runs the same script on every push and pull request, on amd64 and arm64.
+It builds the collector image (with its tests) and the UI image, runs the five SDK self-checks, the UI server test (against a fake Parca) and the compare test, validates the Compose files, checks the syntax of the Node scripts and the relative links in the docs. CI (`.github/workflows/ci.yml`) runs the same script on every push and pull request, on amd64 and arm64.
+
+## Run the end-to-end test
+
+One command installs the try-it stack, runs the demo shop in two builds and a Node.js app with the SDK, and checks 14 scenarios, from install to a Parca outage, against the apps' own timings (about 10 minutes, on a host that can run the collector). Run it when you change the collector, the UI, `compare.mjs` or the Compose files, and put its result file in your pull request.
+
+```sh
+node tests/e2e/run.mjs            # scenarios: tests/e2e/README.md
+```
+
+## Repository layout
+
+| Path | What lives there |
+|---|---|
+| `collector/` | the collector (Go) and its eBPF C (`bpf/`, GPL-2.0) |
+| `ui/` | the Prioby page: `server.mjs`, `index.html`, its test and Dockerfile |
+| `tools/compare/` | `compare.mjs` (also the UI's query code) and its test |
+| `sdk/<language>/` | the SDKs; their spec is `docs/sdk/spec.md` |
+| `deploy/` | what users install: Compose, Kubernetes, the demo |
+| `docs/` | user guides; `docs/project/` holds the plan, the implementation log, the evidence (NOTES) and release readiness |
+| `tests/e2e/` | the end-to-end test and its result files |
+| `lab/` | the accuracy lab: Parca, the collector next to it, 8 test apps, the judge and its results |
+| `scripts/` | `check.sh` and its helpers |
+| `third_party/`, `licenses/` | the vendored profiler library with our patches; licenses of the Go modules |
 
 ## Run the lab judge
 
@@ -35,7 +58,7 @@ It builds the collector image (with its tests), runs the five SDK self-checks, v
 ```sh
 (cd lab && npm ci)                                             # judge dependencies
 docker compose -f lab/parca/docker-compose.yml up -d           # lab Parca server + stock agent
-docker compose -f deploy/compose.lab.yml up -d --build         # the collector, built from your checkout
+docker compose -f lab/compose.yml up -d --build         # the collector, built from your checkout
 docker compose -f lab/tool-matrix/apps/go/compose.yml up -d go-plain   # each app you want to score
 cd lab/tool-matrix && node fw-judge.mjs --targets go-plain     # usage line at the top of fw-judge.mjs
 ```

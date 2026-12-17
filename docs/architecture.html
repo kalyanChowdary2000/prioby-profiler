@@ -224,7 +224,7 @@
   <text x="920" y="202" font-size="12">profiles + debug info</text>
   <rect x="908" y="232" width="202" height="58" rx="8" class="b-sv"/>
   <text x="920" y="253" class="h" font-size="13">Profile store</text>
-  <text x="920" y="272" class="mono" font-size="11">fireweave_net / _fsync</text>
+  <text x="920" y="272" class="mono" font-size="11">prioby_net / _fsync</text>
   <rect x="908" y="302" width="202" height="58" rx="8" class="b-sv"/>
   <text x="920" y="323" class="h" font-size="13">Symbolizer (at query)</text>
   <text x="920" y="342" font-size="12">native address → name</text>
@@ -319,7 +319,7 @@
   <path d="M810,530 H1031" class="a a-fw" marker-end="url(#s-fw)"/>
   <text x="822" y="522" font-size="12">every 10 s: pprof, WriteRaw</text>
   <rect x="955" y="538" width="160" height="52" rx="7" class="b-sv"/>
-  <text x="965" y="557" font-size="11.5">store fireweave_net;</text>
+  <text x="965" y="557" font-size="11.5">store prioby_net;</text>
   <text x="965" y="574" font-size="11.5">name native at query</text>
 
   <!-- 7 note -->
@@ -359,21 +359,22 @@
 <div class="scroll"><table>
 <thead><tr><th>Profile</th><th>Sample types</th><th>Labels</th><th>Value</th></tr></thead>
 <tbody>
-<tr><td><code>fireweave_net</code></td><td><code>net_wait/nanoseconds</code>, <code>calls/count</code></td><td><code>comm</code>, <code>pid</code>, <code>container_id</code>, <code>dport</code></td><td>Time from the first send to the last reply bytes, for each round</td></tr>
-<tr><td><code>fireweave_fsync</code></td><td><code>fsync_wait/nanoseconds</code>, <code>calls/count</code></td><td><code>comm</code>, <code>pid</code>, <code>container_id</code></td><td>Time of each fsync call</td></tr>
+<tr><td><code>prioby_net</code></td><td><code>net_wait/nanoseconds</code>, <code>calls/count</code></td><td><code>comm</code>, <code>pid</code>, <code>container_id</code>, <code>dport</code></td><td>Time from the first send to the last reply bytes, for each round</td></tr>
+<tr><td><code>prioby_fsync</code></td><td><code>fsync_wait/nanoseconds</code>, <code>calls/count</code></td><td><code>comm</code>, <code>pid</code>, <code>container_id</code></td><td>Time of each fsync call</td></tr>
 <tr><td><code>prioby_calls</code></td><td><code>calls/count</code></td><td><code>comm</code>, <code>pid</code>, <code>container_id</code></td><td>Calls of each function named in <code>-calls</code></td></tr>
-<tr><td><code>fireweave_ping</code></td><td><code>wait/nanoseconds</code>, <code>calls/count</code></td><td><code>comm</code>, <code>pid</code></td><td>One sample from the health check every 5 minutes</td></tr>
+<tr><td><code>prioby_ping</code></td><td><code>wait/nanoseconds</code>, <code>calls/count</code></td><td><code>comm</code>, <code>pid</code></td><td>One sample from the health check every 5 minutes</td></tr>
 </tbody></table></div>
 <p class="sec" style="margin-top:10px">Every series also carries <code>node</code>, and with container labels on <code>container</code> and <code>version</code> (Kubernetes: <code>namespace</code>, <code>pod</code>). The <code>dport</code> label gives the target service (5432 database, 8080 shipping). Thus, also when the function is not known (Node.js, Bun), the app, the target and the total time are known.</p>
 
 <h2 id="ops">5. Build, deploy and operate</h2>
 <ol class="steps">
   <li><b>Build (in Docker).</b> <code>go generate</code> compiles our eBPF C with clang (bpf2go, arm64). Then <code>go test</code> and a static build. The profiler fork comes from the Go module proxy; <code>go.sum</code> checks its hash.</li>
-  <li><b>Deploy.</b> <code>docker compose -f deploy/compose.lab.yml up -d --build</code>. Host PID and cgroup namespaces, <code>/sys/kernel/debug</code>, cgroup files read-only. Capabilities: BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE. No <code>--privileged</code>.</li>
+  <li><b>Deploy.</b> <code>docker compose -f lab/compose.yml up -d --build</code>. Host PID and cgroup namespaces, <code>/sys/kernel/debug</code>, cgroup files read-only. Capabilities: BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE. No <code>--privileged</code>.</li>
   <li><b>Start.</b> Host checks (<code>-check</code>) → load tracer → sched monitor → attach the fsync and network probes → start the map monitors. If a step fails, or the tracer stops later, the process exits with code 1 and compose restarts it.</li>
-  <li><b>Health.</b> Every 5 minutes the health check writes <code>fireweave_ping</code>. This proves that the write path to the server works.</li>
+  <li><b>Health.</b> Every 5 minutes the health check writes <code>prioby_ping</code>. This proves that the write path to the server works.</li>
+  <li><b>Status.</b> With <code>-metrics :9464</code> the collector serves <code>/metrics</code> (Prometheus) and <code>/status</code> (JSON: version, node, the start-up checks, write counters). The Prioby page (<code>ui/</code>) reads <code>/status</code> for its Hosts page, and Parca's query API for everything else.</li>
   <li><b>Logs.</b> Every 10 s: <code>flushed N series; traces=… unjoined=…</code>. Every 60 s: frames for each type, for example <code>jvm=24488/0</code> (total / unnamed). A runtime that goes to 0 or to all unnamed has a broken unwinder.</li>
-  <li><b>Rollback.</b> <code>docker compose -f deploy/compose.lab.yml down</code>. The stock agent and the server continue without change.</li>
+  <li><b>Rollback.</b> <code>docker compose -f lab/compose.yml down</code>. The stock agent and the server continue without change.</li>
   <li><b>Upgrade the library.</b> The library is vendored in <code>third_party/opentelemetry-ebpf-profiler</code> (Parca's fork + our commits). Take the fork commit from the parca-agent release → <code>git subtree pull --squash</code> → re-apply our commits if needed (today: the Ruby offset, one line) → rebuild → run <code>fw-judge.mjs</code> on all 8 apps → compare with the last result → record the base commit in NOTES.md. Do the same judge run after each change to the collector.</li>
   <li><b>Stock agent setting.</b> For wait data from the agent (Java network, blocked async Rust), set <code>--off-cpu-threshold=0.1</code> (recommended in <code>docs/install.md</code>; the lab judge uses 1). It is a probability, and the default 0 records no waits.</li>
 </ol>
@@ -453,7 +454,7 @@
 <p class="sec" style="margin-top:10px"><b>Result of the gate (2026-12-15):</b> Bun stays a gap, and no library change is planned. These changes would make a fork of the profiler library, which is larger than a fork of the agent. Evidence and source lines: NOTES.md, section "Bun track, B1 and B2". This test used Bun 1.4.5 on arm64 only. A different Bun build can have unwind tables.</p>
 
 <footer>
-  Sources: <code>collector/</code> (code), <code>docs/NOTES.md</code> (measurements, decisions), <code>lab/tools-by-language.html#fw</code> (test results per language).
+  Sources: <code>collector/</code> (code), <code>docs/project/NOTES.md</code> (measurements, decisions), <code>lab/tools-by-language.html#fw</code> (test results per language).
   The text on this page follows the ASD-STE100 Simplified Technical English rules.
 </footer>
 </main>

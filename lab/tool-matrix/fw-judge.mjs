@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Judge for the Prioby collector (container "prioby"; named fwcollector before plan.md D27) and stock Parca.
 // Runs load on the apps started WITHOUT any profiler settings, then scores, from the same run:
-//   - the collector: fireweave_net (send-side stack, send-to-last-reply time) and fireweave_fsync
+//   - the collector: prioby_net (send-side stack, send-to-last-reply time) and prioby_fsync
 //   - stock Parca: parca_agent wallclock (off-CPU) for the same container; CPU and memory (D21: ported from
 //     the deleted judge.mjs, Parca rows only)
 // against each app's own /stats. Raw eBPF numbers come from the latest raw-*.json (those runs used
@@ -9,7 +9,7 @@
 // CPU >= 10% of the app's CPU profile = found, > 0.5% = partly; memory >= 30% of a memory profile, > 2% = partly.
 // The collector records waits only, so its CPU and memory cells stay empty.
 // usage: node fw-judge.mjs [--seconds 45] [--targets java-plain,...] [--kinds cpu,memory,disk,db,net] [--no-restart]
-// needs: the plain app services (docker compose -f apps/<lang>/compose.yml up -d <service>), lab/parca, deploy/compose.lab.yml
+// needs: the plain app services (docker compose -f apps/<lang>/compose.yml up -d <service>), lab/parca, lab/compose.yml
 import { execFile } from "node:child_process"
 import { readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
@@ -75,10 +75,10 @@ async function through(query, win, fn, all) {
   return Math.max(0, v)
 }
 
-const NET = "fireweave_net:net_wait:nanoseconds:calls:count:delta"
-const NETN = "fireweave_net:calls:count:calls:count:delta"
-const FS = "fireweave_fsync:fsync_wait:nanoseconds:calls:count:delta"
-const FSN = "fireweave_fsync:calls:count:calls:count:delta"
+const NET = "prioby_net:net_wait:nanoseconds:calls:count:delta"
+const NETN = "prioby_net:calls:count:calls:count:delta"
+const FS = "prioby_fsync:fsync_wait:nanoseconds:calls:count:delta"
+const FSN = "prioby_fsync:calls:count:calls:count:delta"
 const WALL = "parca_agent:wallclock:nanoseconds:samples:count:delta"
 const CPU = "parca_agent:samples:count:cpu:nanoseconds:delta"
 const ASYNC_T = "prioby_async:async_wait:nanoseconds:calls:count:delta"

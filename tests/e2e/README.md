@@ -1,0 +1,41 @@
+# End-to-end test
+
+One command tests Prioby the way a user meets it, on one Docker host. It installs the try-it stack (`deploy/compose.yml`: Parca, the stock agent, the collector, the Prioby UI) and runs the demo shop in two builds plus a Node.js app with the SDK. Then it checks every scenario below against the apps' own timings.
+
+```sh
+node tests/e2e/run.mjs            # about 10 minutes; removes everything it started at the end
+node tests/e2e/run.mjs --shots    # also saves the UI screenshots to docs/img/ui-*.png
+node tests/e2e/run.mjs --keep     # leaves both stacks running (the command to remove them is printed)
+```
+
+Needs Docker with Compose on Linux 5.10 or newer with BTF (Docker Desktop works), Node.js 20 or newer, and the ports 7080 (Parca), 7181 (UI) and 9180 (shop) free. The test uses its own Compose projects (`prioby-e2e`, `prioby-e2e-demo`) and its own node label (`e2e-node`). It does not touch other containers; S14 checks that. Each run writes `tests/e2e/results/e2e-<time>.json`: the host, each scenario's status and its numbers. The exit code is 1 if a scenario failed.
+
+The fast checks without a kernel (unit tests, image builds, compose files, links) are `sh scripts/check.sh`, which CI runs on every push.
+
+## Scenarios
+
+| # | Scenario | What the test does | Passes when |
+|---|---|---|---|
+| S1 | Install | `docker compose -f deploy/compose.yml --profile parca up -d --build` | the collector and the UI report healthy; Parca answers; the UI page loads |
+| S2 | Host checks | `prioby -check` inside the running collector | Parca reachable, container labels from Docker, node label set; FAIL lines counted, warnings listed |
+| S3 | Apps appear | starts the demo shop (build `1.0`), the Node.js app with the SDK, and load on both; stops the load after about 90 s | the UI's Apps page lists `demo-shop` 1.0 with network and disk waits |
+| S4 | Database and network waits | the UI's app page for `demo-shop` 1.0, own code only (`^main\.`) | `main.listProducts` (Postgres) is named, with ms per call within 15% of the app's own `/stats`; destination ports 5432 (Postgres) and 8080 (shipping) are both seen. The shipping call is not tied to `main.getShippingQuote`: Go's HTTP client waits on its own goroutine ([support](../../docs/support.md)); S8 checks an HTTP call by name through the SDK |
+| S5 | Disk flushes | the same page, disk table | `main.saveReceiptSync`'s fsync count is within 2% of the app's call count; time per fsync is not longer than the whole function |
+| S6 | Labels | Parca's series for the collector's and the agent's data | both carry `container=demo-shop`, `version=1.0`, `node=e2e-node` |
+| S7 | CPU per function | the same page, CPU table (agent samples; calls from `-calls=main.scoreOrders`) | `main.scoreOrders` has a CPU share, and its call count is within 2% of the app's. Skipped, with the reason, on kernels without `uprobe_multi` (before 6.6) |
+| S8 | SDK data | the UI's SDK page and the Node.js app's page | the app is listed under its `PRIOBY_SERVICE` and joined to its container; async `listProducts` (database) and `getShippingQuote` (HTTP) within 20% of the app's own timing; live memory names `renderCatalogRows` |
+| S9 | Compare builds | replaces the shop with build `2.0`, which does twice the CPU work in `scoreOrders`; then the UI's compare of 1.0 vs 2.0 with a 20% gate | the gate names `main.scoreOrders`; `main.listProducts`, which did not change, moved less than 20%. Other functions the gate names are listed in the result file: disk flush times move by about 20% between runs of the same code, so the 20% gate can also name `main.saveReceiptSync` ([compare.md](../../docs/compare.md)) |
+| S10 | Compare in CI | `tools/compare/compare.mjs` with the same versions and `--fail-over 20` | exit code 1, and the same rows and regressions as the UI |
+| S11 | Hosts and status | the UI's Hosts page (the collector's `-metrics` `/status`) | no failed check; last write under 2 minutes ago; no write errors, no dropped windows; Parca has agent and collector data from `e2e-node` |
+| S12 | The UI in a browser | Chromium (Playwright image) opens every page, then follows the flame-graph link of `main.listProducts` | each page shows its data (apps, functions, `Gate: fail`, SDK sender, host); no browser errors; Parca opens with `prioby_net:net_wait` preselected |
+| S13 | Parca outage | load on, Parca stopped for 40 s, started again | during the outage the collector holds windows and counts write errors; afterwards nothing is pending, nothing was dropped, and Parca has fsyncs stamped inside the outage |
+| S14 | Remove | `down -v` of both projects | no container of either project left; every container that ran before the test still runs |
+
+## Not covered here
+
+| What | Why | Where it is tested instead |
+|---|---|---|
+| Kubernetes | kind, k3d and minikube with the Docker driver run nodes in nested PID namespaces, where the profiler cannot load (the stock agent fails the same way) | the manifests, RBAC and the container-label lookup were tested in kind (docs/project/NOTES.md); a real cluster is still open (docs/project/release-readiness.md) |
+| x86-64 hosts, other kernels | this runs on the host it is started on | run it on each; the result file records kernel and arch |
+| Eight languages, accuracy per language | the demo is Go and Node.js | `lab/tool-matrix/fw-judge.mjs` (docs/project/NOTES.md) |
+| Your own Parca server, a token, a proxy | needs your setup | docs/existing-parca.md |

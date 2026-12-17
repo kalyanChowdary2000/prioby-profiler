@@ -61,7 +61,7 @@ type cell struct {
 // agg sums values per (series, stack) between flushes.
 type agg struct {
 	mu         sync.Mutex
-	name       string // __name__ label, e.g. fireweave_net
+	name       string // __name__ label, e.g. prioby_net
 	sampleType string // e.g. wait
 	unit       string // e.g. nanoseconds
 	data       map[seriesKey]map[string]*cell

@@ -1,7 +1,7 @@
 // prioby (named fwcollector before D27): a companion to stock Parca. It runs the OTel eBPF profiler's tracer
 // (Parca's fork) WITHOUT perf sampling, adds its own kprobes for fsync and outgoing
 // TCP rounds, lets the tracer unwind and name the stacks, and writes the result to
-// the Parca server's WriteRaw API as fireweave_fsync / fireweave_net profiles.
+// the Parca server's WriteRaw API as prioby_fsync / prioby_net profiles.
 package main
 
 import (
@@ -102,13 +102,13 @@ func defaultNode() string {
 
 func run() int {
 	server := flag.String("server", "http://parca:7070", "Parca server base URL (WriteRaw over the HTTP gateway); env PRIOBY_TOKEN, if set, is sent as a bearer token")
-	doFsync := flag.Bool("fsync", false, "enable the fsync probe (profile fireweave_fsync)")
-	doNet := flag.Bool("net", false, "enable the outgoing-TCP round probe (profile fireweave_net)")
+	doFsync := flag.Bool("fsync", false, "enable the fsync probe (profile prioby_fsync)")
+	doNet := flag.Bool("net", false, "enable the outgoing-TCP round probe (profile prioby_net)")
 	callNames := flag.String("calls", "", "count calls of these native functions, comma-separated, named as Parca shows them (e.g. main.scoreOrders, score_orders); uprobes, kernel >= 6.6 (profile prioby_calls)")
 	every := flag.Duration("flush", 10*time.Second, "how often profiles are written to Parca")
 	node := flag.String("node", defaultNode(), "node label on every profile (default: env NODE_NAME, else the host name)")
 	meta := flag.String("meta", "auto", "container name and version labels from: auto, docker (the Docker socket), kubernetes (the API, this node's pods) or off")
-	metricsAddr := flag.String("metrics", "", "serve operator metrics on this address, e.g. :9464 (path /metrics); empty = off")
+	metricsAddr := flag.String("metrics", "", "serve operator metrics on this address, e.g. :9464 (/metrics: Prometheus text; /status: JSON for the Prioby UI); empty = off")
 	doCheck := flag.Bool("check", false, "print what this host supports and exit (0 = ready, 1 = something required is missing)")
 	ping := flag.Bool("ping", false, "write one synthetic profile to the server and exit (health check)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
@@ -128,7 +128,7 @@ func run() int {
 	defer stop()
 
 	pingServer := func() error {
-		a := newAgg("fireweave_ping", "wait", "nanoseconds")
+		a := newAgg("prioby_ping", "wait", "nanoseconds")
 		a.add(seriesKey{Comm: "prioby", PID: int64(os.Getpid())}, []frame{{Fn: "ping"}}, 1)
 		return writeRaw(ctx, *server, token, a.flush(time.Now(), time.Second))
 	}
@@ -195,8 +195,8 @@ func run() int {
 	}
 	logf("prioby %s: node %q, container labels %s", version, *node, how)
 
-	r := &traceReporter{fs: newAgg("fireweave_fsync", "fsync_wait", "nanoseconds"), net: newAgg("fireweave_net", "net_wait", "nanoseconds"), j: newJoiner(), fr: newFrameStats()}
-	m := &metrics{traces: r.traces.Load, unjoined: r.j.unjoined}
+	r := &traceReporter{fs: newAgg("prioby_fsync", "fsync_wait", "nanoseconds"), net: newAgg("prioby_net", "net_wait", "nanoseconds"), j: newJoiner(), fr: newFrameStats()}
+	m := &metrics{traces: r.traces.Load, unjoined: r.j.unjoined, node: *node, checks: cs}
 	if *metricsAddr != "" {
 		m.serve(*metricsAddr)
 	}

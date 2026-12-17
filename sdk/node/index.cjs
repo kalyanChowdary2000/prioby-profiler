@@ -1,5 +1,5 @@
 'use strict'
-// Prioby SDK for Node (docs/sdk-spec.md).
+// Prioby SDK for Node (docs/sdk/spec.md).
 // Load with `node --require @prioby/sdk app.js`, or `bun --preload @prioby/sdk app.ts` (no memory under Bun). Does nothing unless PRIOBY_SDK_ENABLED=1.
 // Reports prioby_async: for each async DB (pg) or HTTP (fetch, http/https.request) call, the stack of the function that
 // STARTED it and the time until it completed, sent to Parca's WriteRaw like the collector does.

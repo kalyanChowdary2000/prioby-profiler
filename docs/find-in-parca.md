@@ -8,15 +8,15 @@ The **Profile type** list at the top left of the page selects the kind of data. 
 
 | You want | Profile type | Value |
 |---|---|---|
-| Waits on the database or another service | `fireweave_net` `net_wait` | time from sending a request to the last reply, per function |
-| How many requests a function sent | `fireweave_net` `calls` | count |
-| Waits on the disk (`fsync`) | `fireweave_fsync` `fsync_wait`, or `calls` for the count | time per function |
+| Waits on the database or another service | `prioby_net` `net_wait` | time from sending a request to the last reply, per function |
+| How many requests a function sent | `prioby_net` `calls` | count |
+| Waits on the disk (`fsync`) | `prioby_fsync` `fsync_wait`, or `calls` for the count | time per function |
 | How often a function was called | `prioby_calls` | count (only with `-calls`) |
 | Async waits seen by an SDK | `prioby_async` `async_wait`, or `calls` | time from starting the call to its end, under the function that started it |
 | Memory seen by an SDK | `prioby_memory` `inuse_space` (live bytes) or `alloc_space` (allocated bytes) | bytes |
 | CPU (the stock agent) | `parca_agent` `samples` (shown as On-CPU) | CPU time |
 
-The `fireweave_` names are historical and stay as they are. More on each: [numbers.md](numbers.md).
+Collectors before 0.1.0 wrote `fireweave_net` and `fireweave_fsync` under these names. More on each: [numbers.md](numbers.md).
 
 ## 2. Filter to your app
 
@@ -29,14 +29,14 @@ Next to the profile type, the **Query** fields filter by label: pick a label, `E
 | `namespace`, `pod` | Kubernetes only |
 | `node` | the host |
 | `comm` | the process name, as the kernel shows it (`java`, `python3`, `node`) |
-| `dport` | `fireweave_net` only: the port the request went to. 5432 is Postgres, 3306 MySQL, 6379 Redis, 443 HTTPS, 80 HTTP; your own services use their own ports |
+| `dport` | `prioby_net` only: the port the request went to. 5432 is Postgres, 3306 MySQL, 6379 Redis, 443 HTTPS, 80 HTTP; your own services use their own ports |
 | `kind` | `prioby_async` only: `db` or `http` |
 | `service` | SDK data only: `PRIOBY_SERVICE` |
 
 Press **Search**. A shortcut that fills both fields at once is a link with the query in it:
 
 ```
-http://<parca>:7070/?expression_a=fireweave_net:net_wait:nanoseconds:calls:count:delta{container="shop"}
+http://<parca>:7070/?expression_a=prioby_net:net_wait:nanoseconds:calls:count:delta{container="shop"}
 ```
 
 (Your browser encodes the braces and quotes; if it does not, use the encoded links of the [quick start](quickstart.md).)

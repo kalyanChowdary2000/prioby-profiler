@@ -2,7 +2,7 @@
 // Data inventory for the apps of one judge run: which profile types in Parca hold data for each app, which
 // labels they carry, and what each type records for each of the app's functions, next to the app's /stats.
 // Answers "do we collect all the data from this app?" across every layer: stock agent (CPU, off-CPU,
-// memory scrape), collector (fireweave_net, fireweave_fsync, prioby_calls), SDK (prioby_async, prioby_memory).
+// memory scrape), collector (prioby_net, prioby_fsync, prioby_calls), SDK (prioby_async, prioby_memory).
 // usage: node inventory.mjs [results/fw-<time>.json]   (default: the newest fw-*.json)
 import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
@@ -31,7 +31,7 @@ const labelValues = async (query, [from, to], names) => {
 }
 
 const types = (await call("ProfileTypes", {})).types.map((x) => `${x.name}:${x.sampleType}:${x.sampleUnit}:${x.periodType}:${x.periodUnit}${x.delta ? ":delta" : ""}`)
-  .filter((t) => !/^fireweave_ping/.test(t))
+  .filter((t) => !/^prioby_ping/.test(t))
 const unitOf = (t) => t.split(":")[2]
 const fmt = (v, t) => (unitOf(t) === "nanoseconds" ? `${(v / 1e6).toFixed(0)} ms` : unitOf(t) === "bytes" ? `${(v / 1e6).toFixed(1)} MB` : String(v))
 

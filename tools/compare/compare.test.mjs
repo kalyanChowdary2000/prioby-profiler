@@ -1,4 +1,4 @@
-// node --test collector/scripts/compare.test.mjs : the pprof decoder and the per-function totals.
+// node --test tools/compare/compare.test.mjs : the pprof decoder and the per-function totals.
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { gzipSync } from "node:zlib"

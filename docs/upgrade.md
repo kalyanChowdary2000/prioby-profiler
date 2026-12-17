@@ -10,6 +10,8 @@ Tested together: Parca server v0.30.1, parca-agent v0.52.1. Other versions have 
 
 An upgrade does not change data already in Parca. Read the CHANGELOG for renamed labels or profile types before you upgrade.
 
+**From a build before 0.1.0:** the profile types were renamed `fireweave_net` → `prioby_net`, `fireweave_fsync` → `prioby_fsync`, `fireweave_ping` → `prioby_ping`. Data written before the upgrade stays under the old names in Parca; pick the old type in Parca's page to see it. Saved Parca links and alerts that name the old types need the new names.
+
 Compose:
 
 ```sh

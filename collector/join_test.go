@@ -35,7 +35,7 @@ func TestJoinEitherOrder(t *testing.T) {
 }
 
 func TestProfileBuild(t *testing.T) {
-	a := newAgg("fireweave_net", "wait", "nanoseconds")
+	a := newAgg("prioby_net", "wait", "nanoseconds")
 	k := seriesKey{Comm: "app", PID: 7, Container: "abc"}
 	leafFirst := []frame{{Fn: "tcp_sendmsg", Kernel: true}, {Fn: "listProducts", File: "shop.py", Line: 3}, {Addr: 0x1234, BuildID: "b1", MapFile: "app"}}
 	a.add(k, leafFirst, 30)

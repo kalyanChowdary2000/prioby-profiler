@@ -1,4 +1,4 @@
-"""Prioby SDK for Python (docs/sdk-spec.md).
+"""Prioby SDK for Python (docs/sdk/spec.md).
 
 Load with `python -m prioby app.py` (or `python -m prioby -m uvicorn ...`), or `import prioby` in sitecustomize.
 Does nothing unless PRIOBY_SDK_ENABLED=1. Never stops the app: every failure of the SDK is caught and logged.

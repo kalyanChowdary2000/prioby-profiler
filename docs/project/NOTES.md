@@ -1,8 +1,10 @@
 # NOTES: companion eBPF collector for stock Parca
 
-Plan (master): [../plan.md](../plan.md). Repo: `prioby-profiler`.
+Plan (master): [plan.md](plan.md). Repo: `prioby-profiler`.
 
-Paths follow the `prioby-profiler` layout (plan.md D17, moved 2026-12-16): `collector/`, `deploy/`, `lab/tool-matrix/`, `lab/parca/`. Entries before that date were written in `Fireweave_ebpf/` and `research/tool-matrix-lab/`; their paths were rewritten, their content was not.
+Paths follow the `prioby-profiler` layout (plan.md D17, moved 2026-12-16): `collector/`, `deploy/`, `lab/tool-matrix/`, `lab/parca/`. Entries before that date were written in `ebpf/` and `research/tool-matrix-lab/`; their paths were rewritten, their content was not.
+
+Names: the profile types were `fireweave_net`, `fireweave_fsync` and `fireweave_ping` until 2026-12-17 (plan.md D28), now `prioby_net`, `prioby_fsync`, `prioby_ping`; entries before that date keep the old names, as do the result files. Files moved on 2026-12-17 (D30): this file, `plan.md`, `IMPLEMENTATION.md` and `release-readiness.md` to `docs/project/`, `compare.mjs` to `tools/compare/`, the lab compose file to `lab/compose.yml`; older entries were rewritten to the new paths.
 
 ## Phase 0: pinned versions (2026-12-14)
 
@@ -118,7 +120,7 @@ Paths: S = parca/, A = parca-agent/, P = opentelemetry-ebpf-profiler/.
 
 ## Phase 6 + 7: acceptance on the judge (lab/tool-matrix/fw-judge.mjs)
 
-**Run:** `results/fw-2026-12-14T13-44-33-815Z.json`. The collector was deployed with `deploy/compose.lab.yml` (no --privileged), 45 s per app, against each app's own `/stats`. The apps were started **with no profiler or perf-map settings**. Stock Parca (agent v0.52.1, off-CPU on) was scored from the same run. Raw eBPF is the earlier bpftrace run (it needed perf-map settings). A privileged run 25 minutes earlier (`fw-2026-12-14T13-19-25-210Z.json`) gave the same verdicts in every cell.
+**Run:** `results/fw-2026-12-14T13-44-33-815Z.json`. The collector was deployed with `lab/compose.yml` (no --privileged), 45 s per app, against each app's own `/stats`. The apps were started **with no profiler or perf-map settings**. Stock Parca (agent v0.52.1, off-CPU on) was scored from the same run. Raw eBPF is the earlier bpftrace run (it needed perf-map settings). A privileged run 25 minutes earlier (`fw-2026-12-14T13-19-25-210Z.json`) gave the same verdicts in every cell.
 
 Threshold: found ≥ 10% of the true time, partly ≥ 1% or per app only (as in judge.mjs).
 
@@ -175,8 +177,8 @@ Threshold: found ≥ 10% of the true time, partly ≥ 1% or per app only (as in 
 
 ## Phase 9: deploy and measured overhead (Docker Desktop VM, kernel 7.0, 15 CPUs; not a production node)
 
-- **Deploy:** `docker compose -f deploy/compose.lab.yml up -d --build`.
-- **Rollback:** `docker compose -f deploy/compose.lab.yml down`. Stock Parca does not depend on the collector.
+- **Deploy:** `docker compose -f lab/compose.yml up -d --build`.
+- **Rollback:** `docker compose -f lab/compose.yml down`. Stock Parca does not depend on the collector.
 - **Health:**
   - The container healthcheck runs `fwcollector -ping` every 5 min (proves the write path).
   - Log lines: `probe fsync_wait attached` / `probe net_wait attached` = OK; `probe … failed: …` = the collector exits; `write: …` = a flush was lost; `flushed N series; traces=… unjoined=…` every 10 s.
@@ -219,7 +221,7 @@ Threshold: found ≥ 10% of the true time, partly ≥ 1% or per app only (as in 
 ## Follow-ups after review (2026-12-15)
 
 - **Pin:** done, see Phase 0. Check run after the change: .NET and Python, all fwcollector cells Found, fsync 1038/1044 and 1075/1077 (`lab/tool-matrix/results/fw-checks/pin-check-2026-12-15.json`; kept out of `results/` so that the page keeps the 8-language run).
-- **Fork bump procedure:** (1) take the `replace` line from the parca-agent release that we pin, or a newer fork commit; (2) put it in `collector/go.mod` and run `go mod tidy` with `GOOS=linux GOARCH=arm64`; (3) `docker compose -f deploy/compose.lab.yml up -d --build` (this runs `go generate`, `go test`, build); (4) run `node fw-judge.mjs` on all 8 targets and compare with the last `fw-*.json`; (5) record the new pin here. The parts of the fork that we use: `tracer.Probe`, `RegisterCollectTrampoline`, `NewTracer`, `StartMapMonitors`, `HandleTrace`, the `reporter` interfaces.
+- **Fork bump procedure:** (1) take the `replace` line from the parca-agent release that we pin, or a newer fork commit; (2) put it in `collector/go.mod` and run `go mod tidy` with `GOOS=linux GOARCH=arm64`; (3) `docker compose -f lab/compose.yml up -d --build` (this runs `go generate`, `go test`, build); (4) run `node fw-judge.mjs` on all 8 targets and compare with the last `fw-*.json`; (5) record the new pin here. The parts of the fork that we use: `tracer.Probe`, `RegisterCollectTrampoline`, `NewTracer`, `StartMapMonitors`, `HandleTrace`, the `reporter` interfaces.
 - **Silent failures, what shows them:**
   - a probe that does not attach: the process exits, and compose restarts it (restart loop);
   - full ring buffer: lost rounds show in the `unjoined` count of the flush log line;
@@ -291,11 +293,11 @@ See "Stated up front" in plan.md.
 
 - **Moved:** `companion/` → `collector/` with its git history (`git subtree`, from `ebpf.git` `308dfa9`); NOTES and `architecture.html` → `docs/`; `research/tool-matrix-lab` → `lab/tool-matrix/`; the results page → `lab/tools-by-language.html`; the Parca server + agent services of `parca-lab` → `lab/parca/` (project name `parca-lab` kept; the Medusa services belong to another experiment and stayed out); `coroot-lab` → `lab/coroot/`. `pyroscope-lab` was not moved: the judge uses its own `tm-pyroscope`, and the Java app downloads the Pyroscope agent at build time.
 - **Judges:** the gRPC client and Parca protos now come from `lab/package.json` (`@grpc/grpc-js` 1.14.7, `@grpc/proto-loader` 0.7.15, the versions `custom_ui` used) and `lab/proto/`, not `custom_ui`.
-- **Collector:** module path `github.com/kalyanChowdary2000/prioby-profiler/collector`; Docker build context is the repo root (`docker build -f collector/Dockerfile .`); deploy file `deploy/compose.lab.yml`.
+- **Collector:** module path `github.com/kalyanChowdary2000/prioby-profiler/collector`; Docker build context is the repo root (`docker build -f collector/Dockerfile .`); deploy file `lab/compose.yml`.
 - **Upstream checkouts:** `scripts/fetch-upstream.sh` checks out parca `d9b8bc4f`, parca-agent `37014a9`, profiler `e145e0e5` into the git-ignored `upstream/`.
 - **Scrub:** local home paths in 14 result files were rewritten to `lab/tool-matrix/…` / `<old-lab>/…`.
 - **Checks:** `npm ci` in `lab/` and the query proto load; `docker compose config` on all three compose files; collector image built from the repo root (runs `go generate`, `go test`); `fw-judge.mjs --no-restart --targets go-plain,python-plain` from `lab/tool-matrix/` against the running lab: all 24 tool verdicts (8 cells × fwcollector, stock Parca, raw eBPF) equal `fw-2026-12-16T08-53-55-742Z.json`; fsync 2,320 / 2,320 (Go), 1,066 / 1,066 (Python). Run file: `lab/tool-matrix/results/fw-checks/consolidation-check-2026-12-16.json`.
-- **Not yet done:** the running lab containers were started from the old folders; they have not been recreated from `lab/parca`, `lab/tool-matrix` and `deploy/compose.lab.yml`. `ebpf.git` is not archived yet.
+- **Not yet done:** the running lab containers were started from the old folders; they have not been recreated from `lab/parca`, `lab/tool-matrix` and `lab/compose.yml`. `ebpf.git` is not archived yet.
 
 ## P1: collector state verified (2026-12-16, IMPLEMENTATION.md Step 2)
 
@@ -324,7 +326,7 @@ Read-only check of `collector/` against the pins in `upstream/`.
 - **Pyroscope SDK in the apps (D25).** Go, Python, Ruby, Java, .NET and Bun have it switched off in the plain services. Node and Rust have no off switch: their agents run and their uploads fail with no server, as in the saved baseline.
 - **`fw-judge.mjs` scores CPU and memory** for stock Parca (ported from `judge.mjs`, Parca rows only; same thresholds; window `[start − 1 s, end + 12 s]` as in `judge.mjs`). The collector cells for CPU and memory stay empty: it records waits only. Default `--kinds` is now all five.
 - **Removed:** `lab/tool-matrix/judge.mjs` (also its `--raw` bpftrace mode, so `results/raw-*.json` are frozen too), the `tm-pyroscope` service, `lab/coroot/` (D24). Frozen results kept.
-- **Lab recreated from the repo**: `lab/parca` (server + agent), the 8 judged apps, `deploy/compose.lab.yml`. All 8 apps answer `/stats`.
+- **Lab recreated from the repo**: `lab/parca` (server + agent), the 8 judged apps, `lab/compose.yml`. All 8 apps answer `/stats`.
 - **Check run** `lab/tool-matrix/results/fw-2026-12-16T10-26-37-143Z.json`, all 8 targets, all 5 kinds, 0 errors. Against `fw-2026-12-16T08-53-55-742Z.json` (waits, fwcollector and Parca) and the newest `judge-*.json` per target (Parca CPU and memory): 73 of 76 verdicts the same. Differences:
   - go-plain Parca memory ✕ → ✓ (99% of `inuse_objects`): expected, the new scrape job.
   - python-plain Parca DB async ✕ → partly (0% → 2% of the true time): at the 1% line.
@@ -333,7 +335,7 @@ Read-only check of `collector/` against the pins in `upstream/`.
 
 ## Rename to `prioby` (2026-12-16, plan D27)
 
-Binary `/prioby`, image `prioby` (published later as `ghcr.io/kalyanchowdary2000/prioby`), container and compose project `prioby` (`deploy/compose.lab.yml`). The `-ping` health sample now has `comm="prioby"`. Profile types stay `fireweave_*` (D4). Earlier sections and results use the old name `fwcollector`. Deployed image `sha256:eebbb9fa…`; the judge restarts the container `prioby`.
+Binary `/prioby`, image `prioby` (published later as `ghcr.io/kalyanchowdary2000/prioby`), container and compose project `prioby` (`lab/compose.yml`). The `-ping` health sample now has `comm="prioby"`. Profile types stay `fireweave_*` (D4). Earlier sections and results use the old name `fwcollector`. Deployed image `sha256:eebbb9fa…`; the judge restarts the container `prioby`.
 
 Same image: P4 step 0, the frame log counts the library's GC placeholder frames as `<type>-gc` (`collector/stats.go`). On the unpatched library, 40 s of `/disk` + `/db` on `tm-ruby-plain` gave `ruby-gc=38446/0` and no `ruby=` frames at all: every Ruby frame is a placeholder.
 
@@ -405,7 +407,7 @@ No code change: `--profiling-cpu-sampling-frequency` via `AGENT_SAMPLING_HZ` (`l
 
 ## P13: Node SDK prototype (2026-12-16, IMPLEMENTATION.md Steps 11 and 17)
 
-Code: `sdk/node/index.cjs` (no dependencies; prototype against the draft `docs/sdk-spec.md`). Loaded with `node --require`, off unless `PRIOBY_SDK_ENABLED=1`. Hooks `pg` `Pool`/`Client.prototype.query` and global `fetch`; captures the caller's stack at the call site (AsyncLocalStorage only marks nested calls so they are not counted twice); sums wait time per stack and sends a `prioby_async` pprof (`async_wait/nanoseconds`, `calls/count`) to Parca WriteRaw every 10 s. Lab service `node-sdk` (`tm-node-sdk`) in `lab/tool-matrix/apps/node/compose.yml`, same image and code as `node-noflags`. `fw-judge.mjs` scores the SDK as its own column ("prioby SDK") from `prioby_async` filtered by `container_id`.
+Code: `sdk/node/index.cjs` (no dependencies; prototype against the draft `docs/sdk/spec.md`). Loaded with `node --require`, off unless `PRIOBY_SDK_ENABLED=1`. Hooks `pg` `Pool`/`Client.prototype.query` and global `fetch`; captures the caller's stack at the call site (AsyncLocalStorage only marks nested calls so they are not counted twice); sums wait time per stack and sends a `prioby_async` pprof (`async_wait/nanoseconds`, `calls/count`) to Parca WriteRaw every 10 s. Lab service `node-sdk` (`tm-node-sdk`) in `lab/tool-matrix/apps/node/compose.yml`, same image and code as `node-noflags`. `fw-judge.mjs` scores the SDK as its own column ("prioby SDK") from `prioby_async` filtered by `container_id`.
 
 Result `lab/tool-matrix/results/fw-2026-12-16T11-36-43-523Z.json` (`--targets node-noflags,node-sdk --kinds disk,db,net`, 45 s each, 0 errors):
 
@@ -566,7 +568,7 @@ Final paired run, each SDK target next to its SDK-off app, all kinds, 45 s each,
 - Parca v0.30.1 `Values` ignores `match` (`upstream/parca/pkg/parcacol/querier.go:145`), so the script finds a container's ids and versions with `QueryRange` and `sum_by: [container_id, version]`. This also works after a redeploy, when the old container is gone (docker inspect would not).
 - Parca's top table counts a function once per location in a stack, so a function twice in one stack is counted twice (`fmod` showed 163% of app CPU). It keeps only a location's first function, so inlined functions are missing (`score_orders`, `get_shipping_quote`, `save_receipt_sync` are inlined into `handle` in the Rust release build). The script uses the top table only to choose rows; each value is a stack-filtered total (`function_name equal`), the judge's method.
 
-**Task 2: compare script.** `collector/scripts/compare.mjs`. Run on tm-rust: window A = version `v1-a` (calibrated `CPU_ITERS=1037142`), window B = version `v1-b` redeployed with `CPU_ITERS=2074284` (twice the work per `/cpu` call), same 60 s load mix each. File: `lab/tool-matrix/results/compare/compare-tm-rust-2026-12-16T14-52-48-567Z.md`.
+**Task 2: compare script.** `tools/compare/compare.mjs`. Run on tm-rust: window A = version `v1-a` (calibrated `CPU_ITERS=1037142`), window B = version `v1-b` redeployed with `CPU_ITERS=2074284` (twice the work per `/cpu` call), same 60 s load mix each. File: `lab/tool-matrix/results/compare/compare-tm-rust-2026-12-16T14-52-48-567Z.md`.
 
 | Function | CPU ms A → B | Share of app CPU A → B | Waits A → B | App `/stats` (A) |
 |---|---|---|---|---|
@@ -661,3 +663,29 @@ At 0.1 Parca's wait values are about a tenth of the real time, as sampling predi
 **Demo (`deploy/demo/`) with the try-it stack.** `main.listProducts` 31.17 ms per database round over 1,157 calls (app's own: 31.4 ms), `main.saveReceiptSync` 2.01 ms per fsync over 1,153 calls (app: 2.06 ms).
 
 **SDK 0.1.0 cost and coverage** (`lab/tool-matrix/results/fw-2026-12-17T05-15-36-938Z.json`, 45 s, plain vs SDK app in one run). Node: 10,781 → 10,552 requests (−2.1%; earlier runs +2.3% and −1.3%); `prioby_async` DB 100%, HTTP 100%, memory 95%. Python: 8,617 → 6,218 (−28%; earlier −19% and −25%); async DB 93%, async HTTP 91%, memory 84% (was 71%). The lab apps do not use the newly hooked libraries (Node `http` only for the app's own Pyroscope uploader; no psycopg or httpx), so these runs measure the SDKs' other changes; the Python drop is within its earlier spread plus a few points and stays the owner's default decision (memory on or off).
+
+## Prioby page, `prioby_*` names, folder layout, end-to-end test (2026-12-17, IMPLEMENTATION.md Step 22; plan D28–D30)
+
+**compare.mjs split into parts** (`parcaClient`, `collect`, `compare`) so the page uses the same code. Old and new script, same fixed windows, lab Parca: `tm-go-plain` markdown and JSON identical. `tm-node-sdk`: the old script against itself, four runs on one past window: identical totals, waits, container IDs and wait rows, but different CPU rows each time. Parca returns different names for some Node.js CPU frames from one query to the next (`err`, `parserOnHeadersComplete` in one run, `el0t_64_sync_handler` in the next, same totals). Not caused by the split; not investigated further.
+
+**Parca's URL for a function filter** (v0.30.1 source, `ui/packages/shared/profile/src/ProfileView/components/ProfileFilters/useProfileFiltersUrlState.ts`): `profile_filters=s:fn:=:<encoded name>` (stack filter, function name, equal). Verified in a browser (e2e S12): the link opens Parca with `prioby_net:net_wait` preselected.
+
+**Collector `/status`** on the `-metrics` port: JSON with version, node, the start-up checks (ok, warn, fail), traces, write counters, pending and dropped windows, last write. Go test `TestStatusJSON`.
+
+**End-to-end test** (`tests/e2e/run.mjs`, 14 scenarios, Docker Desktop, Linux 7.0.14 arm64):
+
+- First run `tests/e2e/results/e2e-2026-12-17T05-37-18-505Z.json`: 11 pass, 3 fail. S4: my scenario wrongly expected `main.getShippingQuote` by name in Go (Go's HTTP client waits on its own goroutine; a documented limit). S10: compared the CPU tables of the CLI and the page exactly, but the agent keeps sampling the idle app between the two queries; now waits and the gate are compared exactly and CPU per call within 2%. **S13 found a bug:** the page's Hosts view failed (502) while Parca was down, which is when the collectors' pending windows matter. Fixed: Parca's part is optional, with a message (UI test "hosts with Parca down").
+- Second run `tests/e2e/results/e2e-2026-12-17T05-44-50-436Z.json`: **14 of 14 pass.** Prioby against the apps' own timings:
+
+| Scenario | Prioby | App |
+|---|---|---|
+| S4 `main.listProducts`, ms per database call | 31.16 (543 calls) | 31.45 (544) |
+| S5 `main.saveReceiptSync` fsyncs; ms per fsync | 543; 1.63 | 543 calls; 1.73 per whole call |
+| S7 `main.scoreOrders` calls (`-calls`); CPU ms per call (agent) | 544; 24.09 | 543; 24.12 |
+| S8 Node.js SDK: async `listProducts`; `getShippingQuote`, ms per call | 32.84 (621); 62.32 (620) | 32.96 (621); 62.59 (620) |
+| S9 build 2.0 (`CPU_ITERS` doubled): `scoreOrders` CPU per call | 24.1 → 46.4 ms, gate fails | — |
+| S13 Parca stopped 40 s | 4 windows pending, 5 write errors, 0 dropped; 239 fsyncs stored inside the outage window | — |
+
+- S9: the 20% gate also named `main.saveReceiptSync` (fsync 1.63 → 1.98 ms per call, +21%) with unchanged code. Disk flush times move by about 20% between runs here, as before (compare.md). The scenario's claim is now "an unchanged database call stays within 20%", not "only the slowed function".
+
+**Rename to `prioby_*`, lab check**: lab collector rebuilt, judge `fw-2026-12-17T05-55-47-479Z.json` (go-plain, java-plain, python-plain): every Prioby cell has the same verdict as `fw-2026-12-17T05-10-27-028Z.json`; fsync counts 843/844 (Java), 797/797 (Python). Stock Parca's sampled cells moved (Python disk, net, async: p→y, n→p), as in earlier runs.

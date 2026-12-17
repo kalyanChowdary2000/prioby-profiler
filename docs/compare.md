@@ -1,6 +1,6 @@
 # Compare two deploys
 
-`collector/scripts/compare.mjs` puts one app's two builds side by side, per function: CPU, share of the app's CPU, waits on the database, other services and the disk, time per call, and with the SDKs async waits and memory. It reads your Parca server; it needs Node 18 or newer and no packages, so you can copy the one file anywhere (`curl -O https://raw.githubusercontent.com/kalyanChowdary2000/prioby-profiler/main/collector/scripts/compare.mjs`).
+`tools/compare/compare.mjs` puts one app's two builds side by side, per function: CPU, share of the app's CPU, waits on the database, other services and the disk, time per call, and with the SDKs async waits and memory. It reads your Parca server; it needs Node 18 or newer and no packages, so you can copy the one file anywhere (`curl -O https://raw.githubusercontent.com/kalyanChowdary2000/prioby-profiler/main/tools/compare/compare.mjs`).
 
 ## 1. Label your builds
 

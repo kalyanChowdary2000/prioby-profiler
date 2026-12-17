@@ -4,15 +4,15 @@
 
 | Profile type | Written by | One sample is | Value types |
 |---|---|---|---|
-| `fireweave_net` | collector (`-net`) | one outgoing TCP round: the app sends, then the time until the last reply arrives | `net_wait` (nanoseconds), `calls` (count) |
-| `fireweave_fsync` | collector (`-fsync`) | one `fsync`, `fdatasync` or `msync` | `fsync_wait` (nanoseconds), `calls` (count) |
+| `prioby_net` | collector (`-net`) | one outgoing TCP round: the app sends, then the time until the last reply arrives | `net_wait` (nanoseconds), `calls` (count) |
+| `prioby_fsync` | collector (`-fsync`) | one `fsync`, `fdatasync` or `msync` | `fsync_wait` (nanoseconds), `calls` (count) |
 | `prioby_calls` | collector (`-calls`) | calls of a function you named | `calls` (count) |
 | `prioby_async` | SDKs | one async database or HTTP call, from its start to its end, under the function that started it | `async_wait` (nanoseconds), `calls` (count) |
 | `prioby_memory` | SDKs | the runtime's own memory sample | `inuse_space` (live bytes) or `alloc_space` (allocated bytes) |
-| `fireweave_ping` | collector (`-ping`) | the health check's tiny test profile; ignore it | |
+| `prioby_ping` | collector (`-ping`) | the health check's tiny test profile; ignore it | |
 | `parca_agent` … | stock Parca agent | CPU samples, and off-CPU (wall-clock) samples | |
 
-The collector's types start with `fireweave_` for historical reasons and will not be renamed; the newer ones start with `prioby_`.
+Every type starts with `prioby_`. Collectors built before 0.1.0 wrote the first two as `fireweave_net` and `fireweave_fsync`; data stored under those names stays under them.
 
 ## Exact, not sampled
 
@@ -22,8 +22,8 @@ The stock agent's CPU profile is sampled (19 times a second by default), so smal
 
 ## What a "call" is
 
-- **`fireweave_net`**: one round on one TCP connection, from the first byte the app sends to the last reply before it sends again. One SQL query on a pooled connection is usually one round; a query that streams a large result is still one round. HTTP/2, gRPC and pipelined Redis, which overlap requests on one connection, have not been tested: overlapping requests may be counted as one round charged to the first sender.
-- **`fireweave_fsync`**: one flush system call. The counts were exact in every lab language (Go: 2,184 of 2,185).
+- **`prioby_net`**: one round on one TCP connection, from the first byte the app sends to the last reply before it sends again. One SQL query on a pooled connection is usually one round; a query that streams a large result is still one round. HTTP/2, gRPC and pipelined Redis, which overlap requests on one connection, have not been tested: overlapping requests may be counted as one round charged to the first sender.
+- **`prioby_fsync`**: one flush system call. The counts were exact in every lab language (Go: 2,184 of 2,185).
 - **`prioby_calls`**: one entry into the function.
 - **`prioby_async`**: one call of a hooked library function (a `pg` query, a `fetch`).
 

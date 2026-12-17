@@ -2,10 +2,15 @@
 
 ## v1.0.0 — not released yet
 
+- **The Prioby page** (`ui/`, image `prioby-ui`, http://localhost:7171 with the Compose file): apps with their database, network and disk waits; one app's functions with calls and time per call, linked to their flame graphs in Parca; compare two builds with the gate of `compare.mjs`; SDK data; each host's collector status and checks ([docs/ui.md](docs/ui.md)). Reads Parca's query API; Parca is not changed.
+- Collector `-metrics` also serves `/status` (JSON: version, node, start-up checks, write counters) for the page.
+- **Renamed profile types:** `fireweave_net` → `prioby_net`, `fireweave_fsync` → `prioby_fsync`, `fireweave_ping` → `prioby_ping`. Data written before keeps the old names ([upgrade](docs/upgrade.md)).
+- Moved: `compare.mjs` to `tools/compare/`; plan, implementation log, NOTES and release readiness to `docs/project/`; the SDK spec to `docs/sdk/spec.md`.
+- End-to-end test on one Docker host, 14 scenarios ([tests/e2e/](tests/e2e/README.md)); link check and UI tests in CI.
 - Opt-in SDKs for Node and Bun, Python, Ruby, Java and .NET (`sdk/`, [docs/sdk/](docs/sdk/README.md)): the function behind async DB and HTTP calls (`prioby_async`) and memory by stack (`prioby_memory`). Off unless `PRIOBY_SDK_ENABLED=1`. Not published to package registries yet.
 - Lab judge scores the SDKs; results page has an SDK table with the cost per language.
 - One-command install (`deploy/compose.yml`): the stock agent, already set up, plus the collector, with an optional Parca server to try it on one machine.
-- `-calls`: counts calls of named native functions (`prioby_calls`, kernel ≥ 6.6). `collector/scripts/compare.mjs`: two time windows of one app, per function (CPU, waits per call, CPU per call). Agent labels `container_id` and `version`.
+- `-calls`: counts calls of named native functions (`prioby_calls`, kernel ≥ 6.6). `tools/compare/compare.mjs`: two time windows of one app, per function (CPU, waits per call, CPU per call). Agent labels `container_id` and `version`.
 - Collector: `-check` host report, and the same checks at start with a clear `FAIL` line; `node`, `container`, `version` labels (Kubernetes: `namespace`, `pod`) from the Docker socket or the Kubernetes API (`-meta`); failed writes kept and resent (5 minutes); `-metrics`; exit 1 when the tracer stops; flag validation; `PRIOBY_TOKEN` bearer token; CA certificates, licenses and OCI labels in the image.
 - Kubernetes manifests (`deploy/kubernetes/`), demo app (`deploy/demo/`), try-it server on 127.0.0.1.
 - compare: by version (`--a version=…`), no npm install, SDK data, `--match`, `--fail-over` CI gate.
@@ -16,7 +21,7 @@
 
 First release: the eBPF collector next to stock Parca.
 
-- `prioby` collector: names the function behind database and network waits (`fireweave_net`, timed per outgoing TCP round, per destination port) and disk waits (`fireweave_fsync`, exact fsync counts), using the OTel eBPF profiler's unwinders for Java, .NET, Python, Node, Ruby, Go, Rust and C.
+- `prioby` collector: names the function behind database and network waits (`prioby_net`, timed per outgoing TCP round, per destination port) and disk waits (`prioby_fsync`, exact fsync counts), using the OTel eBPF profiler's unwinders for Java, .NET, Python, Node, Ruby, Go, Rust and C.
 - Ruby 3.3 on arm64 named (patched profiler in `third_party/`, `during_gc` offset).
 - Images for linux/arm64 and linux/amd64 (amd64 not yet run on an x86 kernel); `-version` flag.
 - Health check (`-ping`), capability check at start-up, frame-type counter in the log.

@@ -24,10 +24,11 @@ docker compose -f deploy/compose.yml --profile parca up -d
 PARCA=10.0.0.5:7070 docker compose -f deploy/compose.yml up -d
 ```
 
-The first run builds the image (a few minutes). This starts two containers on the server:
+The first run builds the image (a few minutes). This starts three containers on the server:
 
 - **parca-agent**: the stock Parca agent (v0.52.1). It records what uses the CPU and uploads what Parca needs to name compiled code. Already set up with off-CPU recording at 0.1 and the labels the compare script needs (`container`, `container_id`, `version`; `deploy/parca-agent.yaml`). If this server already runs a `parca-agent`, stop it first: one is enough.
 - **prioby**: the collector. It records database, network and disk waits with the function that caused them.
+- **ui**: the Prioby page, http://localhost:7171 (`UI_PORT`): each app's slow functions with time per call, compare two builds, SDK data, each host's status ([ui.md](ui.md)). It only reads from Parca.
 
 Optional settings go in front of the command, like `PARCA` above:
 
@@ -41,8 +42,10 @@ Optional settings go in front of the command, like `PARCA` above:
 | `PARCA_PORT` | `7070` | web page port of the `--profile parca` server |
 | `PARCA_BIND` | `127.0.0.1` | address that port listens on; `0.0.0.0` opens it to the network (it has no login) |
 | `PRIOBY_TOKEN` | none | sent as `Authorization: Bearer <token>` with every write, for a proxy in front of Parca |
+| `UI_PORT` | `7171` | port of the Prioby page (on `PARCA_BIND`) |
+| `PARCA_LINK` | `http://localhost:PARCA_PORT` | Parca's address as your browser reaches it, for the page's links to flame graphs |
 
-**Check it:** `docker compose -f deploy/compose.yml ps` shows `prioby` as `healthy` within a minute: it has written a test profile to Parca. `docker compose -f deploy/compose.yml exec prioby /prioby -check -server http://${PARCA:-parca:7070}` prints what this host supports (kernel, BTF, capabilities, the Parca server, container labels) with `ok`, `warn` or `FAIL` per line. In Parca, the profile types `fireweave_net` and `fireweave_fsync` appear 10 s after your apps do network or disk work, next to the agent's CPU profiles.
+**Check it:** `docker compose -f deploy/compose.yml ps` shows `prioby` as `healthy` within a minute: it has written a test profile to Parca. `docker compose -f deploy/compose.yml exec prioby /prioby -check -server http://${PARCA:-parca:7070}` prints what this host supports (kernel, BTF, capabilities, the Parca server, container labels) with `ok`, `warn` or `FAIL` per line. In Parca, the profile types `prioby_net` and `prioby_fsync` appear 10 s after your apps do network or disk work, next to the agent's CPU profiles.
 
 **Remove:** `docker compose -f deploy/compose.yml --profile parca down`. Profiles already written stay in your own Parca server; the `--profile parca` server loses them.
 
@@ -50,9 +53,9 @@ Both the agent and prioby label profiles with `node`, `container` (the container
 
 ### Agent settings, measured
 
-Off-CPU at 0.1 named the same functions as at 1 for about a quarter of the agent CPU (agent CPU median 2.2% of one core vs 8.2% at 1; Java and Rust, 6 of 6 functions named at both; [NOTES](NOTES.md), section "Sampling test"). Parca's own wait values are then about 10% of the real time. The lab's scoring runs use 1.
+Off-CPU at 0.1 named the same functions as at 1 for about a quarter of the agent CPU (agent CPU median 2.2% of one core vs 8.2% at 1; Java and Rust, 6 of 6 functions named at both; [NOTES](project/NOTES.md), section "Sampling test"). Parca's own wait values are then about 10% of the real time. The lab's scoring runs use 1.
 
-CPU sampling: 19 Hz, the agent's default, is what we tested most. 100 Hz gives about 5× the samples for about 28% more agent memory and the same median CPU ([NOTES](NOTES.md), section "P11"). 1000 Hz used 3.4× the memory; use it only for short investigations.
+CPU sampling: 19 Hz, the agent's default, is what we tested most. 100 Hz gives about 5× the samples for about 28% more agent memory and the same median CPU ([NOTES](project/NOTES.md), section "P11"). 1000 Hz used 3.4× the memory; use it only for short investigations.
 
 ## Install without Compose
 
@@ -73,22 +76,22 @@ docker run -d --name prioby --restart unless-stopped \
 
 If the Parca server runs in Docker on the same host, add `--network <its network>` and use its container name in `-server`. Once published, the image will be `ghcr.io/kalyanchowdary2000/prioby:v0.1.0`.
 
-Check: `docker exec prioby /prioby -check -server http://<parca-host>:7070`, then `docker logs prioby` shows `probe fsync_wait attached` and `probe net_wait attached`, then every 60 s a `frames (...)` line. A frame type whose frames are all unnamed (`total/unnamed` equal), other than `native`, means its runtime is not being walked. Health check (writes one tiny `fireweave_ping` profile): `docker exec prioby /prioby -server http://<parca-host>:7070 -ping`.
+Check: `docker exec prioby /prioby -check -server http://<parca-host>:7070`, then `docker logs prioby` shows `probe fsync_wait attached` and `probe net_wait attached`, then every 60 s a `frames (...)` line. A frame type whose frames are all unnamed (`total/unnamed` equal), other than `native`, means its runtime is not being walked. Health check (writes one tiny `prioby_ping` profile): `docker exec prioby /prioby -server http://<parca-host>:7070 -ping`.
 
 ## Flags
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `-server` | `http://parca:7070` | Parca server base URL |
-| `-fsync` | off | fsync probe → `fireweave_fsync` |
-| `-net` | off | outgoing-TCP round probe → `fireweave_net` |
+| `-fsync` | off | fsync probe → `prioby_fsync` |
+| `-net` | off | outgoing-TCP round probe → `prioby_net` |
 | `-calls` | off | count calls of these native functions → `prioby_calls` (see below) |
 | `-flush` | `10s` | how often profiles are written (1s to 10m) |
 | `-node` | env `NODE_NAME`, else the host name | `node` label on every profile |
 | `-meta` | `auto` | where container names come from: `docker` (the Docker socket), `kubernetes` (the API, this node's pods), `off`; `auto` picks Kubernetes inside a pod, else Docker if its socket is mounted |
-| `-metrics` | off | serve operator metrics on this address, e.g. `:9464` (`/metrics`, Prometheus format) |
+| `-metrics` | off | serve operator metrics on this address, e.g. `:9464`: `/metrics` (Prometheus format) and `/status` (JSON for the Prioby page: version, node, the start-up checks, write counters). The Compose file and the Kubernetes manifest turn it on; the port is not published outside the container network |
 | `-check` | off | print what this host supports and exit: 0 ready, 1 something required is missing |
-| `-ping` | off | write one `fireweave_ping` profile and exit |
+| `-ping` | off | write one `prioby_ping` profile and exit |
 | `-version` | off | print the version and exit |
 
 Environment: `PRIOBY_TOKEN` is sent as a bearer token with every write. `SSL_CERT_FILE` points at your own CA for an `https://` server (the image carries the public CAs).
@@ -105,7 +108,7 @@ Operator metrics (`-metrics`): `prioby_traces_total`, `prioby_net_unjoined_total
 - a symbol table in the binary: Go built with `-ldflags=-s` and stripped binaries have none;
 - a function that is not inlined everywhere: a Rust release build often inlines small functions (in the lab, `score_orders` has no symbol). `#[inline(never)]` on the function should keep its symbol (not tested here).
 
-Each call costs one trap into the kernel. In the lab, counting a 9 ms Go function at about 800 calls per second cost nothing measurable ([NOTES](NOTES.md), section "P3"); the cost for functions called far more often was not measured. The compare script shows CPU per call for counted functions. A name no running program has yet is logged once at start; counting starts when a program with it starts.
+Each call costs one trap into the kernel. In the lab, counting a 9 ms Go function at about 800 calls per second cost nothing measurable ([NOTES](project/NOTES.md), section "P3"); the cost for functions called far more often was not measured. The compare script shows CPU per call for counted functions. A name no running program has yet is logged once at start; counting starts when a program with it starts.
 
 ## Limits
 
@@ -123,10 +126,10 @@ Fixed sizes in this version. Past them data is lost, not memory: none of them gr
 
 ## Compare two builds (optional)
 
-`collector/scripts/compare.mjs` compares one app's two builds per function (CPU, waits, time per call), and can fail a CI/CD step when a function got slower. It needs Node 18 or newer and nothing else. Label your builds with `org.opencontainers.image.version`, then:
+`tools/compare/compare.mjs` compares one app's two builds per function (CPU, waits, time per call), and can fail a CI/CD step when a function got slower. It needs Node 18 or newer and nothing else. Label your builds with `org.opencontainers.image.version`, then:
 
 ```sh
-node collector/scripts/compare.mjs --container shop --a version=1.4.1 --b version=1.4.2 --since 6h --match 'shop'
+node tools/compare/compare.mjs --container shop --a version=1.4.1 --b version=1.4.2 --since 6h --match 'shop'
 ```
 
 Guide: [compare.md](compare.md).
@@ -141,4 +144,4 @@ The stock agent and Parca keep running. The profiles already written stay in Par
 
 ## What you get
 
-See the support matrix in the [README](../README.md#support). The profile-type names start with `fireweave_` for historical reasons; they will not be renamed.
+See the support matrix in the [README](../README.md#support). Every profile type starts with `prioby_` (collectors before 0.1.0 wrote `fireweave_net`, `fireweave_fsync` and `fireweave_ping`; see [upgrade.md](upgrade.md)).

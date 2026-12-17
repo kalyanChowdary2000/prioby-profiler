@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Prioby SDK for Ruby (docs/sdk-spec.md).
+# Prioby SDK for Ruby (docs/sdk/spec.md).
 # Load with `ruby -rprioby app.rb` (RUBYLIB pointing at this lib/). Does nothing unless PRIOBY_SDK_ENABLED=1.
 # Never stops the app: every failure of the SDK is rescued and logged (at most once a minute).
 # Reports to Parca's WriteRaw, like the collector:

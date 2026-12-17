@@ -36,7 +36,7 @@ func TestWriteRawTokenAndLabels(t *testing.T) {
 		json.Unmarshal(b, &body)
 	}))
 	defer srv.Close()
-	ss := window("fireweave_net")
+	ss := window("prioby_net")
 	addLabels(context.Background(), ss, "n1", nil)
 	if err := writeRaw(context.Background(), srv.URL, "tok", ss); err != nil {
 		t.Fatal(err)
@@ -48,7 +48,7 @@ func TestWriteRawTokenAndLabels(t *testing.T) {
 	for _, l := range body.Series[0].Labels.Labels {
 		names = append(names, l.Name+"="+l.Value)
 	}
-	if got := strings.Join(names, ","); got != "__name__=fireweave_net,comm=app,container_id=abc,node=n1,pid=7" {
+	if got := strings.Join(names, ","); got != "__name__=prioby_net,comm=app,container_id=abc,node=n1,pid=7" {
 		t.Errorf("labels %s", got)
 	}
 	if err := writeRaw(context.Background(), srv.URL, "", ss); err != nil || auth != "" {
@@ -101,5 +101,28 @@ func TestMetricsText(t *testing.T) {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, b.String())
 		}
+	}
+}
+
+func TestStatusJSON(t *testing.T) {
+	m := &metrics{traces: func() uint64 { return 12 }, unjoined: func() uint64 { return 3 }, node: "n1",
+		checks: []check{{name: "BTF", ok: true}, {name: "arch", detail: "tested on arm64 only"}, {name: "tracefs", detail: "mount it", fatal: true}}}
+	m.windowsDropped.Add(4)
+	var b strings.Builder
+	if err := m.status(&b); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Node           string
+		WindowsDropped uint64
+		Traces         uint64
+		Checks         []struct{ Name, Status, Detail string }
+	}
+	if err := json.Unmarshal([]byte(b.String()), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Node != "n1" || got.WindowsDropped != 4 || got.Traces != 12 || len(got.Checks) != 3 ||
+		got.Checks[0].Status != "ok" || got.Checks[1].Status != "warn" || got.Checks[2].Status != "fail" || got.Checks[2].Detail != "mount it" {
+		t.Errorf("status: %s", b.String())
 	}
 }

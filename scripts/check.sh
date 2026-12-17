@@ -1,6 +1,6 @@
 #!/bin/sh
 # The local equivalent of CI (.github/workflows/ci.yml). Run from anywhere: sh scripts/check.sh [collector|sdks|config]...
-# No argument runs all three. Stops at the first failure.
+# No argument runs all three. The end-to-end test on a Docker host is separate: node tests/e2e/run.mjs (tests/e2e/README.md). Stops at the first failure.
 # Needs: Docker (with Compose), Node >= 20, Python >= 3.11. Ruby >= 3.1, or Docker runs the Ruby check.
 set -eu
 cd "$(dirname "$0")/.."
@@ -35,8 +35,11 @@ config() {
   step "compose file" docker compose -f deploy/compose.yml config -q
   step "compose file, --profile parca" docker compose -f deploy/compose.yml --profile parca config -q
   step "demo compose file" docker compose -f deploy/demo/compose.yml config -q
-  for f in collector/scripts/*.mjs lab/tool-matrix/*.mjs; do step "node --check $f" node --check "$f"; done
-  step "compare.mjs pprof decoder test" node --test collector/scripts/compare.test.mjs
+  for f in tools/compare/*.mjs ui/*.mjs scripts/*.mjs tests/e2e/*.mjs lab/tool-matrix/*.mjs; do step "node --check $f" node --check "$f"; done
+  step "compare.mjs pprof decoder test" node --test tools/compare/compare.test.mjs
+  step "Prioby UI server test (fake Parca)" node --test ui/server.test.mjs
+  step "UI image" docker build -q -f ui/Dockerfile -t prioby-ui:check .
+  step "relative links in the docs" node scripts/check-links.mjs
 }
 
 [ $# -eq 0 ] && set -- collector sdks config

@@ -1,6 +1,6 @@
 # prioby (the collector) next to a stock Parca server + agent (here: the lab/parca compose project, parca-lab).
-#   docker compose -f deploy/compose.lab.yml up -d --build     # deploy
-#   docker compose -f deploy/compose.lab.yml down              # rollback: stock Parca keeps running
+#   docker compose -f lab/compose.yml up -d --build     # deploy
+#   docker compose -f lab/compose.yml down              # rollback: stock Parca keeps running
 # Minimum privileges, tested on kernel 7.0 (Docker Desktop): no --privileged and no CAP_SYS_ADMIN.
 # Needs kernel 5.10 or newer (the profiler's own minimum); all these capabilities exist there.
 name: prioby-lab # not "prioby": that is deploy/compose.yml, and `down` on one would remove the other's containers
@@ -10,7 +10,7 @@ services:
     image: prioby
     container_name: prioby
     command: ["-server", "http://parca:7070", "-fsync", "-net", "-calls=${PRIOBY_CALLS:-}", "-metrics", ":9464"] # -calls: native functions to count (P3), empty = off
-    environment: { NODE_NAME: "${NODE_NAME:-docker-desktop}" } # same node label as the lab agent (lab/parca/compose.yml)
+    environment: { NODE_NAME: "${NODE_NAME:-docker-desktop}" } # same node label as the lab agent (lab/parca/docker-compose.yml)
     pid: host       # sees every process on the host, like parca-agent
     cgroup: host    # container IDs come from /proc/<pid>/cgroup
     # SYSLOG: kallsyms addresses. CHECKPOINT_RESTORE: /proc/<pid>/map_files, without which the
@@ -21,7 +21,7 @@ services:
       - /sys/fs/cgroup:/sys/fs/cgroup:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro # container name and version labels (-meta auto)
     restart: unless-stopped
-    healthcheck: # writes one tiny fireweave_ping profile: proves the Parca write path works
+    healthcheck: # writes one tiny prioby_ping profile: proves the Parca write path works
       test: ["CMD", "/prioby", "-server", "http://parca:7070", "-ping"]
       interval: 5m
       timeout: 30s

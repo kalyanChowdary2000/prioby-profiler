@@ -8,7 +8,7 @@ How to execute [plan.md](plan.md): the order, the concrete tasks with the files 
 
 Written 2026-12-16 against `prioby-profiler` `3972f88` and `ebpf.git` `308dfa9`; revised the same day after Step 1 (`71e27d8`) for D18–D22. Estimates are rough working days for one person, not measurements.
 
-`OLD` = `~/Projects/fireweave/research/profiling-lab/basic_test` (the lab before Step 1; kept until removed by hand). Paths without a prefix are relative to the `prioby-profiler` root.
+`OLD` = the earlier, unpublished lab (the lab before Step 1; kept until removed by hand). Paths without a prefix are relative to the `prioby-profiler` root.
 
 ---
 
@@ -18,7 +18,7 @@ Written 2026-12-16 against `prioby-profiler` `3972f88` and `ebpf.git` `308dfa9`;
 |---|---|---|
 | P0 | Done | D16; pins in NOTES Phase 0 |
 | Step 1 (consolidation) | **Done**, not pushed (`a611775`, `71e27d8`) | Check passed: `npm ci`; image build incl. `go generate` + `go test`; `fetch-upstream.sh` at the pins; `fw-judge.mjs --targets go-plain,python-plain` gave the same 24 verdicts as `fw-2026-12-16T08-53-55-742Z.json` (`results/fw-checks/consolidation-check-2026-12-16.json`) |
-| P1 | Items 1–5 verified in review; item 6 not done | `replace` matches parca-agent; both `.bpf.c` have `SEC("license") = "GPL"`; types `fireweave_net/fsync/ping` (`main.go:72,92`); `hasCap` (`main.go:87`); `int ret` in `recv_exit` (`net.bpf.c:153`); `tcp_close` deletes (`net.bpf.c:179`) |
+| P1 | Items 1–5 verified in review; item 6 not done | `replace` matches parca-agent; both `.bpf.c` have `SEC("license") = "GPL"`; types `fireweave_net/fsync/ping (renamed prioby_* in D28)` (`main.go:72,92`); `hasCap` (`main.go:87`); `int ret` in `recv_exit` (`net.bpf.c:153`); `tcp_close` deletes (`net.bpf.c:179`) |
 | P4 | Half done | `SkipNativeResume` at `main.go:98` (`ebpf.git` `561bd4a`) |
 | P9 | Docker Desktop only | NOTES Phase 9 |
 | Later phases | See each step's **Done** line in §3 | — |
@@ -42,7 +42,7 @@ Written 2026-12-16 against `prioby-profiler` `3972f88` and `ebpf.git` `308dfa9`;
 
 | # | Blocker | Blocks | State |
 |---|---|---|---|
-| B1 | Push access to `kalyanChowdary2000` repos | every push | **Resolved**: `gh` active account is `kalyanChowdary2000`. Plain `git push` may still use the keychain login of `kalyan-fireweave` |
+| B1 | Push access to `kalyanChowdary2000` repos | every push | **Resolved**: `gh` active account is `kalyanChowdary2000`. Plain `git push` may still use another keychain login |
 | B3 | License for our Go code and the lab | Step 5 | **Decided: D26** (Apache-2.0; eBPF C GPL-2.0) |
 | B4 | Image registry and name; keep binary name `fwcollector`? | Step 5 | **Decided: D27** (`ghcr.io/kalyanchowdary2000/prioby`; binary `prioby`, renamed in Step 1b) |
 | B5 | "Prioby" name check | publishing | Open, owner searches |
@@ -52,7 +52,7 @@ Written 2026-12-16 against `prioby-profiler` `3972f88` and `ebpf.git` `308dfa9`;
 | B9 | D22 open items (plan §3.2): Go network, real async Rust network, Bun CPU/disk names, Bun memory. Add Go/Rust SDKs, unblock P5, or amend D22 | v1.0 scope | **Decided: D23** (no layer planned; no Go/Rust SDK; P5 stays blocked) |
 | B10 | `lab/coroot` after D21: keep as frozen config or delete | Step 1b | **Decided: D24** (delete `lab/coroot/`, keep the frozen results) |
 | B11 | Pyroscope SDK code in the 8 apps: leave dormant (no baseline change) or strip it (rerun the baseline) | Step 1b | **Decided: D25** (dormant for v0.1.0; README line; clean up in v1.1) |
-| B12 | SDKs: build new or wrap existing open-source SDKs | Step 10 (P12) | Evidence in `docs/sdk-spec.md` §7: Parca has no Pyroscope `/ingest`, so the Pyroscope SDKs cannot be repointed; no engine reports the initiating function of an async call. **Proposed:** build; reuse each runtime's heap profiler for memory. Owner review |
+| B12 | SDKs: build new or wrap existing open-source SDKs | Step 10 (P12) | Evidence in `docs/sdk/spec.md` §7: Parca has no Pyroscope `/ingest`, so the Pyroscope SDKs cannot be repointed; no engine reports the initiating function of an async call. **Proposed:** build; reuse each runtime's heap profiler for memory. Owner review |
 
 (The separate fork repo that P4 used to need is gone: D17 vendors the patch in `third_party/`.)
 
@@ -101,7 +101,7 @@ If decided: P5 Bun names (not estimated), Go/Rust SDKs (B9)
 
 Kept as the record of what was done. Differences from the list below: `OLD/pyroscope-lab` was **not** moved (D21), and `pyroscope.jar` is not fetched by `scripts/fetch-upstream.sh`. Item 10 is still open.
 
-1. **Collector with history:** in `OLD/Fireweave_ebpf`, `git subtree split -P companion -b collector-split`; in `prioby-profiler`, `git subtree add --prefix collector OLD/Fireweave_ebpf collector-split`.
+1. **Collector with history:** in `OLD/ebpf`, `git subtree split -P companion -b collector-split`; in `prioby-profiler`, `git subtree add --prefix collector OLD/ebpf collector-split`.
 2. **Docs:** copy `NOTES.md`, `architecture.html` → `docs/` (one commit; message cites `ebpf.git` `308dfa9`, where their history stays).
 3. **Lab:**
    - `OLD/research/tool-matrix-lab` → `lab/tool-matrix/`; `OLD/research/tools-by-language.html` → `lab/` (`build-table.mjs` writes `../tools-by-language.html`, which still resolves).
@@ -111,11 +111,11 @@ Kept as the record of what was done. Differences from the list below: `OLD/pyros
 5. **Collector paths:**
    - `collector/go.mod:1` → `github.com/kalyanChowdary2000/prioby-profiler/collector`.
    - `collector/Dockerfile`: build context = repo root (`COPY collector/...`), so P4's `third_party/` is in reach.
-   - `collector/compose.yml` → `deploy/compose.lab.yml`, `build: { context: .., dockerfile: collector/Dockerfile }`, still on the external `parca-lab_default` network (check the network name after moving `lab/parca`).
+   - `collector/compose.yml` → `lab/compose.yml`, `build: { context: .., dockerfile: collector/Dockerfile }`, still on the external `parca-lab_default` network (check the network name after moving `lab/parca`).
 6. **Fetch script and ignores:** `scripts/fetch-upstream.sh` clones parca, parca-agent and Parca's profiler fork at the pins into `upstream/`, and downloads `pyroscope.jar` at its recorded version. `.gitignore`: `upstream/`, `lab/node_modules/`, `lab/pyroscope/agent/pyroscope.jar`, the bpf2go outputs (from `ebpf.git`'s `.gitignore`).
 7. **Scrub before commit (D16):** remove the local home paths from the 14 result files, or leave the run logs out and keep only the `*.json` verdict files; re-grep for `/Users/`, tokens, hostnames. Keep every `fw-*.json` and `raw-*.json` that NOTES or the page cites.
 8. **Paths in docs:** NOTES (deploy/rollback commands, file references), `architecture.html`; plan.md already uses the target paths.
-9. **Check:** `npm ci` in `lab/`; `docker build -f collector/Dockerfile -t fwcollector .`; bring up `lab/parca`, the apps, `deploy/compose.lab.yml`; `node lab/tool-matrix/fw-judge.mjs --targets go-plain,python-plain` gives the same verdicts as `fw-2026-12-16T08-53-55-742Z.json`.
+9. **Check:** `npm ci` in `lab/`; `docker build -f collector/Dockerfile -t fwcollector .`; bring up `lab/parca`, the apps, `lab/compose.yml`; `node lab/tool-matrix/fw-judge.mjs --targets go-plain,python-plain` gives the same verdicts as `fw-2026-12-16T08-53-55-742Z.json`.
 10. **After the check:** commit `ebpf.git` a README that points to `prioby-profiler`, push, then archive `ebpf.git` on GitHub (owner action). Remove the `OLD` copies only when you are satisfied.
 - **Done when:** the step 9 check passes using only `prioby-profiler` + `upstream/`; nothing reads from `OLD`. **Passed** 2026-12-16.
 
@@ -132,7 +132,7 @@ As run: the port was checked against the newest saved `judge.mjs` results for th
 
 ### Step 2 — Finish P1 — **done** (NOTES "P1"; one stale comment path fixed, no tickets)
 
-- Write the P1 verification into `docs/NOTES.md`, quoting the lines in §1.
+- Write the P1 verification into `docs/project/NOTES.md`, quoting the lines in §1.
 - Item 6, registration points for a new profile type: `newAgg(...)` calls (`collector/main.go:72,92`), `traceReporter` fields, `agg.flush` labels (`collector/profile.go:161-166`), `writeRaw` (`collector/writer.go`); judges query types by name. The server accepts any type name (plan §6).
 - **Done when:** NOTES has all six items with file:line; no mismatch (or a ticket for each).
 
@@ -169,7 +169,7 @@ As built: third-party licenses are in `licenses/`, not `THIRD_PARTY/` (on macOS 
 | `CHANGELOG.md` | v0.1.0 |
 
 - Push the image (B4) with tags `v0.1.0` and the commit.
-- **Done when:** someone with no context follows `docs/install.md` against their own Parca server and sees `fireweave_net` / `fireweave_fsync` (plan P10 gate).
+- **Done when:** someone with no context follows `docs/install.md` against their own Parca server and sees `prioby_net` / `prioby_fsync` (plan P10 gate).
 
 ### Step 6 — P9 real nodes — **open**: needs an arm64 and an x86_64 node with kernels other than 7.0 (not available in this lab)
 
@@ -197,9 +197,9 @@ As built: third-party licenses are in `licenses/`, not `THIRD_PARTY/` (on macOS 
 - Pick the default and the opt-in tier; write them into `docs/install.md` and plan §4.4.
 - **Done when:** plan P11 gate.
 
-### Step 10 — P12 SDK spec — **drafted** (`docs/sdk-spec.md`); gate "spec reviewed" waits for the owner
+### Step 10 — P12 SDK spec — **drafted** (`docs/sdk/spec.md`); gate "spec reviewed" waits for the owner
 
-- `docs/sdk-spec.md` per plan P12: WriteRaw JSON, `prioby_async` / `prioby_memory` / `prioby_calls`, labels incl. `version`, `PRIOBY_SDK_ENABLED`, no overlap with the eBPF-only signals.
+- `docs/sdk/spec.md` per plan P12: WriteRaw JSON, `prioby_async` / `prioby_memory` / `prioby_calls`, labels incl. `version`, `PRIOBY_SDK_ENABLED`, no overlap with the eBPF-only signals.
 - Decide B12 first: look at what the Pyroscope SDKs already in the apps do and under which license; whether Parca can ingest their output directly is not known — check before deciding.
 - **Done when:** spec reviewed; B12 recorded as a decision in plan §7.
 
@@ -209,7 +209,7 @@ One step per language, in this order: Node (P13), Python (P14), Ruby (P15), Java
 
 - Code in `sdk/<language>/`; per-package license (B3).
 - Activation line added to that language's lab app **behind `PRIOBY_SDK_ENABLED`**, default off, so the L1 baseline does not change.
-- Run the plan P13–P18 prompt: async DB/HTTP functions named in Parca with the SDK on; `fireweave_net` / `fireweave_fsync` cells unchanged; request rate SDK off vs on.
+- Run the plan P13–P18 prompt: async DB/HTTP functions named in Parca with the SDK on; `prioby_net` / `prioby_fsync` cells unchanged; request rate SDK off vs on.
 - Bun (P18): check JavaScriptCore heap access first; if not possible, Bun memory stays a D22 open item.
 - **Done when:** the plan P13–P18 gate for that language.
 - **All six done** (NOTES P13–P18; results page section "SDKs"). Still open: more clients than the ones hooked, call counts (spec §6), and a re-check once the spec is reviewed.
@@ -229,8 +229,8 @@ One step per language, in this order: Node (P13), Python (P14), Ruby (P15), Java
 ### Step 19 — P2 compare script (v1.1; 2.5 d)
 
 - Task 1 first: labels on an agent profile and a collector profile; how the app's build version gets in (plan §5.4; an SDK's `version` label is the clean source once L3 exists). If impossible without patching the agent, stop and record it.
-- `collector/scripts/compare.mjs`: reuse the query code in `lab/tool-matrix/fw-judge.mjs` (`parcaCall`, CPU and wallclock types, ported in Step 1b) and its `docker inspect` name→id mapping (`fw-judge.mjs:90`). Outputs CPU ns (A), share of app CPU (C), calls / wait ns / ns per call (B1); markdown + JSON in `results/`.
-- **Done (2026-12-16):** no profile had a version label. Two relabel rules on the stock agent (no patch) add `container_id` and `version` (from the container's `org.opencontainers.image.version`); `collector/scripts/compare.mjs` prints A, C and B1 per function for two windows (tm-rust `v1-a` vs `v1-b`, NOTES "P2"). Install page section "Compare two builds".
+- `tools/compare/compare.mjs`: reuse the query code in `lab/tool-matrix/fw-judge.mjs` (`parcaCall`, CPU and wallclock types, ported in Step 1b) and its `docker inspect` name→id mapping (`fw-judge.mjs:90`). Outputs CPU ns (A), share of app CPU (C), calls / wait ns / ns per call (B1); markdown + JSON in `results/`.
+- **Done (2026-12-16):** no profile had a version label. Two relabel rules on the stock agent (no patch) add `container_id` and `version` (from the container's `org.opencontainers.image.version`); `tools/compare/compare.mjs` prints A, C and B1 per function for two windows (tm-rust `v1-a` vs `v1-b`, NOTES "P2"). Install page section "Compare two builds".
 - **Done when:** plan P2 gate.
 
 ### Step 20 — P3 uprobe call counter (v1.1; 4 d)
@@ -240,10 +240,15 @@ One step per language, in this order: Node (P13), Python (P14), Ruby (P15), Java
 - **Done (2026-12-16), gate partly met:** `collector/bpf/calls.bpf.c` + `collector/calls.go`, flag `-calls` (default off), type `prioby_calls`; compare script prints CPU per call (B2). Go: counts equal `/stats`, `main.scoreOrders` 6.5 → 13.7 ms CPU per call for 2× work; cost within noise. **Rust `score_orders` has no symbol in the release build (inlined), so the gate's Rust item is not met** (owner: `#[inline(never)]` in the lab app, or accept Go). Needs kernel ≥ 6.6 (`uprobe_multi`; single uprobes needed `CAP_SYS_ADMIN`). NOTES "P3".
 - **Done when:** plan P3 gate.
 
-### Step 21 — release readiness (`docs/release-readiness.md`) — **done here; hardware, publishing and owner items open**
+### Step 21 — release readiness (`docs/project/release-readiness.md`) — **done here; hardware, publishing and owner items open**
 
-- **Done (2026-12-17):** collector `-check` and start-up checks, `node`/`container`/`version` labels (Docker socket or Kubernetes API), resend of failed windows, `-metrics`, exit 1 on tracer stop, flag validation, `PRIOBY_TOKEN`, licenses/CA/OCI labels in the image, pinned bases; Kubernetes manifests (kind: manifests, RBAC and API labels work; the profiler does not load on nested-PID nodes, stock agent too); compare by version with no npm install, SDK data and a `--fail-over` gate; SDK safety, startup line, fork, token/service, 0.1.0, licenses, more libraries, launch recipes; CI and release workflows; community files; guides and a demo app. Status per item: `docs/release-readiness.md` §12.
+- **Done (2026-12-17):** collector `-check` and start-up checks, `node`/`container`/`version` labels (Docker socket or Kubernetes API), resend of failed windows, `-metrics`, exit 1 on tracer stop, flag validation, `PRIOBY_TOKEN`, licenses/CA/OCI labels in the image, pinned bases; Kubernetes manifests (kind: manifests, RBAC and API labels work; the profiler does not load on nested-PID nodes, stock agent too); compare by version with no npm install, SDK data and a `--fail-over` gate; SDK safety, startup line, fork, token/service, 0.1.0, licenses, more libraries, launch recipes; CI and release workflows; community files; guides and a demo app. Status per item: `docs/project/release-readiness.md` §12.
 - **Open:** Step 6 (real arm64/x86_64 nodes, LTS kernels, a real Kubernetes node), publishing (image, tag, SDK registries: accounts and the Step 6 gate), owner decisions (§8 of that page), GitHub settings.
+
+### Step 22 — the Prioby page, `prioby_*` names, folder layout, end-to-end test (plan D28–D30)
+
+- **Done (2026-12-17):** `ui/` (server, page, test, Dockerfile; Compose service `ui`, `deploy/kubernetes/ui.yaml`, release builds `prioby-ui`); collector `/status`; `compare.mjs` split into reusable parts and moved to `tools/compare/`; profile types `prioby_net`, `prioby_fsync`, `prioby_ping`; project records moved to `docs/project/`; `scripts/check-links.mjs`; `tests/e2e/` with 14 scenarios, 14 of 14 pass (docs/project/NOTES.md).
+- **Open:** the page on a real Kubernetes cluster (kind cannot run the profiler); the `prioby-ui` image is not published (Step 6 gate).
 
 ### If decided: P5 Bun names (not estimated), Go / Rust SDKs (B9)
 
@@ -254,6 +259,6 @@ P5 follows the plan.md prompt and builds on `third_party/` from Step 3; estimate
 ## 5. Working rules for each step
 
 - One step per session; paste plan §12 first.
-- Every step ends with a commit in `prioby-profiler`, the commit hash in `docs/NOTES.md` next to any judge run or `third_party/` change, and the gate result written down.
+- Every step ends with a commit in `prioby-profiler`, the commit hash in `docs/project/NOTES.md` next to any judge run or `third_party/` change, and the gate result written down.
 - A failed gate stops the step (plan rule 5).
 - Anything committed is published (D16): no secrets, no local paths, no customer data; grep before committing lab output.

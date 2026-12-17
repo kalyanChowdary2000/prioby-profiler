@@ -1,4 +1,4 @@
-# Placeholder name and registry: decided in P20 (docs/sdk-spec.md §2).
+# Placeholder name and registry: decided in P20 (docs/sdk/spec.md §2).
 Gem::Specification.new do |s|
   s.name = "prioby"
   s.version = "0.1.0"

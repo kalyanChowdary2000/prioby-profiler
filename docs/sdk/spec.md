@@ -1,6 +1,6 @@
 # Prioby SDK spec (L3, plan.md P12, D20)
 
-Status: **draft for review** (2026-12-16). SDKs for Node, Python, Ruby, Java and .NET were built against this draft (Bun uses the Node SDK); what they do and what they measured: [docs/sdk/](sdk/README.md), NOTES P13–P18. Where the build changed the draft, §6 says so.
+Status: **draft for review** (2026-12-16). SDKs for Node, Python, Ruby, Java and .NET were built against this draft (Bun uses the Node SDK); what they do and what they measured: [docs/sdk/](README.md), NOTES P13–P18. Where the build changed the draft, §6 says so.
 
 ## 1. Purpose and scope
 
@@ -11,7 +11,7 @@ The eBPF collector (L1) names the function behind a wait when the waiting thread
 
 An SDK is an opt-in library, loaded with one line, that reports exactly these three things. Nothing else.
 
-**Must not duplicate the eBPF-only signals** (plan §3.3): fsync timing and counts, wait cause from the kernel stack, DB/network time per port (`fireweave_net`), CPU names for native code. An SDK never times a socket or a disk write itself.
+**Must not duplicate the eBPF-only signals** (plan §3.3): fsync timing and counts, wait cause from the kernel stack, DB/network time per port (`prioby_net`), CPU names for native code. An SDK never times a socket or a disk write itself.
 
 ## 2. Activation
 
@@ -73,7 +73,7 @@ No user-supplied free-form labels in v1 (cardinality).
 
 ## 6. What each SDK hooks
 
-- **Async attribution** (the libraries hooked as built, with tested versions: [docs/sdk/README.md](sdk/README.md)): wrap the runtime's DB and HTTP client entry points (e.g. Node `pg`, `fetch`/`http`; Python `asyncpg`, `aiohttp`/`httpx`; Java `HttpClient.sendAsync`, JDBC; .NET `HttpClient`, Npgsql; Ruby `pg`, `Net::HTTP`). At call start, capture the stack (the initiating function); at completion, record the duration against that stack. The runtime's context mechanism carries the start record across awaits: Node/Bun `AsyncLocalStorage`, Python `contextvars`, Ruby fiber-locals, Java context propagation, .NET `AsyncLocal<T>`. If a runtime cannot attribute the wait to the initiating function, the SDK says so and the language stays a gap (P13–P18 prompt).
+- **Async attribution** (the libraries hooked as built, with tested versions: [docs/sdk/README.md](README.md)): wrap the runtime's DB and HTTP client entry points (e.g. Node `pg`, `fetch`/`http`; Python `asyncpg`, `aiohttp`/`httpx`; Java `HttpClient.sendAsync`, JDBC; .NET `HttpClient`, Npgsql; Ruby `pg`, `Net::HTTP`). At call start, capture the stack (the initiating function); at completion, record the duration against that stack. The runtime's context mechanism carries the start record across awaits: Node/Bun `AsyncLocalStorage`, Python `contextvars`, Ruby fiber-locals, Java context propagation, .NET `AsyncLocal<T>`. If a runtime cannot attribute the wait to the initiating function, the SDK says so and the language stays a gap (P13–P18 prompt).
 - **Memory:** the runtime's own heap profiler; no allocation hooks of our own. As built (NOTES P13–P18):
 
 | Runtime | Source | Value | Limit found |
@@ -108,7 +108,7 @@ Evidence, checked 2026-12-16 on the lab apps:
 ## 8. Tests (per SDK, P13–P18 gate)
 
 - With `PRIOBY_SDK_ENABLED=1` on the language's lab app: the async DB and HTTP functions are named in Parca (`prioby_async`), memory where planned (`prioby_memory`).
-- `fireweave_net` / `fireweave_fsync` verdicts unchanged (judge, SDK off vs on).
+- `prioby_net` / `prioby_fsync` verdicts unchanged (judge, SDK off vs on).
 - Request rate SDK off vs on, same load.
 - `PRIOBY_SDK_ENABLED` unset: no new threads, no series written.
 - Scored by `fw-judge.mjs` as their own rows (P19).

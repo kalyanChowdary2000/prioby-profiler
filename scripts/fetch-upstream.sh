@@ -1,6 +1,6 @@
 #!/bin/sh
 # Check out the upstream reference repos at the pinned commits into upstream/ (git-ignored, D17).
-# Pins: docs/NOTES.md Phase 0. Reference only: the collector builds from the Go module proxy (collector/go.mod).
+# Pins: docs/project/NOTES.md Phase 0. Reference only: the collector builds from the Go module proxy (collector/go.mod).
 set -eu
 cd "$(dirname "$0")/.."
 fetch() { # name url commit

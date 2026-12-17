@@ -2,7 +2,7 @@
 
 **Prioby names the function behind database, network and disk waits that stock Parca leaves unnamed.** It is an eBPF collector that runs alongside an unmodified [Parca](https://www.parca.dev/) server and the stock `parca-agent`. No Parca patch, no app code change.
 
-> Status: pre-release. v0.1.0 is not tagged and the image is not published yet ([CHANGELOG](CHANGELOG.md), [what is still open](docs/release-readiness.md)). Documentation: [docs/](docs/README.md). Evidence: [docs/NOTES.md](docs/NOTES.md).
+> Status: pre-release. v0.1.0 is not tagged and the image is not published yet ([CHANGELOG](CHANGELOG.md), [what is still open](docs/project/release-readiness.md)). Documentation: [docs/](docs/README.md). Evidence: [docs/project/NOTES.md](docs/project/NOTES.md).
 
 ## How it works
 
@@ -22,14 +22,17 @@ flowchart LR
     end
 
     parca[("Parca server<br/>(stock)<br/>stores all the profiles")]
-    ui["Parca web page<br/>you look up a slow function"]
-    compare["Compare script<br/>before vs after a deploy"]
+    page["Prioby page<br/>slow functions, time per call,<br/>compare builds, host status"]
+    ui["Parca web page<br/>flame graphs"]
+    compare["Compare script<br/>before vs after a deploy, in CI"]
 
     agent --> parca
     prioby --> parca
     sdk --> parca
+    parca --> page
     parca --> ui
     parca --> compare
+    page -. "links to" .-> ui
 ```
 
 **In plain words:**
@@ -37,8 +40,8 @@ flowchart LR
 1. **Your app runs as usual.** Nothing in its code changes. Every time it reads from the database, calls another service or writes to disk, it waits, and the Linux kernel sees that.
 2. **Two helpers watch from the side.** The stock Parca agent records what is using the CPU. The Prioby collector records every wait: how long it took and which function in your app caused it.
 3. **Optional: an SDK inside the app.** Some waits are invisible from outside (for example, a Node.js function that starts a database call and moves on). For those, and for memory, the app can load a small Prioby SDK with one line.
-4. **Everything lands in one place.** All three send their findings to your Parca server, where you open a web page and see, per function, where the time went.
-5. **Before vs after.** After a deploy, the compare script puts the two builds side by side: "this function now uses twice the CPU per call".
+4. **Everything lands in one place.** All three send their findings to your Parca server. The Prioby page lists, per app and per function, where the time went and how long each call waited; each function links to its flame graph on Parca's page.
+5. **Before vs after.** After a deploy, the Prioby page (or the compare script, in CI) puts the two builds side by side: "this function now uses twice the CPU per call".
 
 **What you get, for example:** "the checkout page is slow" becomes "`listProducts` spent 31 ms per call waiting on the database, 3,690 calls in 45 seconds". Stock Parca samples the CPU, and with off-CPU recording a share of the waits; in the lab its off-CPU data missed the waiting function for Go database calls, .NET async calls and Python asyncio, which Prioby named. Prioby times every wait instead of sampling it, splits it by destination port and counts the calls.
 
@@ -48,32 +51,35 @@ flowchart LR
 | Which function waits on the database, the network or the disk, and for how long? | Prioby collector |
 | Which async function waits, and which function uses memory? | Prioby SDK (optional) |
 | How many times was a function called? | Prioby collector with `-calls` (compiled languages) |
-| Did the last deploy make a function slower? | Compare script |
+| Did the last deploy make a function slower? | Prioby page (Compare) and the compare script for CI |
+| Is the collector on each host healthy? | Prioby page (Hosts) |
 
 ## What it does
 
 Stock Parca samples CPU, and with off-CPU recording it samples waits. For a database query, an HTTP call or an `fsync`, it often cannot say which function was waiting. That happens when the thread that waits is not the one that started the call, or the runtime frames are lost. Prioby adds its own kernel probes:
 
-- **`fireweave_net`**: every outgoing TCP round (send → last reply), timed, with the stack of the function that sent it and the destination port (5432 = Postgres, …).
-- **`fireweave_fsync`**: every `fsync`, timed and counted exactly, with the calling stack.
+- **`prioby_net`**: every outgoing TCP round (send → last reply), timed, with the stack of the function that sent it and the destination port (5432 = Postgres, …).
+- **`prioby_fsync`**: every `fsync`, timed and counted exactly, with the calling stack.
 
 Stacks are walked by the OTel eBPF profiler's unwinders, so Java, .NET, Python, Node, Ruby, Go, Rust and C frames are named. The profiles go to your Parca server, next to the agent's CPU profiles.
 
-Optional: **`prioby_calls`** (`-calls`) counts every call of the native functions you name (C, Go, Rust; kernel ≥ 6.6), so CPU per call can be computed. `collector/scripts/compare.mjs` compares two builds of one app per function: CPU, share of the app's CPU, waits per call, CPU per call, and SDK data; with `--fail-over` it is a CI/CD gate ([compare guide](docs/compare.md)).
+Optional: **`prioby_calls`** (`-calls`) counts every call of the native functions you name (C, Go, Rust; kernel ≥ 6.6), so CPU per call can be computed.
+
+**The Prioby page** (http://localhost:7171 with the Compose file) shows each app's slow functions with calls and time per call, compares two builds with a pass/fail gate, lists the SDK data, and shows each host's collector status; every function links to its flame graph in Parca ([guide](docs/ui.md)). `tools/compare/compare.mjs` compares two builds of one app per function: CPU, share of the app's CPU, waits per call, CPU per call, and SDK data; with `--fail-over` it is a CI/CD gate ([compare guide](docs/compare.md)).
 
 ## Quick start
 
 On a Linux server with Docker, from a copy of this repository:
 
 ```sh
-# try it on one machine (also starts a Parca server: http://localhost:7070)
+# try it on one machine (also starts a Parca server: http://localhost:7070; the Prioby page: http://localhost:7171)
 docker compose -f deploy/compose.yml --profile parca up -d
 
 # or send to your own Parca server
 PARCA=10.0.0.5:7070 docker compose -f deploy/compose.yml up -d
 ```
 
-This runs the stock Parca agent and the Prioby collector, already set up. A demo app with known slow functions and a walk-through: [quick start](docs/quickstart.md). Settings and the install without Compose: [install](docs/install.md); Kubernetes: [kubernetes](docs/kubernetes.md); with a Parca you already run: [existing Parca](docs/existing-parca.md). Something wrong: `prioby -check` and [troubleshooting](docs/troubleshooting.md).
+This runs the stock Parca agent, the Prioby collector and the Prioby page, already set up. A demo app with known slow functions and a walk-through: [quick start](docs/quickstart.md). Settings and the install without Compose: [install](docs/install.md); Kubernetes: [kubernetes](docs/kubernetes.md); with a Parca you already run: [existing Parca](docs/existing-parca.md). Something wrong: `prioby -check` and [troubleshooting](docs/troubleshooting.md).
 
 ## Support
 
@@ -108,15 +114,16 @@ Pyroscope appears in the 8 lab apps and in the frozen results as a comparison ba
 | Path | What |
 |---|---|
 | `collector/` | The `prioby` collector (Go) and its eBPF probes (`bpf/`) |
-| `third_party/opentelemetry-ebpf-profiler/` | Vendored profiler library with our patches |
+| `ui/` | The Prioby page (one Node file and one HTML page, no packages) |
+| `tools/compare/` | `compare.mjs`: two builds per function, in a terminal or as a CI gate |
 | `sdk/` | Opt-in SDKs: `node/` (also Bun), `python/`, `ruby/`, `java/`, `dotnet/` |
-| `deploy/compose.yml` | Install: the stock agent + the collector (+ an optional Parca server) |
-| `deploy/kubernetes/` | Install on Kubernetes: the collector DaemonSet and the agent's labels |
-| `deploy/demo/` | A demo shop with known slow functions, for the quick start |
-| `deploy/compose.lab.yml` | The collector next to the lab's Parca |
-| `lab/` | Lab: Parca server + agent (`parca/`), 8 test apps, load, judge and results (`tool-matrix/`), results page |
-| `docs/` | Guides ([index](docs/README.md)), SDK pages (`sdk/`), SDK spec, NOTES (evidence), architecture page |
-| `scripts/` | `check.sh` (what CI runs), `fetch-upstream.sh` (reference checkouts at the pins), `third-party.sh` (regenerates `licenses/`) |
+| `deploy/` | Install: `compose.yml` (agent, collector, page, optional Parca server), `kubernetes/`, `demo/` (a shop with known slow functions) |
+| `docs/` | Guides ([index](docs/README.md)), SDK pages and spec (`sdk/`), architecture page; `project/`: plan, implementation log, evidence (NOTES), release readiness |
+| `tests/e2e/` | The end-to-end test on one Docker host ([scenarios](tests/e2e/README.md)) |
+| `lab/` | The accuracy lab: Parca server + agent (`parca/`), the collector next to it (`compose.yml`), 8 test apps, load, judge and results (`tool-matrix/`), results page |
+| `scripts/` | `check.sh` (what CI runs), `check-links.mjs`, `fetch-upstream.sh` (reference checkouts at the pins), `third-party.sh` (regenerates `licenses/`) |
+| `third_party/opentelemetry-ebpf-profiler/` | Vendored profiler library with our patches |
+| `licenses/` | Licenses of the Go modules in the collector image |
 
 ## License
 

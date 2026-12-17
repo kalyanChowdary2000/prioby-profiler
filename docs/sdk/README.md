@@ -1,6 +1,6 @@
 # Prioby SDKs (opt-in)
 
-The collector names waits from the kernel. Two things are not visible from the kernel: an **async call**, where the function returns before the wait, and **memory inside a language runtime**. An SDK reports these two things to the same Parca server, with one line added to how the app starts. It is off unless `PRIOBY_SDK_ENABLED=1`. Format and labels: [sdk-spec.md](../sdk-spec.md).
+The collector names waits from the kernel. Two things are not visible from the kernel: an **async call**, where the function returns before the wait, and **memory inside a language runtime**. An SDK reports these two things to the same Parca server, with one line added to how the app starts. It is off unless `PRIOBY_SDK_ENABLED=1`. Format and labels: [sdk-spec.md](spec.md).
 
 | Language | Page | Async DB / HTTP named | Memory |
 |---|---|---|---|

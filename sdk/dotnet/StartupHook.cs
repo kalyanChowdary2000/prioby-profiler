@@ -1,4 +1,4 @@
-// Prioby SDK for .NET (L3, docs/sdk-spec.md). DOTNET_STARTUP_HOOKS=/path/Prioby.dll; does nothing unless
+// Prioby SDK for .NET (L3, docs/sdk/spec.md). DOTNET_STARTUP_HOOKS=/path/Prioby.dll; does nothing unless
 // PRIOBY_SDK_ENABLED=1. The runtime calls StartupHook.Initialize (global namespace) before Main.
 using System.Reflection;
 using System.Runtime.Loader;

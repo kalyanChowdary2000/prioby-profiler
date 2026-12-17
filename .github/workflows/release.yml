@@ -1,4 +1,4 @@
-# Push a tag vX.Y.Z: builds and pushes the multi-arch collector image to ghcr.io (with SBOM and provenance),
+# Push a tag vX.Y.Z: builds and pushes the multi-arch collector and UI images to ghcr.io (with SBOM and provenance),
 # signs it with cosign (keyless, GitHub OIDC), and creates the GitHub release from that version's CHANGELOG.md section.
 #   git tag v0.1.0 && git push origin v0.1.0
 # Verify an image:
@@ -15,6 +15,7 @@ permissions: {}
 
 env:
   IMAGE: ghcr.io/kalyanchowdary2000/prioby
+  UI_IMAGE: ghcr.io/kalyanchowdary2000/prioby-ui
 
 jobs:
   image:
@@ -65,11 +66,31 @@ jobs:
             ${{ env.IMAGE }}:${{ github.sha }}
             ${{ env.IMAGE }}:latest
 
+      - id: ui
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ui/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            REVISION=${{ github.sha }}
+          push: true
+          sbom: true
+          provenance: mode=max
+          tags: |
+            ${{ env.UI_IMAGE }}:${{ github.ref_name }}
+            ${{ env.UI_IMAGE }}:${{ github.sha }}
+            ${{ env.UI_IMAGE }}:latest
+
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Sign the image (keyless)
+      - name: Sign the images (keyless)
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-        run: cosign sign --yes "$IMAGE@$DIGEST"
+          UI_DIGEST: ${{ steps.ui.outputs.digest }}
+        run: |
+          cosign sign --yes "$IMAGE@$DIGEST"
+          cosign sign --yes "$UI_IMAGE@$UI_DIGEST"
 
       - name: GitHub release
         env:
@@ -78,7 +99,7 @@ jobs:
         run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
 
   # SDK publishing is off: npm, PyPI, RubyGems, Maven Central and NuGet need the owner's accounts and
-  # the package names decided first (docs/release-readiness.md B5). Outline for when they exist:
+  # the package names decided first (docs/project/release-readiness.md B5). Outline for when they exist:
   #
   # sdks:
   #   needs: image

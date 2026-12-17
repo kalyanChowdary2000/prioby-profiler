@@ -48,7 +48,7 @@ Kubernetes: `kubectl apply -f deploy/kubernetes/prioby.yaml` after changing the 
 docker exec prioby /prioby -check -server http://<parca-host>:7070
 ```
 
-In Parca the profile types `fireweave_net` and `fireweave_fsync` appear with the first network or disk activity. [Find your slow function](find-in-parca.md).
+In Parca the profile types `prioby_net` and `prioby_fsync` appear with the first network or disk activity. [Find your slow function](find-in-parca.md).
 
 ## Storage
 
