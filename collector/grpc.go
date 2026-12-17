@@ -116,8 +116,8 @@ func (e *goExe) frames(ips []uint64) []frame {
 		if i > 0 {
 			pc--
 		}
-		if fn := e.tab.PCToFunc(pc); fn != nil {
-			out = append(out, frame{Fn: fn.Name})
+		if file, line, fn := e.tab.PCToLine(pc); fn != nil {
+			out = append(out, frame{Fn: fn.Name, File: file, Line: int64(line)})
 		} else {
 			out = append(out, frame{Fn: fmt.Sprintf("0x%x", ips[i])})
 		}

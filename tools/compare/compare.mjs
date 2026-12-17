@@ -78,13 +78,15 @@ export function parseProfile(gz) {
 
 // Per function: the value of the samples whose stack holds it, each sample once (inlined functions included: every
 // line of a location counts). Also the profile total.
-export function fnTotals(gz) {
+// skipKernel: Prioby's wait stacks start (leaf first) with kernel frames, named but with no file and no address;
+// they are never the app's code, so they are left out (a stack with nothing else keeps them).
+export function fnTotals(gz, { skipKernel = false } = {}) {
   const fns = {}, files = {}
   let total = 0
   for (const s of parseProfile(gz)) {
     total += s.value
-    const names = new Set()
-    for (const fr of s.frames) if (!fr.address) { names.add(fr.fn); if (fr.file) files[fr.fn] = fr.file }
+    const names = new Set(), i = skipKernel ? s.frames.findIndex((f) => f.file || f.address) : 0
+    for (const fr of i > 0 ? s.frames.slice(i) : s.frames) if (!fr.address) { names.add(fr.fn); if (fr.file) files[fr.fn] = fr.file }
     for (const n of names) fns[n] = (fns[n] ?? 0) + s.value
   }
   return { total, fns, files }
@@ -156,9 +158,9 @@ export function parcaClient(server = "http://localhost:7070", token = process.en
   }
   return {
     get,
-    async profile(query, [from, to]) {
+    async profile(query, [from, to], opts) {
       const r = await this.pprof(query, [from, to])
-      return r ? fnTotals(r) : { total: 0, fns: {} }
+      return r ? fnTotals(r, opts) : { total: 0, fns: {} }
     },
     // the merged profile of a query in a time range, as pprof bytes (null: no data)
     async pprof(query, [from, to]) {
@@ -209,7 +211,7 @@ export async function collect(p, container, version, range) {
   const queries = { cpu: CPU + agentSel, calls: CALLS + idSel() }
   for (const [title, waitT, callsT, extra] of WAITS) { queries[title] = waitT + idSel(extra); queries[title + " calls"] = callsT + idSel(extra) }
   for (const t of types) queries["memory " + t.sampleType] = typeQuery(t) + idSel()
-  const got = Object.fromEntries(await Promise.all(Object.entries(queries).map(async ([k, q]) => [k, await p.profile(q, range)])))
+  const got = Object.fromEntries(await Promise.all(Object.entries(queries).map(async ([k, q]) => [k, await p.profile(q, range, { skipKernel: /^prioby_(net|fsync):/.test(q) })])))
   return {
     side, queries,
     cpu: got.cpu, calls: got.calls,

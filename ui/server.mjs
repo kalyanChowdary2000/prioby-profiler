@@ -67,6 +67,19 @@ async function pool(tasks, n = 6) {
   return out
 }
 const samplesOf = async (query, r) => { const b = await p.pprof(query, r); return b ? parseProfile(b) : [] }
+// rootOf: a function's namespace. Go: the package path (net/http, main); dotted names: the first part, or the
+// first two for Java-style com.example; none for names without one (kernel, C, Python, JavaScript).
+const rootOf = (f) => {
+  const go = /^(?:[\w.~-]+\/)+[a-z0-9_-]+(?=\.)/.exec(f) // a .NET nested type (A.B/<C>d__1) has no lowercase last part
+  if (go) return go[0]
+  if (!/^[A-Za-z_]\w*\./.test(f) || /\.(constprop|isra|part|cold|llvm)\./.test(f)) return null // kernel, C, Python, JavaScript names (C compiler clones: x.isra.0); [markers], 0x addresses
+  return (/^(?:com|org|io|net|dev)\.\w+/.exec(f) ?? /^\w+/.exec(f))[0]
+}
+function rootsOf(totals) {
+  const by = new Map()
+  for (const t of totals) for (const [f, v] of Object.entries(t.fns)) { const r = rootOf(f); if (r) by.set(r, Math.max(by.get(r) ?? 0, t.total ? v / t.total : 0)) }
+  return [...by].sort((x, y) => y[1] - x[1]).map(([root]) => ({ root, pattern: `^${root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[./]` }))
+}
 const regex = (s) => { try { return s ? new RegExp(s) : null } catch (e) { throw new Bad(`match: ${e.message}`) } }
 const exact = (s) => { if (!s) throw new Bad("container is required"); return "^" + s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$" }
 const NET = WAITS[0], FSYNC = WAITS[1]
@@ -154,12 +167,17 @@ const api = {
     return { apps: [...apps.values()].sort((x, y) => x.container.localeCompare(y.container) || x.version.localeCompare(y.version)) }
   },
 
-  // One app: per function, its waits, CPU, and SDK data, in one time range.
+  // One app: per function, its waits, CPU, and SDK data, in one time range. roots: the code namespaces seen, most
+  // time first, to narrow to with one click. match=auto picks the app's own code: Go's package main, else a
+  // namespace named like the container (cartservice in ob-cartservice); otherwise every function.
   async app(q) {
-    const match = regex(q.get("match")), A = await collect(p, exact(q.get("container")), q.get("version") || null, range(q))
+    const auto = q.get("match") === "auto", asked = auto ? null : regex(q.get("match")), A = await collect(p, exact(q.get("container")), q.get("version") || null, range(q))
     if (!A.side.containerIds.length) throw new Bad(`no CPU profiles for ${q.get("container")} in this time range`, 404)
-    const out = compare(A, A, { match, top: Number(q.get("top") || 15) })
-    return { ...out, queries: A.queries }
+    const roots = rootsOf([A.cpu, ...Object.values(A.waits).map((w) => w.wait)])
+    const words = q.get("container").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4)
+    const own = auto ? roots.find((r) => r.root === "main") ?? roots.find((r) => words.includes(r.root.toLowerCase())) : null
+    const out = compare(A, A, { match: own ? new RegExp(own.pattern) : asked, top: Number(q.get("top") || 15) })
+    return { ...out, queries: A.queries, match: own?.pattern ?? null, roots: roots.slice(0, 8) }
   },
 
   // Two versions of one app, with the gate of compare.mjs --fail-over.

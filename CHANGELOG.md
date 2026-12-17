@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **The Prioby page is easier to read.** Apps: the app that waited longest first, with a bar, a filter box, clickable rows; Prioby's and Parca's own containers hidden behind a checkbox. One app: totals at the top, a version menu, your own code by default (Go's `main`, or a namespace named like the container), one-click namespace filters, kernel frames left out of the network and disk tables, empty sections as one line. The time range is remembered. `compare.mjs` also leaves kernel frames out of its network and disk rows.
 - **gRPC:** Go gRPC clients are timed per unary call under the function that made it (`prioby_net`, kernel 6.6+, no code change). Python (`grpcio`) and Node.js (`@grpc/grpc-js`) SDKs time gRPC unary client calls (`prioby_async`, `kind="grpc"`).
 - **HTTP/2:** cleartext HTTP/2 connections are no longer timed as rounds; one round was not one call there, and quiet connections showed waits that did not exist.
 - **Server sockets** are found by their listening port, so a server on a port inside the ephemeral range (gRPC's 50051) is no longer timed as a client.

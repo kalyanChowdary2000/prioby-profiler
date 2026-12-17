@@ -33,6 +33,19 @@ test("each sample counts once per function, inlined functions included", () => {
   }
 })
 
+test("skipKernel leaves out the leaf frames with no file and no address", () => {
+  // strings: 1 tcp_sendmsg (no file), 2 listProducts (shop.go); a stack of kernel frames only keeps them
+  const st = ["", "tcp_sendmsg", "listProducts", "shop.go"]
+  const k = Buffer.from(msg(
+    sample([1, 2], 30), sample([1], 5),
+    field(5, msg(field(1, 1), field(2, 1))), field(5, msg(field(1, 2), field(2, 2), field(4, 3))),
+    field(4, msg(field(1, 1), field(4, msg(field(1, 1))))), field(4, msg(field(1, 2), field(4, msg(field(1, 2))))),
+    ...st.map((s) => field(6, str(s))),
+  ))
+  assert.deepEqual(fnTotals(k).fns, { tcp_sendmsg: 35, listProducts: 30 })
+  assert.deepEqual(fnTotals(k, { skipKernel: true }).fns, { tcp_sendmsg: 5, listProducts: 30 })
+})
+
 test("flame tree: root first, inlined frames below their caller, recursion as its own level, small nodes merged", () => {
   const t = flameTree(parseProfile(gzipSync(p)), 0.001)
   assert.equal(t.v, 7e10 + 105)

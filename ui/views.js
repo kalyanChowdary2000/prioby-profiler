@@ -11,7 +11,7 @@ const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minut
 export function amount(v, unit) {
   if (v == null || !isFinite(v)) return "—"
   if (v === 0) return "0"
-  if (unit === "nanoseconds") return v >= 1e10 ? `${fmt(v / 1e9)} s` : v >= 1e5 ? `${fmt(v / 1e6, v < 1e7 ? 2 : 1)} ms` : `${fmt(v / 1e3)} µs`
+  if (unit === "nanoseconds") return v >= 1e9 ? `${fmt(v / 1e9, v < 1e10 ? 2 : 1)} s` : v >= 1e5 ? `${fmt(v / 1e6, v < 1e7 ? 2 : 1)} ms` : `${fmt(v / 1e3)} µs`
   if (unit === "bytes") return v >= 2 ** 30 ? `${fmt(v / 2 ** 30)} GiB` : v >= 2 ** 20 ? `${fmt(v / 2 ** 20)} MiB` : `${fmt(v / 1024)} KiB`
   return int(v)
 }

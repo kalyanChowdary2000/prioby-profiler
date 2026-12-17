@@ -126,6 +126,15 @@ test("one app: waits per function with time per call, and the queries behind the
   assert.equal(out.cpu.find((r) => r.fn === "main.scoreOrders").a.share, 1)
 })
 
+test("one app, match=auto: Go's package main is picked; namespaces listed for one-click filters", async () => {
+  const [s, out] = await get("/api/app?container=shop&version=1.0&match=auto")
+  assert.equal(s, 200)
+  assert.equal(out.match, "^main[./]")
+  assert.deepEqual(out.roots.map((r) => r.root), ["main"])
+  const [, all] = await get("/api/app?container=shop&version=1.0&match=")
+  assert.equal(all.match, null)
+})
+
 test("compare: the gate names the function that got slower", async () => {
   const [s, out] = await get("/api/compare?container=shop&a=1.0&b=2.0&failOver=20")
   assert.equal(s, 200)

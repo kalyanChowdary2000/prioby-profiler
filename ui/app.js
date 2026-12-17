@@ -125,47 +125,84 @@ function onFunctionClicks() {
     functionPanel(d.querySelector(".panel"), { query: b.dataset.query, calls: b.dataset.calls || null, fn: b.dataset.fn })
   })
 }
+// Clicking an app row opens it; a summary box scrolls to its section.
+function onPageClicks() {
+  $("#main").addEventListener("click", (e) => {
+    const j = e.target.closest("[data-jump]")
+    if (j) { document.getElementById(j.dataset.jump)?.scrollIntoView({ behavior: "smooth" }); return }
+    const tr = e.target.closest("tr.go")
+    if (tr && !e.target.closest("a")) location.hash = tr.dataset.href
+  })
+}
 const fnButton = (fn, query, calls) => `<button type="button" class="fnbtn" data-fn="${H(fn)}" data-query="${H(query)}" data-calls="${H(calls ?? "")}" title="Over time, callers and callees">${H(fn)}</button>`
 
 // ---------- Apps ----------
+// Prioby's and Parca's own containers (Compose: <project>-parca-1, -parca-agent-1, -prioby-1, -ui-1; Kubernetes: parca-agent, prioby).
+// shortcut: by name only; a user's app named like them is hidden too (the checkbox shows it).
+const OWN_STACK = (c) => /parca|prioby/.test(c) && /(^|[-_])(parca|parca-agent|prioby|ui)(-\d+)?$/.test(c)
+const avg = (ns, n) => n ? amount(ns / n, "nanoseconds") : "—"
+const bar = (v, max, text) => `<div class="barcell"><span>${text}</span><div class="track"><i style="width:${max ? Math.max(v ? 2 : 0, 100 * v / max).toFixed(1) : 0}%"></i></div></div>`
 async function apps() {
   const { apps } = await get("apps")
-  const per = (ns, n) => n ? amount(ns / n, "nanoseconds") : "—"
-  return `<h1>Apps</h1><p class="lead">Every container the Parca agent profiles in this time range, with the time its code spent waiting on the database and other services, and on disk flushes, as Prioby measured it. Open an app for the functions behind the waits.</p>` +
-    table([["App (container)"], ["Version"], ["Hosts"], ["Network calls", "n"], ["Per network call", "n"], ["Disk flushes", "n"], ["Per flush", "n"], ["CPU s", "n"], ["Last profile"]],
-      apps.map((a) => `<tr><td><a href="${href("app", { container: a.container, version: a.version })}">${H(a.container)}</a></td><td>${H(a.version) || '<span class="muted">none</span>'}</td><td>${H(a.nodes.join(", "))}</td>` +
-        `<td class="n">${int(a.netCalls)}</td><td class="n">${per(a.netNs, a.netCalls)}</td><td class="n">${int(a.fsyncCalls)}</td><td class="n">${per(a.fsyncNs, a.fsyncCalls)}</td><td class="n">${fmt(a.cpuNs / 1e9)}</td><td>${ago(a.last)}</td></tr>`),
+  const showOwn = localStorage.getItem("prioby.showOwn") === "1", own = apps.filter((a) => OWN_STACK(a.container)).length
+  const list = apps.filter((a) => showOwn || !OWN_STACK(a.container)).map((a) => ({ ...a, wait: a.netNs + a.fsyncNs })).sort((x, y) => y.wait - x.wait || y.cpuNs - x.cpuNs)
+  const max = Math.max(0, ...list.map((a) => a.wait))
+  later.push(() => {
+    $("#appq")?.addEventListener("input", (e) => {
+      const t = e.target.value.toLowerCase()
+      document.querySelectorAll("tr.go").forEach((tr) => { tr.hidden = !tr.dataset.name.includes(t) })
+    })
+    $("#own")?.addEventListener("change", (e) => { localStorage.setItem("prioby.showOwn", e.target.checked ? "1" : "0"); render() })
+  })
+  return `<h1>Apps</h1><p class="lead">The apps that waited longest come first. Click an app to see which of its functions waited, on what, and for how long.</p>
+    <div class="toolbar"><input id="appq" type="search" placeholder="Filter apps by name" aria-label="Filter apps by name" size="28">
+    ${own ? `<label class="check"><input type="checkbox" id="own"${showOwn ? " checked" : ""}> Show Prioby's and Parca's own containers (${own})</label>` : ""}</div>` +
+    table([["App"], ["Version"], ["Time waiting", "n"], ["Database and service calls", "n"], ["Avg per call", "n"], ["Disk flushes", "n"], ["Avg per flush", "n"], ["CPU", "n"], ["Hosts"], ["Last data"]],
+      list.map((a) => `<tr class="go" data-href="${href("app", { container: a.container, version: a.version })}" data-name="${H(a.container.toLowerCase())}"><td><a href="${href("app", { container: a.container, version: a.version })}">${H(a.container)}</a></td><td>${H(a.version) || '<span class="muted">none</span>'}</td>` +
+        `<td class="n">${bar(a.wait, max, a.wait ? amount(a.wait, "nanoseconds") : "—")}</td><td class="n">${int(a.netCalls)}</td><td class="n">${avg(a.netNs, a.netCalls)}</td><td class="n">${int(a.fsyncCalls)}</td><td class="n">${avg(a.fsyncNs, a.fsyncCalls)}</td><td class="n">${amount(a.cpuNs, "nanoseconds")}</td><td>${H(a.nodes.join(", "))}</td><td>${ago(a.last)}</td></tr>`),
       "No containers in this time range. Is the Parca agent running, with the relabel rules that add the container label (deploy/parca-agent.yaml)?")
 }
 
 // ---------- One app ----------
-function waitSection(title, rows, query, calls) {
-  return `<h2>${H(title)}</h2>` + waitCharts(query, calls, title.replace(/ \(.*/, "")) +
+function waitSection(title, rows, query, calls, id = "") {
+  if (!rows.length) return `<h2${id ? ` id="${id}"` : ""}>${H(title)}</h2><p class="muted">None in this time range.</p>`
+  return `<h2${id ? ` id="${id}"` : ""}>${H(title)}</h2>` + waitCharts(query, calls, title.replace(/ \(.*/, "")) +
     table([["Function <span class='muted small'>(click for callers, callees, over time)</span>"], ["Calls", "n"], ["Wait", "n"], ["Per call", "n"]],
       rows.map((r) => `<tr><td class="fn">${fnButton(r.fn, query, calls)}</td><td class="n">${int(r.a.calls)}</td><td class="n">${amount(r.a.ns, "nanoseconds")}</td><td class="n"><b>${perCall(r.a.ns, r.a.calls, "nanoseconds")}</b></td></tr>`)) +
     flameToggle(query)
 }
 async function app(q) {
-  const container = q.get("container"), version = q.get("version") ?? "", match = q.get("match") ?? ""
-  const head = `<h1>${H(container)}${version ? ` <span class="muted">version ${H(version)}</span>` : ""}</h1>
-    <form class="bar" id="f"><label>Only functions matching (regular expression)<input name="match" value="${H(match)}" placeholder="e.g. ^main\\. or shop" size="30"></label>
-    <label>Version<input name="version" value="${H(version)}" placeholder="all" size="10"></label><button>Show</button></form>`
-  let out
-  try { out = await get("app", { container, version, match }) } catch (e) { return head + `<p class="err">${H(e.message)}</p>` }
+  const container = q.get("container"), version = q.get("version") ?? "", asked = q.get("match") // none: let the server pick
+  let out, all, match = asked ?? ""
+  const top = (versions) => `<div class="crumb"><a href="#/apps">Apps</a> › ${H(container)}</div><h1>${H(container)}${version ? ` <span class="muted">version ${H(version)}</span>` : ""}</h1>
+    <form class="bar" id="f"><label>Version<select name="version"><option value="">all versions</option>${versions.map((v) => `<option${v === version ? " selected" : ""}>${H(v)}</option>`).join("")}</select></label>
+    <label>Only functions matching (a name, or a regular expression)<input name="match" value="${H(match)}" placeholder="e.g. listProducts, ^main\\. or shop" size="34"></label><button>Show</button>${match ? ` <a class="small" href="${href("app", { container, version, match: "" })}">Show all functions</a>` : ""}</form>`
+  try { [out, { apps: all }] = await Promise.all([get("app", { container, version, match: asked ?? "auto" }), get("apps")]); match = asked ?? out.match ?? "" } catch (e) { return top(version ? [version] : []) + `<p class="err">${H(e.message)}</p>` }
+  const mine = all.filter((a) => a.container === container), versions = [...new Set([...mine.map((a) => a.version).filter(Boolean), ...(version ? [version] : [])])]
+  const t = mine.filter((a) => !version || a.version === version).reduce((x, a) => ({ netNs: x.netNs + a.netNs, netCalls: x.netCalls + a.netCalls, fsyncNs: x.fsyncNs + a.fsyncNs, fsyncCalls: x.fsyncCalls + a.fsyncCalls, cpuNs: x.cpuNs + a.cpuNs }), { netNs: 0, netCalls: 0, fsyncNs: 0, fsyncCalls: 0, cpuNs: 0 })
   const s = out.sides.a, Q = out.queries
   const counted = out.cpu.some((r) => r.a.calls)
-  let h = head + `<p class="lead">Containers ${H(s.containers.join(", "))} (${H(s.containerIds.map((c) => c.slice(0, 12)).join(", "))}), versions ${H(s.versions.join(", ") || "none")}. Each row: the time spent in calls that passed through this function. Click a function for when it waited, who called it and what it called.</p>`
-  if (!match) h += `<p class="muted small">${OWN_CODE_HINT}</p>`
   const [net, fsync, adb, ahttp, agrpc] = Object.keys(out.waits)
-  h += waitSection("Waits on the database and other services (network)", out.waits[net], Q[net], Q[net + " calls"])
-  h += waitSection("Disk flushes (fsync)", out.waits[fsync], Q[fsync], Q[fsync + " calls"])
-  h += `<h2>CPU per function</h2>` + rateChart(Q.cpu, "CPU over time") +
+  const sdk = out.waits[adb].length || out.waits[ahttp].length || out.waits[agrpc].length || Object.keys(out.memory).length
+  const stat = (id, label, big, sub) => `<button type="button" class="stat" data-jump="${id}"><span class="label">${label}</span><b>${big}</b><span class="label">${sub}</span></button>`
+  let h = top(versions) + `<div class="summary">` +
+    stat("s-net", "Waiting on databases and services", t.netCalls ? amount(t.netNs, "nanoseconds") : "none", t.netCalls ? `${int(t.netCalls)} calls · ${avg(t.netNs, t.netCalls)} each` : "no calls timed") +
+    stat("s-disk", "Waiting on disk flushes", t.fsyncCalls ? amount(t.fsyncNs, "nanoseconds") : "none", t.fsyncCalls ? `${int(t.fsyncCalls)} flushes · ${avg(t.fsyncNs, t.fsyncCalls)} each` : "no fsync") +
+    stat("s-cpu", "CPU", amount(t.cpuNs, "nanoseconds"), "on-CPU time, sampled") +
+    stat("s-sdk", "From the SDK", sdk ? "yes" : "none", sdk ? "async calls, gRPC, memory" : "optional: docs/sdk") + `</div>` +
+    `<p class="lead">Each row below is a function and the time spent in calls that passed through it. Click a function to see when it waited, who called it and what it called. Containers ${H(s.containerIds.map((c) => c.slice(0, 12)).join(", "))}.</p>`
+  const picked = out.roots.find((r) => r.pattern === out.match)
+  if (picked && asked == null) h += `<p class="box small">Showing your code only: functions in <code>${H(picked.root)}</code>. <a href="${href("app", { container, version, match: "" })}">Show all functions</a></p>`
+  else if (!match) h += `<p class="muted small">${OWN_CODE_HINT}</p>`
+  if (out.roots.length) h += `<div class="chips"><span class="muted small">Only code in:</span>${out.roots.map((r) => `<a class="chip${r.pattern === match ? " on" : ""}" href="${href("app", { container, version, match: r.pattern })}">${H(r.root)}</a>`).join("")}<a class="chip${match ? "" : " on"}" href="${href("app", { container, version, match: "" })}">all functions</a></div>`
+  h += waitSection("Waits on databases and other services (network)", out.waits[net], Q[net], Q[net + " calls"], "s-net")
+  h += waitSection("Disk flushes (fsync)", out.waits[fsync], Q[fsync], Q[fsync + " calls"], "s-disk")
+  h += `<h2 id="s-cpu">CPU per function</h2>` + rateChart(Q.cpu, "CPU over time") +
     table([["Function"], ["CPU", "n"], ["Share of app CPU", "n"], ...(counted ? [["Calls", "n"], ["CPU per call", "n"]] : [])],
       out.cpu.map((r) => `<tr><td class="fn">${fnButton(r.fn, Q.cpu, counted ? Q.calls : null)}</td><td class="n">${amount(r.a.ns, "nanoseconds")}</td><td class="n">${pct(r.a.share)}</td>` + (counted ? `<td class="n">${int(r.a.calls)}</td><td class="n">${perCall(r.a.ns, r.a.calls, "nanoseconds")}</td>` : "") + `</tr>`)) +
     flameToggle(Q.cpu)
   if (!counted) h += `<p class="muted small">CPU per call needs the collector's <code>-calls</code> (native code; docs/install.md).</p>`
-  const sdk = out.waits[adb].length || out.waits[ahttp].length || out.waits[agrpc].length || Object.keys(out.memory).length
-  h += `<h2>From the SDK</h2>`
+  h += `<h2 id="s-sdk">From the SDK</h2>`
   if (!sdk) h += `<p class="muted">No SDK data from this app. Node.js, Python, Ruby, Java, .NET and Bun apps can send async waits and memory with one line (docs/sdk/README.md).</p>`
   else {
     if (out.waits[adb].length) h += waitSection("Async database calls (SDK)", out.waits[adb], Q[adb], Q[adb + " calls"])
@@ -383,8 +420,11 @@ async function render() {
     $("#c")?.addEventListener("change", (e) => go("compare", { container: e.target.value }))
   }
 }
-$("#since").addEventListener("change", () => setCustom(null))
+const saved = localStorage.getItem("prioby.since")
+if ([...$("#since").options].some((o) => o.value === saved)) $("#since").value = saved
+$("#since").addEventListener("change", () => { localStorage.setItem("prioby.since", $("#since").value); setCustom(null) })
 $("#custom button").addEventListener("click", () => setCustom(null))
 addEventListener("hashchange", render)
 onFunctionClicks()
+onPageClicks()
 render()

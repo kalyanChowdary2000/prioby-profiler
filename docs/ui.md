@@ -12,7 +12,7 @@ Pick the time range at the top right: 15 minutes to 7 days. It applies to every 
 
 ## Apps
 
-Every container the Parca agent profiles in the time range, one row per build (the `version` label). For each: the hosts it ran on, its database and network calls with the average time per call, its disk flushes (`fsync`) with the time per flush, and its CPU time. Click an app to see its functions.
+Every container the Parca agent profiles in the time range, one row per build (the `version` label), the app that waited longest first. For each: its total time waiting (network and disk), its database and service calls with the average time per call, its disk flushes (`fsync`) with the time per flush, its CPU time and the hosts it ran on. Type in the filter box to find an app; click a row to open it. Prioby's and Parca's own containers are hidden; a checkbox shows them.
 
 ![Apps page](img/ui-apps.png)
 
@@ -20,14 +20,14 @@ No apps? The agent is not running, or it lacks the relabel rules that add the `c
 
 ## One app
 
-One section per kind of wait, then CPU, then what the app's SDK sent:
+At the top, the app's totals: time waiting on databases and services, on disk flushes, CPU, and whether it sends SDK data. Click one to jump to its section. Then one section per kind of wait, then CPU, then what the app's SDK sent:
 
 - **Waits on the database and other services (network)**: two charts (calls per second, time per call), then each function whose calls waited on a TCP reply, with calls, total wait and **time per call**. A function counts every wait that happened below it, so a handler shows the sum of the queries it made.
 - **Disk flushes (fsync)**: the same for `fsync`; the count is exact.
 - **CPU per function**: a chart and the CPU time and share of the app's CPU per function (sampled by the stock agent). With the collector's `-calls` for native code, also calls and CPU per call ([install.md](install.md)).
 - **From the SDK**: async database and HTTP waits, and memory per function ([SDKs](sdk/README.md)).
 
-Each table lists the functions with the most time first, and that includes the language runtime and the kernel. Type a pattern in **Only functions matching** to keep only your code: `^main\.` for a Go `main` package, a package, module or class name for other languages.
+Each table lists the functions with the most time first. The network and disk tables leave out the kernel frames at the bottom of each stack. The page opens on your own code when it can tell which it is: Go's `main` package, or a namespace named like the container (`cartservice` in `ob-cartservice`); a note says so, with **Show all functions**. **Only code in** lists the namespaces seen in the app (Go packages, .NET and Java namespaces), one click each. Or type a name or a regular expression in **Only functions matching**.
 
 **Flame graph** under each table opens the call paths of that kind of wait for the app.
 

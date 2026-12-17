@@ -79,6 +79,21 @@
   .fg-tip { position: absolute; max-width: 380px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font-size: 12px; pointer-events: none; box-shadow: 0 2px 10px #0003; z-index: 5; }
   #fg, #diff { position: relative; }
   .panel { position: relative; } .panel-head { margin-bottom: 8px; }
+  .crumb { font-size: 13px; color: var(--mute); margin-bottom: 6px; }
+  .toolbar { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin: 0 0 12px; }
+  label.check { flex-direction: row; align-items: center; gap: 6px; font-size: 13px; }
+  tr.go { cursor: pointer; }
+  .barcell { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+  .barcell .track { width: 90px; height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; }
+  .barcell i { display: block; height: 100%; background: var(--accent); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 8px; }
+  .chip { padding: 3px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); text-decoration: none; font: 12px ui-monospace, Menlo, monospace; }
+  .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 4px 0 16px; }
+  button.stat { display: flex; flex-direction: column; gap: 2px; text-align: left; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  button.stat:hover { border-color: var(--accent); }
+  button.stat b { font-size: 22px; font-weight: 600; }
+  button.stat .label { font-size: 12px; color: var(--mute); }
   @media (max-width: 900px) { .charts, .grid2 { grid-template-columns: 1fr; } }
 </style>
 <script type="module" src="app.js"></script>
