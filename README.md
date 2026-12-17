@@ -63,7 +63,17 @@ Optional: **`prioby_calls`** (`-calls`) counts every call of the native function
 
 ## Quick start
 
-[docs/install.md](docs/install.md): one `docker run` next to your Parca server and agent.
+On a Linux server with Docker, from a copy of this repository:
+
+```sh
+# try it on one machine (also starts a Parca server: http://localhost:7070)
+docker compose -f deploy/compose.yml --profile parca up -d
+
+# or send to your own Parca server
+PARCA=10.0.0.5:7070 docker compose -f deploy/compose.yml up -d
+```
+
+This runs the stock Parca agent and the Prioby collector, already set up. Settings, checks and the install without Compose: [docs/install.md](docs/install.md).
 
 ## Support
 
@@ -99,6 +109,7 @@ Pyroscope appears in the 8 lab apps and in the frozen results as a comparison ba
 | `collector/` | The `prioby` collector (Go) and its eBPF probes (`bpf/`) |
 | `third_party/opentelemetry-ebpf-profiler/` | Vendored profiler library with our patches |
 | `sdk/` | Opt-in SDKs: `node/` (also Bun), `python/`, `ruby/`, `java/`, `dotnet/` |
+| `deploy/compose.yml` | Install: the stock agent + the collector (+ an optional Parca server) |
 | `deploy/compose.lab.yml` | The collector next to the lab's Parca |
 | `lab/` | Lab: Parca server + agent (`parca/`), 8 test apps, load, judge and results (`tool-matrix/`), results page |
 | `docs/` | Install guide, SDK pages (`sdk/`), SDK spec, NOTES (evidence), architecture page |

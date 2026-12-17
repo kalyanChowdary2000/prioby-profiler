@@ -1,0 +1,6 @@
+# Parca server for `docker compose -f deploy/compose.yml --profile parca`: keeps profiles inside the container.
+object_storage:
+  bucket:
+    type: "FILESYSTEM"
+    config:
+      directory: "./data"

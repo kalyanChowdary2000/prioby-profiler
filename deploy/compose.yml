@@ -1,0 +1,69 @@
+# Prioby in one command: the stock Parca agent and the prioby collector on this host, sending to a Parca server.
+#
+#   Try it (also starts a Parca server, web page on http://localhost:7070):
+#     docker compose -f deploy/compose.yml --profile parca up -d
+#   Use your own Parca server (host:port of its gRPC/HTTP address, on a private network):
+#     PARCA=10.0.0.5:7070 docker compose -f deploy/compose.yml up -d
+#   Check:   docker compose -f deploy/compose.yml ps        (prioby turns "healthy" once it can write to Parca)
+#   Remove:  docker compose -f deploy/compose.yml --profile parca down
+#
+# Settings (environment variables, all optional):
+#   PARCA           Parca server host:port                       default parca:7070 (the server of --profile parca)
+#   NODE_NAME       name of this host in Parca's node label     default docker-host
+#   OFF_CPU         share of off-CPU events the agent records   default 0.1 (docs/install.md)
+#   CPU_HZ          agent CPU samples per second                default 19
+#   PRIOBY_CALLS    native functions to count, comma-separated  default none (docs/install.md, -calls)
+#   PARCA_PORT      host port of the --profile parca server     default 7070
+# Needs Linux >= 5.10 with BTF (/sys/kernel/btf/vmlinux). The image is built from this repository until it is published.
+name: prioby
+
+services:
+  parca-agent:
+    image: ghcr.io/parca-dev/parca-agent:v0.52.1
+    command:
+      - --node=${NODE_NAME:-docker-host}
+      - --config-path=/etc/parca-agent/parca-agent.yaml
+      - --remote-store-address=${PARCA:-parca:7070}
+      - --remote-store-insecure
+      - --off-cpu-threshold=${OFF_CPU:-0.1}
+      - --profiling-cpu-sampling-frequency=${CPU_HZ:-19}
+    privileged: true # as Parca documents the agent
+    pid: host
+    cgroup: host # container IDs come from /proc/<pid>/cgroup
+    volumes:
+      - ./parca-agent.yaml:/etc/parca-agent/parca-agent.yaml:ro
+      - /sys/kernel/debug:/sys/kernel/debug
+      - /sys/fs/bpf:/sys/fs/bpf
+      - /sys/fs/cgroup:/sys/fs/cgroup:ro
+      - /lib/modules:/lib/modules:ro
+      - /run:/run # docker socket: container names and labels
+    restart: unless-stopped
+
+  prioby:
+    build: { context: .., dockerfile: collector/Dockerfile }
+    image: prioby:local
+    command: ["-server", "http://${PARCA:-parca:7070}", "-fsync", "-net", "-calls=${PRIOBY_CALLS:-}"]
+    pid: host
+    cgroup: host
+    # Six capabilities, no --privileged (SECURITY.md). CHECKPOINT_RESTORE: without it Java, .NET and Python frames stay unnamed.
+    cap_add: [BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE]
+    volumes:
+      - /sys/kernel/debug:/sys/kernel/debug
+      - /sys/fs/cgroup:/sys/fs/cgroup:ro
+    healthcheck: # writes one tiny fireweave_ping profile: proves the write path to Parca
+      test: ["CMD", "/prioby", "-server", "http://${PARCA:-parca:7070}", "-ping"]
+      interval: 5m
+      start_period: 30s
+      start_interval: 5s
+      timeout: 30s
+    restart: unless-stopped
+
+  # Optional: a Parca server, for trying Prioby on one machine. Data is lost when the container is removed.
+  parca:
+    profiles: [parca]
+    image: ghcr.io/parca-dev/parca:v0.30.1
+    command: [/parca, --http-address=:7070, --config-path=/etc/parca/parca.yaml]
+    ports: ["${PARCA_PORT:-7070}:7070"]
+    volumes:
+      - ./parca.yaml:/etc/parca/parca.yaml:ro
+    restart: unless-stopped

@@ -2,55 +2,73 @@
 
 `prioby` runs next to an unmodified Parca server and the stock `parca-agent`. The agent profiles CPU and uploads debuginfo; `prioby` adds the function behind database, network and disk waits. You need both.
 
-## Requirements
+## Before you start
 
-- Linux 5.10 or newer with BTF (`ls /sys/kernel/btf/vmlinux`). Tested: 7.0, arm64. x86_64: the image builds; not yet run on an x86 kernel.
-- A Parca server (tested: v0.30.1) on a **private network**: its write endpoint has no authentication ([SECURITY.md](../SECURITY.md)).
-- `parca-agent` (tested: v0.52.1) on the same host.
-- Docker.
+- A Linux server with Docker, kernel 5.10 or newer. Check: `ls /sys/kernel/btf/vmlinux` must list a file. Tested: kernel 7.0 on arm64; x86_64 builds but has not been run yet.
+- A copy of this repository on that server (`git clone https://github.com/kalyanChowdary2000/prioby-profiler`): the image is built from it until it is published.
 
-## 1. Run the stock agent
+## Install: one command
 
-Run `parca-agent` as Parca documents it, with off-CPU recording on. It is off by default, and stock Parca's own wait results need it:
+Run from the repository folder. Pick one:
 
-```
---off-cpu-threshold=0.1
-```
-
-The value is the share of off-CPU events recorded. 0.1 named the same functions as 1 at about a quarter of the agent CPU (agent CPU median 2.2% of one core vs 8.2% at 1; Java and Rust, 6 of 6 functions named at both; [NOTES](NOTES.md) "Sampling test"). Parca's wait values are then about 10% of the real time. The lab judge uses 1.
-
-CPU sampling rate: the agent's default, 19 Hz, is what we tested most. `--profiling-cpu-sampling-frequency=100` gives about 5× the samples for about 28% more agent memory and the same median CPU (NOTES "P11"). 1000 Hz used 3.4× the memory; use it only for short investigations.
-
-## 2. Run prioby
+**Try it on one machine.** This also starts a Parca server; open http://localhost:7070 afterwards.
 
 ```sh
+docker compose -f deploy/compose.yml --profile parca up -d
+```
+
+**Send to your own Parca server** (tested: v0.30.1). Put it on a private network: its write endpoint has no login ([SECURITY.md](../SECURITY.md)).
+
+```sh
+PARCA=10.0.0.5:7070 docker compose -f deploy/compose.yml up -d
+```
+
+The first run builds the image (a few minutes). This starts two containers on the server:
+
+- **parca-agent**: the stock Parca agent (v0.52.1). It records what uses the CPU and uploads what Parca needs to name compiled code. Already set up with off-CPU recording at 0.1 and the labels the compare script needs (`container`, `container_id`, `version`; `deploy/parca-agent.yaml`). If this server already runs a `parca-agent`, stop it first: one is enough.
+- **prioby**: the collector. It records database, network and disk waits with the function that caused them.
+
+Optional settings go in front of the command, like `PARCA` above:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `PARCA` | the Parca server of `--profile parca` | your Parca server, `host:port` |
+| `NODE_NAME` | `docker-host` | this server's name in Parca (`node` label) |
+| `OFF_CPU` | `0.1` | share of off-CPU events the agent records (below) |
+| `CPU_HZ` | `19` | agent CPU samples per second (below) |
+| `PRIOBY_CALLS` | none | native functions to count (`-calls`, below) |
+| `PARCA_PORT` | `7070` | web page port of the `--profile parca` server |
+
+**Check it:** `docker compose -f deploy/compose.yml ps` shows `prioby` as `healthy` within a minute: it has written a test profile to Parca. In Parca, the profile types `fireweave_net` and `fireweave_fsync` appear 10 s after your apps do network or disk work, next to the agent's CPU profiles.
+
+**Remove:** `docker compose -f deploy/compose.yml --profile parca down`. Profiles already written stay in your own Parca server; the `--profile parca` server loses them.
+
+To label profiles with your app's build, set the `org.opencontainers.image.version` label on your app's container (in its image, or `docker run --label org.opencontainers.image.version=1.4.2`).
+
+### Agent settings, measured
+
+Off-CPU at 0.1 named the same functions as at 1 for about a quarter of the agent CPU (agent CPU median 2.2% of one core vs 8.2% at 1; Java and Rust, 6 of 6 functions named at both; [NOTES](NOTES.md) "Sampling test"). Parca's own wait values are then about 10% of the real time. The lab judge uses 1.
+
+CPU sampling: 19 Hz, the agent's default, is what we tested most. 100 Hz gives about 5× the samples for about 28% more agent memory and the same median CPU (NOTES "P11"). 1000 Hz used 3.4× the memory; use it only for short investigations.
+
+## Install without Compose
+
+Run the stock `parca-agent` as Parca documents it, with `--off-cpu-threshold=0.1` and the relabel rules of `deploy/parca-agent.yaml` (`--config-path`). Then:
+
+```sh
+docker build -f collector/Dockerfile -t prioby .
 docker run -d --name prioby --restart unless-stopped \
   --pid host --cgroupns host \
   --cap-add BPF --cap-add PERFMON --cap-add SYS_PTRACE \
   --cap-add SYS_RESOURCE --cap-add SYSLOG --cap-add CHECKPOINT_RESTORE \
   -v /sys/kernel/debug:/sys/kernel/debug \
   -v /sys/fs/cgroup:/sys/fs/cgroup:ro \
-  ghcr.io/kalyanchowdary2000/prioby:v0.1.0 \
-  -server http://<parca-host>:7070 -fsync -net
+  prioby -server http://<parca-host>:7070 -fsync -net
 ```
 
-Until the image is published, build it from this repository: `docker build -f collector/Dockerfile -t prioby .` and use `prioby` as the image name.
+If the Parca server runs in Docker on the same host, add `--network <its network>` and use its container name in `-server`. Once published, the image will be `ghcr.io/kalyanchowdary2000/prioby:v0.1.0`.
 
-If the Parca server runs in Docker on the same host, add `--network <its network>` and use its container name in `-server`.
-
-## 3. Check it
-
-```sh
-docker logs prioby
-```
-
-Expect `probe fsync_wait attached` and `probe net_wait attached`, then every 60 s a `frames (...)` line. A frame type whose frames are all unnamed (`total/unnamed` equal), other than `native`, means its runtime is not being walked.
-
-In Parca, the profile types `fireweave_net` and `fireweave_fsync` appear after the first flush (10 s) with traffic. Health check, writes one tiny `fireweave_ping` profile:
-
-```sh
-docker exec prioby /prioby -server http://<parca-host>:7070 -ping
-```
+Check: `docker logs prioby` shows `probe fsync_wait attached` and `probe net_wait attached`, then every 60 s a `frames (...)` line. A frame type whose frames are all unnamed (`total/unnamed` equal), other than `native`, means its runtime is not being walked. Health check (writes one tiny `fireweave_ping` profile): `docker exec prioby /prioby -server http://<parca-host>:7070 -ping`.
 
 ## Flags
 
@@ -100,7 +118,7 @@ node collector/scripts/compare.mjs --container <name> \
 
 `--fn` takes exact function names as Parca shows them; without it the script lists the top 15 functions. Name functions that the compiler inlined with `--fn`: Parca's top table does not list them. The markdown and JSON go to `results/` (`--out` to change). prioby writes a profile every 10 s, stamped with the start of those 10 s: leave at least 10 s without the load you compare between the two windows, or one window counts the other's calls.
 
-## Remove
+## Remove (without Compose)
 
 ```sh
 docker rm -f prioby

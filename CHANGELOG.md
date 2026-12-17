@@ -4,6 +4,8 @@
 
 - Opt-in SDKs (L3) for Node and Bun, Python, Ruby, Java and .NET (`sdk/`, [docs/sdk/](docs/sdk/README.md)): the function behind async DB and HTTP calls (`prioby_async`) and memory by stack (`prioby_memory`). Off unless `PRIOBY_SDK_ENABLED=1`. Not published to package registries yet.
 - Lab judge scores the SDKs; results page has an SDK table with the cost per language.
+- One-command install (`deploy/compose.yml`): the stock agent, already set up, plus the collector, with an optional Parca server to try it on one machine.
+- `-calls`: counts calls of named native functions (`prioby_calls`, kernel ≥ 6.6). `collector/scripts/compare.mjs`: two time windows of one app, per function (CPU, waits per call, CPU per call). Agent labels `container_id` and `version`.
 
 ## v0.1.0 — not released yet
 
