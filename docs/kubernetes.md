@@ -49,7 +49,6 @@ kubectl -n parca logs ds/prioby
 ```sh
 kubectl apply -f deploy/kubernetes/ui.yaml
 kubectl -n parca port-forward svc/prioby-ui 7171 &
-kubectl -n parca port-forward svc/parca 7070 &   # for the flame-graph links
 ```
 
 Open http://localhost:7171 ([what it shows](ui.md)). `ui.yaml` adds a headless Service, `prioby-status`, whose name resolves to every collector pod, so the Hosts page shows each node. It also adds the page's Deployment (it runs as non-root, with a read-only file system and no API token) and a Service. The page has no login: reach it with `port-forward`, or put an authenticating proxy in front of it. Until the image is published, build it (`docker build -f ui/Dockerfile -t prioby-ui:local .`), load it into the cluster and set `image: prioby-ui:local`.

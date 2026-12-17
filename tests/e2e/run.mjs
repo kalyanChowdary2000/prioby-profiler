@@ -13,7 +13,7 @@ import { dirname, join, resolve } from "node:path"
 
 const ROOT = resolve(dirname(new URL(import.meta.url).pathname), "../..")
 const KEEP = process.argv.includes("--keep"), SHOTS = process.argv.includes("--shots")
-const ENV = { ...process.env, PARCA_PORT: "7080", UI_PORT: "7181", NODE_NAME: "e2e-node", PRIOBY_CALLS: "main.scoreOrders", PARCA_LINK: "http://localhost:7080" }
+const ENV = { ...process.env, PARCA_PORT: "7080", UI_PORT: "7181", NODE_NAME: "e2e-node", PRIOBY_CALLS: "main.scoreOrders" }
 const TRY = ["compose", "-p", "prioby-e2e", "-f", "deploy/compose.yml", "--profile", "parca"]
 const DEMO = ["compose", "-p", "prioby-e2e-demo", "-f", "deploy/demo/compose.yml", "-f", "tests/e2e/compose.yml"]
 const UI = "http://127.0.0.1:7181", SHOP = "http://127.0.0.1:9180", PARCA = "http://127.0.0.1:7080"
@@ -35,6 +35,7 @@ const ms = (ns) => +(ns / 1e6).toFixed(2)
 const shopStats = () => json(`${SHOP}/stats`)
 const nodeStats = () => JSON.parse(docker(...DEMO, "exec", "-T", "shop-node", "node", "-e", "fetch('http://127.0.0.1:8080/stats').then(r=>r.text()).then(console.log)"))
 const row = (rows, fn) => rows.find((r) => r.fn === fn)
+const enc = encodeURIComponent
 // Parca's query_range for one query since the test started, summed by the given labels
 const series = async (query, sumBy = [], from = t0, to = Date.now()) => {
   const q = new URLSearchParams({ query, start: new Date(from).toISOString(), end: new Date(to).toISOString(), step: "10s" })
@@ -98,6 +99,8 @@ try {
       const a = (await json(`${UI}/api/apps?since=15m`)).apps.find((x) => x.container === "demo-shop" && x.version === "1.0")
       return a?.netCalls > 0 && a?.fsyncCalls > 0 && a
     }, 180)
+    // Parca names Go frames once the agent has uploaded the binary's debug info: until then CPU shows addresses
+    await until("demo-shop's CPU named by function", async () => (await json(`${UI}/api/app?since=15m&container=demo-shop&version=1.0&match=${enc("^main\\.")}`)).cpu.some((r) => r.fn === "main.scoreOrders"), 180)
     await sleep(75) // let the load run
     docker(...DEMO, "stop", "load", "load-node")
     await sleep(25) // the collector writes every 10 s, the SDK every 10 s: let the last windows arrive
@@ -216,7 +219,32 @@ try {
     return { version: c.version, seriesWritten: c.seriesWritten, checks: c.checks.map((x) => `${x.status} ${x.name}`) }
   })
 
-  await scenario("S12", "The UI in a browser: every page renders its data, and a function's link opens its flame graph in Parca", () => {
+  await scenario("S12", "Call paths and history: the flame graph, one function's callers, callees and calls over time, any profile type", async () => {
+    const NETW = "prioby_net:net_wait:nanoseconds:calls:count:delta", NETC = "prioby_net:calls:count:calls:count:delta", CPU = "parca_agent:samples:count:cpu:nanoseconds:delta"
+    const sel = (t, v) => `${t}{container="demo-shop",version="${v}"}`, r = `from=${t0}&to=${Date.now()}`
+    const { tree } = await json(`${UI}/api/flame?${r}&query=${enc(sel(NETW, "1.0"))}`)
+    const find = (n, path) => n.n === "main.listProducts" ? [...path, n] : (n.c ?? []).reduce((got, c) => got ?? find(c, [...path, n]), null)
+    const path = find(tree, [])
+    check(path, "main.listProducts is not in the flame graph of the network waits")
+    check(JSON.stringify(path.at(-1).c ?? []).includes("database/sql"), "no database/sql call under main.listProducts in the flame graph")
+    const table = row(v1.waits[NET], "main.listProducts")
+    const f = await json(`${UI}/api/function?${r}&query=${enc(sel(NETW, "1.0"))}&calls=${enc(sel(NETC, "1.0"))}&fn=main.listProducts`)
+    check(near(f.total, table.a.ns, 0.01) && near(f.calls, table.a.calls, 0.01), `function panel ${f.calls} calls ${ms(f.total)} ms, the app table ${table.a.calls} calls ${ms(table.a.ns)} ms`)
+    check(f.callers.some((c) => c.fn.startsWith("main.")) && f.callees.some((c) => c.fn.startsWith("database/sql")), `callers ${JSON.stringify(f.callers)} callees ${JSON.stringify(f.callees)}`)
+    const sliced = f.points.reduce((t, p) => t + p[2], 0)
+    check(near(sliced, f.calls, 0.02), `calls over time add up to ${sliced}, the whole range has ${f.calls}`)
+    const c = await json(`${UI}/api/chart?${r}&query=${enc(`${NETC}{container="demo-shop"}`)}&by=version`)
+    const parca = await series(`${NETC}{container="demo-shop"}`, ["version"])
+    for (const v of ["1.0", "2.0"]) {
+      const got = c.series.find((x) => x.labels.version === v)?.points.reduce((t, p) => t + p[1], 0), want = parca.find((x) => x.labels.version === v)?.total
+      check(got && near(got, want, 0.01), `chart, version ${v}: ${got} calls, Parca ${want}`)
+    }
+    const containers = (await json(`${UI}/api/values?${r}&type=${CPU}&label=container`)).values.map((x) => x[0])
+    check(containers.includes("demo-shop") && containers.includes("e2e-shop-node"), `CPU by container: ${containers}`)
+    return { path: path.map((n) => n.n).slice(-4), calls: f.calls, msPerCall: ms(f.total / f.calls), callers: f.callers.map((x) => x.fn), slices: f.points.length, slicedCalls: sliced }
+  })
+
+  await scenario("S13", "The UI in a browser: every page renders its data; flame graphs, the function panel and the build diff work", () => {
     const dir = mkdtempSync(join(tmpdir(), "prioby-e2e-shots-"))
     writeFileSync(join(dir, "shots.mjs"), browserScript())
     docker("rm", "-f", "prioby-e2e-browser")
@@ -229,10 +257,10 @@ try {
     if (SHOTS) for (const f of readdirSync(dir).filter((f) => f.endsWith(".png"))) copyFileSync(join(dir, f), join(ROOT, "docs/img", f))
     check(!r.missing.length, `missing on the pages: ${r.missing.join("; ")}`)
     check(!r.errors.length, `browser errors: ${r.errors.join("; ")}`)
-    return { pages: r.pages, parca: r.parca, screenshots: SHOTS ? "docs/img/ui-*.png" : "not saved (--shots)" }
+    return { pages: r.pages, clicks: r.clicks, screenshots: SHOTS ? "docs/img/ui-*.png" : "not saved (--shots)" }
   })
 
-  await scenario("S13", "Parca outage: the collector keeps its windows, resends them, and drops none", async () => {
+  await scenario("S14", "Parca outage: the collector keeps its windows, resends them, and drops none", async () => {
     docker(...DEMO, "start", "load")
     await sleep(15)
     const t1 = Date.now()
@@ -250,7 +278,7 @@ try {
   })
 } finally {
   stop = false
-  if (!KEEP) await scenario("S14", "Remove: both stacks go away and nothing else on the host is touched", () => {
+  if (!KEEP) await scenario("S15", "Remove: both stacks go away and nothing else on the host is touched", () => {
     docker(...DEMO, "down", "-v", "--remove-orphans")
     docker(...TRY, "down", "-v", "--remove-orphans")
     const left = docker("ps", "-a", "--filter", "label=com.docker.compose.project=prioby-e2e", "-q").trim() + docker("ps", "-a", "--filter", "label=com.docker.compose.project=prioby-e2e-demo", "-q").trim()
@@ -280,31 +308,52 @@ pg.on("pageerror", (e) => errors.push(e.message))
 pg.on("console", (m) => { if (m.type() === "error") errors.push(m.text()) })
 async function page(name, hash, want) {
   await pg.goto(UI + "/" + hash)
+  // the last 15 minutes: the whole test fits, so the charts show its load rather than an empty hour
+  if (await pg.locator("#since").inputValue() !== "15m") await pg.selectOption("#since", "15m")
   await pg.waitForFunction(() => document.querySelector("#main") && !document.querySelector("#main .loading"), null, { timeout: 120000 })
   const text = await pg.locator("#main").innerText()
   for (const w of want) if (!text.includes(w)) missing.push(name + ": " + w)
   pages[name] = text.length
   await pg.screenshot({ path: "ui-" + name + ".png", fullPage: true })
 }
+const APP = "#/app?container=demo-shop&version=2.0&match=%5Emain%5C."
+const NETQ = encodeURIComponent('prioby_net:net_wait:nanoseconds:calls:count:delta{container="demo-shop"}')
 await page("apps", "#/apps", ["demo-shop", "2.0", "e2e-shop-node"])
-await page("app", "#/app?container=demo-shop&version=2.0&match=%5Emain%5C.", ["main.listProducts", "main.getShippingQuote", "main.saveReceiptSync", "main.scoreOrders"])
-await page("compare", "#/compare?container=demo-shop&a=1.0&b=2.0&failOver=20&match=%5Emain%5C.", ["Gate: fail", "main.scoreOrders"])
+// not main.getShippingQuote: it mostly waits, so a short run may give it no CPU sample, and Go's HTTP wait is not tied to it (S4)
+await page("app", APP, ["main.listProducts", "main.saveReceiptSync", "main.scoreOrders"])
+await page("compare", "#/compare?container=demo-shop&a=1.0&b=2.0&failOver=20&match=%5Emain%5C.", ["Gate: fail", "main.scoreOrders", "Where the shares moved"])
 await page("sdk", "#/sdk", ["e2e-shop-node", "inuse_space"])
 await page("hosts", "#/hosts", ["e2e-node", "Last write to Parca"])
-// follow the flame-graph link of main.listProducts to Parca's own page (the link says localhost:7080: the browser here reaches Parca as parca:7070)
-await pg.goto(UI + "/#/app?container=demo-shop&version=2.0&match=%5Emain%5C.")
+await page("explore", "#/explore?query=" + NETQ, ["Flame graph", "prioby_net:net_wait"])
+const clicks = {}, want = (name, ok) => { clicks[name] = ok; if (!ok) missing.push(name) }
+const boxes = (sel) => pg.waitForFunction((s) => document.querySelectorAll(s + " .fg-n").length > 5, sel, { timeout: 60000 }).then(() => true, () => false)
+// Compare: the diff flame graph of build A and B
+await pg.goto(UI + "/#/compare?container=demo-shop&a=1.0&b=2.0&failOver=20&match=%5Emain%5C.")
+want("compare: diff flame graph", await boxes("#diff"))
+await pg.screenshot({ path: "ui-compare.png", fullPage: true })
+// Explore: click main.listProducts in the flame graph, its panel names the database call under it
+await pg.goto(UI + "/#/explore?query=" + NETQ)
+want("explore: flame graph", await boxes("#fg"))
+await pg.locator("#fg .fg-n", { hasText: "main.listProducts" }).first().click()
+want("explore: panel of the clicked function", await pg.waitForFunction(() => document.querySelector("#fpanel")?.innerText.includes("database/sql"), null, { timeout: 60000 }).then(() => true, () => false))
+await pg.locator("#fg .fg-bar input").fill("database/sql")
+await pg.screenshot({ path: "ui-explore.png", fullPage: true })
+// One app: a function's panel (charts, callers, callees) and a flame graph that opens on click
+await pg.goto(UI + "/" + APP)
 await pg.waitForFunction(() => !document.querySelector("#main .loading"), null, { timeout: 120000 })
-const href = await pg.locator("tr", { hasText: "main.listProducts" }).first().locator("a[title='Flame graph in Parca']").getAttribute("href")
-const u = new URL(href), parca = { filter: u.searchParams.get("profile_filters"), query: u.searchParams.get("expression_a") }
-await pg.goto("http://parca:7070/" + u.search)
-await pg.waitForTimeout(8000)
-const close = pg.getByRole("button", { name: "Close" }); if (await close.count()) await close.first().click()
-const body = await pg.locator("body").innerText()
-parca.typeShown = body.includes("prioby_net:net_wait")
-if (!parca.typeShown) missing.push("Parca: the profile type prioby_net:net_wait is not preselected")
-await pg.screenshot({ path: "ui-parca-link.png" })
+await pg.locator("button.fnbtn", { hasText: "main.listProducts" }).first().click()
+want("app: function panel", await pg.waitForFunction(() => [...document.querySelectorAll(".panel")].some((p) => p.innerText.includes("Called from") && p.querySelectorAll("svg.chart").length), null, { timeout: 60000 }).then(() => true, () => false))
+await pg.screenshot({ path: "ui-function.png", fullPage: false, clip: await pg.locator(".panel").first().boundingBox().then((b) => ({ x: 0, y: Math.max(0, b.y - 80), width: 1400, height: Math.min(b.height + 120, 1000) })) })
+await pg.locator("details.flame summary").first().click()
+want("app: flame graph opens", await boxes("details.flame[open]"))
+// no link leaves the page (to Parca's own page or anywhere else); container names may contain "parca", so look at hrefs
+for (const h of ["#/apps", APP, "#/explore", "#/hosts"]) {
+  await pg.goto(UI + "/" + h); await pg.waitForTimeout(1500)
+  const out = await pg.locator("a[href^='http'], a[href^='//']").evaluateAll((as) => as.map((a) => a.href))
+  if (out.length) missing.push(h + ": links out of the page: " + out.join(" "))
+}
 await b.close()
-console.log(JSON.stringify({ pages, parca, missing, errors: errors.filter((e) => !e.includes("favicon")) }))
+console.log(JSON.stringify({ pages, clicks, missing, errors: errors.filter((e) => !e.includes("favicon")) }))
 process.exit(0)
 `
 }

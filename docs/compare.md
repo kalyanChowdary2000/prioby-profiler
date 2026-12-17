@@ -20,11 +20,11 @@ node compare.mjs --parca http://<parca>:7070 --container shop --a version=1.4.1 
 
 | Option | Meaning |
 |---|---|
-| `--container` | the container name as Parca's `container` label shows it; a regular expression matches replicas (`'shop-.*'`) |
+| `--container` | the container name, as the Prioby page's Apps list shows it (the `container` label); a regular expression matches replicas (`'shop-.*'`) |
 | `--a`, `--b` | `version=<v>`: that build, searched in the last `--since`; or a time window `<from>/<to>` (ISO times or epoch ms) |
 | `--since` | how far back `version=` looks (default `1h`; `30m`, `6h`, `2d`) |
 | `--match` | show only functions whose name matches (your package, module or class name) |
-| `--fn` | exact function names instead, as Parca shows them (also finds functions the compiler inlined) |
+| `--fn` | exact function names instead, as the Prioby page shows them (also finds functions the compiler inlined) |
 | `--top` | rows per table (default 15) |
 | `--fail-over N` | exit 1 if a function got more than N% worse (below) |
 | `--out` | folder for the Markdown and JSON reports (default `results`) |
@@ -63,4 +63,4 @@ It exits 1, and lists the functions, when a function's time per call (CPU or wai
 - Give both sides similar traffic; per-call numbers are fair across different amounts of traffic, totals are not.
 - With time windows, leave at least 10 seconds between them: prioby writes every 10 seconds, and a block that spans both windows counts in both.
 - Live memory (`inuse_space`) is shown as shares, because summing snapshots has no meaning.
-- Parca's own **Compare** tab shows two flame graphs with the difference colored; use it to see where in the stack a change sits.
+- The Prioby page's **Compare** shows the same tables, and a flame graph of build B colored by the change from A, to see where in the stack a change sits ([ui.md](ui.md#compare)).

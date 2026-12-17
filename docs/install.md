@@ -12,7 +12,7 @@
 
 Run from the repository folder. Pick one:
 
-**Try it on one machine.** This also starts a Parca server; open http://localhost:7070 afterwards. The page listens on this machine only (`PARCA_BIND` below); from another computer use `ssh -L 7070:localhost:7070 <server>`.
+**Try it on one machine.** This also starts a Parca server to store the data; open the Prioby page at http://localhost:7171 afterwards ([ui.md](ui.md)). Both listen on this machine only (`PARCA_BIND` below); from another computer use `ssh -L 7171:localhost:7171 <server>`.
 
 ```sh
 docker compose -f deploy/compose.yml --profile parca up -d
@@ -43,9 +43,8 @@ Optional settings go in front of the command, like `PARCA` above:
 | `PARCA_BIND` | `127.0.0.1` | address that port listens on; `0.0.0.0` opens it to the network (it has no login) |
 | `PRIOBY_TOKEN` | none | sent as `Authorization: Bearer <token>` with every write, for a proxy in front of Parca |
 | `UI_PORT` | `7171` | port of the Prioby page (on `PARCA_BIND`) |
-| `PARCA_LINK` | `http://localhost:PARCA_PORT` | Parca's address as your browser reaches it, for the page's links to flame graphs |
 
-**Check it:** `docker compose -f deploy/compose.yml ps` shows `prioby` as `healthy` within a minute: it has written a test profile to Parca. `docker compose -f deploy/compose.yml exec prioby /prioby -check -server http://${PARCA:-parca:7070}` prints what this host supports (kernel, BTF, capabilities, the Parca server, container labels) with `ok`, `warn` or `FAIL` per line. In Parca, the profile types `prioby_net` and `prioby_fsync` appear 10 s after your apps do network or disk work, next to the agent's CPU profiles.
+**Check it:** `docker compose -f deploy/compose.yml ps` shows `prioby` as `healthy` within a minute: it has written a test profile to Parca. `docker compose -f deploy/compose.yml exec prioby /prioby -check -server http://${PARCA:-parca:7070}` prints what this host supports (kernel, BTF, capabilities, the Parca server, container labels) with `ok`, `warn` or `FAIL` per line. On the Prioby page, your apps' waits appear 10 s after they do network or disk work, next to the agent's CPU profiles.
 
 **Remove:** `docker compose -f deploy/compose.yml --profile parca down`. Profiles already written stay in your own Parca server; the `--profile parca` server loses them.
 
@@ -102,7 +101,7 @@ When Parca cannot be reached, prioby keeps up to 30 unsent windows (5 minutes at
 
 Operator metrics (`-metrics`): `prioby_traces_total`, `prioby_net_unjoined_total`, `prioby_series_written_total`, `prioby_write_errors_total`, `prioby_windows_dropped_total`, `prioby_pending_windows`, `prioby_last_write_timestamp_seconds`, `prioby_build_info`.
 
-`-calls main.scoreOrders,score_orders` counts every call of the named functions, in every process on the host that runs a binary holding them. Name each function the way Parca shows it: the exact symbol for C and Go (`main.scoreOrders`), the function's own name for Rust (`score_orders`; plain functions, not generic ones). It works only for compiled code (C, C++, Go, Rust) and needs:
+`-calls main.scoreOrders,score_orders` counts every call of the named functions, in every process on the host that runs a binary holding them. Name each function the way the Prioby page shows it: the exact symbol for C and Go (`main.scoreOrders`), the function's own name for Rust (`score_orders`; plain functions, not generic ones). It works only for compiled code (C, C++, Go, Rust) and needs:
 
 - kernel 6.6 or newer (one `uprobe_multi` link per binary; no extra capability). On an older kernel prioby logs a warning and runs without call counting;
 - a symbol table in the binary: Go built with `-ldflags=-s` and stripped binaries have none;

@@ -5,7 +5,7 @@
 //   waits (collector): database and other services (prioby_net), disk flushes (prioby_fsync): calls, time,
 //                      time per call
 //   SDKs:              async database and HTTP waits (prioby_async), memory (prioby_memory), when an app sends them
-// Needs only Node 18 or newer: no packages. Reads Parca's HTTP query API (the one its web page uses).
+// Needs only Node 18 or newer: no packages. Reads Parca's HTTP query API.
 //
 // usage: node compare.mjs --container <name> --a <side> --b <side> [options]
 //   <side>        version=<v>      the app's build, by its version label (searched in the last --since)
@@ -44,9 +44,9 @@ function fields(b) {
 }
 const ints = (w, v) => { if (w === 0) return [v]; const r = []; for (let i = 0; i < v.length;) { let x; [x, i] = varint(v, i); r.push(x) } return r }
 
-// Per function: the value of the samples whose stack holds it, each sample once (inlined functions included: every
-// line of a location counts). Also the profile total.
-export function fnTotals(gz) {
+// Every sample with its stack, leaf first: one frame per line of each location (inlined functions included),
+// with its source file and line. A location the server could not name becomes its address.
+export function parseProfile(gz) {
   const b = gz[0] === 0x1f && gz[1] === 0x8b ? gunzipSync(gz) : gz
   const strings = [], funcs = new Map(), locs = new Map(), samples = []
   for (const [f, w, v] of fields(b)) {
@@ -54,28 +54,89 @@ export function fnTotals(gz) {
       const s = { locs: [], value: 0 }
       for (const [sf, sw, sv] of fields(v)) { if (sf === 1) s.locs.push(...ints(sw, sv)); else if (sf === 2 && !s.set) { s.value = ints(sw, sv)[0]; s.set = true } }
       samples.push(s)
-    } else if (f === 4) { // Location: 1 id, 4 line (1 function_id)
-      let id = 0; const fns = []
-      for (const [lf, , lv] of fields(v)) { if (lf === 1) id = lv; else if (lf === 4) for (const [nf, , nv] of fields(lv)) if (nf === 1) fns.push(nv) }
-      locs.set(id, fns)
-    } else if (f === 5) { // Function: 1 id, 2 name
+    } else if (f === 4) { // Location: 1 id, 3 address, 4 line (1 function_id, 2 line)
+      let id = 0, address = 0; const lines = []
+      for (const [lf, , lv] of fields(v)) {
+        if (lf === 1) id = lv; else if (lf === 3) address = lv
+        else if (lf === 4) { let fid = 0, ln = 0; for (const [nf, , nv] of fields(lv)) { if (nf === 1) fid = nv; else if (nf === 2) ln = nv } lines.push([fid, ln]) }
+      }
+      locs.set(id, { address, lines })
+    } else if (f === 5) { // Function: 1 id, 2 name, 4 filename
       let id = 0, name = 0, file = 0
       for (const [ff, , fv] of fields(v)) { if (ff === 1) id = fv; else if (ff === 2) name = fv; else if (ff === 4) file = fv }
       funcs.set(id, [name, file])
     } else if (f === 6) strings.push(Buffer.from(v).toString())
   }
+  const frames = (l) => {
+    const loc = locs.get(l)
+    if (!loc) return []
+    const named = loc.lines.map(([fid, line]) => { const [n, f] = funcs.get(fid) ?? [0, 0]; return strings[n] ? { fn: strings[n], file: strings[f] ?? "", line } : null }).filter(Boolean)
+    return named.length ? named : [{ fn: `0x${loc.address.toString(16)}`, file: "", line: 0, address: true }]
+  }
+  return samples.map((s) => ({ value: s.value, frames: s.locs.flatMap(frames) }))
+}
+
+// Per function: the value of the samples whose stack holds it, each sample once (inlined functions included: every
+// line of a location counts). Also the profile total.
+export function fnTotals(gz) {
   const fns = {}, files = {}
   let total = 0
-  for (const s of samples) {
+  for (const s of parseProfile(gz)) {
     total += s.value
     const names = new Set()
-    for (const l of s.locs) for (const fid of locs.get(l) ?? []) {
-      const [n, f] = funcs.get(fid) ?? [0, 0]
-      if (strings[n]) { names.add(strings[n]); if (strings[f]) files[strings[n]] = strings[f] }
-    }
+    for (const fr of s.frames) if (!fr.address) { names.add(fr.fn); if (fr.file) files[fr.fn] = fr.file }
     for (const n of names) fns[n] = (fns[n] ?? 0) + s.value
   }
   return { total, fns, files }
+}
+
+// The flame graph: a tree from the root, children merged by function name, each node with its total, its own
+// (self) value, its file and its busiest lines. Children under minShare of the total are merged into one node
+// that says how many it holds.
+export function flameTree(samples, minShare = 0.001) {
+  const root = { n: "all", v: 0, s: 0, f: "", l: new Map(), c: new Map() }
+  for (const { frames, value } of samples) {
+    root.v += value
+    let node = root
+    for (let i = frames.length - 1; i >= 0; i--) {
+      const fr = frames[i]
+      let ch = node.c.get(fr.fn)
+      if (!ch) node.c.set(fr.fn, ch = { n: fr.fn, v: 0, s: 0, f: fr.file, l: new Map(), c: new Map() })
+      ch.v += value
+      if (fr.line) ch.l.set(fr.line, (ch.l.get(fr.line) ?? 0) + value)
+      node = ch
+    }
+    node.s += value
+  }
+  const min = root.v * minShare
+  const plain = (node) => {
+    const kids = [...node.c.values()].sort((a, b) => b.v - a.v), small = kids.filter((k) => k.v < min)
+    const c = kids.filter((k) => k.v >= min).map(plain)
+    if (small.length) c.push({ n: `${small.length} more under ${100 * minShare}%`, v: small.reduce((t, k) => t + k.v, 0), s: 0, other: true, c: [] })
+    const out = { n: node.n, v: node.v, s: node.s, c }
+    if (node.f) out.f = node.f
+    if (node.l.size) out.l = [...node.l].sort((a, b) => b[1] - a[1]).slice(0, 5)
+    return out
+  }
+  return plain(root)
+}
+
+// Who called a function and what it called, each sample once: the caller of its outermost frame, the callee of
+// its innermost one ("(itself)": the sample ends in the function).
+export function neighbours(samples, fn) {
+  const callers = new Map(), callees = new Map(), lines = new Map()
+  let total = 0, file = ""
+  for (const { frames, value } of samples) {
+    let outer = -1, inner = -1
+    frames.forEach((fr, i) => { if (fr.fn === fn) { if (inner < 0) inner = i; outer = i; file ||= fr.file; if (fr.line) lines.set(fr.line, (lines.get(fr.line) ?? 0) + value) } })
+    if (outer < 0) continue
+    total += value
+    const up = frames[outer + 1]?.fn ?? "(root)", down = inner > 0 ? frames[inner - 1].fn : "(itself)"
+    callers.set(up, (callers.get(up) ?? 0) + value)
+    callees.set(down, (callees.get(down) ?? 0) + value)
+  }
+  const list = (m) => [...m].sort((a, b) => b[1] - a[1])
+  return { total, file, lines: list(lines), callers: list(callers), callees: list(callees) }
 }
 
 // --- Parca HTTP query API ---
@@ -96,16 +157,22 @@ export function parcaClient(server = "http://localhost:7070", token = process.en
   return {
     get,
     async profile(query, [from, to]) {
+      const r = await this.pprof(query, [from, to])
+      return r ? fnTotals(r) : { total: 0, fns: {} }
+    },
+    // the merged profile of a query in a time range, as pprof bytes (null: no data)
+    async pprof(query, [from, to]) {
       const r = await get("/profiles/query", { mode: "MODE_MERGE", "merge.query": query, "merge.start": iso(from), "merge.end": iso(to), reportType: "REPORT_TYPE_PPROF" })
-      return r?.pprof ? fnTotals(Buffer.from(r.pprof, "base64")) : { total: 0, fns: {} }
+      return r?.pprof ? Buffer.from(r.pprof, "base64") : null
     },
     // series of one query, summed by the given labels: [{labels: {name: value}, total, last (ms)}]
-    async series(query, [from, to], sumBy) {
-      const r = await get("/profiles/query_range", { query, start: iso(from), end: iso(to), step: "10s", sumBy })
+    async series(query, [from, to], sumBy, step = "10s") {
+      const r = await get("/profiles/query_range", { query, start: iso(from), end: iso(to), step, sumBy })
       return (r?.series ?? []).map((s) => ({
         labels: Object.fromEntries((s.labelset?.labels ?? []).map((l) => [l.name, l.value])),
         total: (s.samples ?? []).reduce((t, x) => t + Number(x.value ?? 0), 0),
         last: Math.max(0, ...(s.samples ?? []).map((x) => Date.parse(x.timestamp) || 0)),
+        points: (s.samples ?? []).map((x) => [Date.parse(x.timestamp), Number(x.value ?? 0)]),
       }))
     },
     async labelValues(query, range, names) {
@@ -180,7 +247,7 @@ export function compare(A, B, { fns, match, top = 15, failOver = null } = {}) {
   const rose = (a, b) => a > 0 && b > a * (1 + failOver / 100)
   if (failOver != null) {
     for (const r of out.cpu) {
-      if (r.a.calls >= 10 && r.b.calls >= 10 && rose(r.a.nsPerCall, r.b.nsPerCall)) out.regressions.push(`${r.fn}: CPU per call ${(r.a.nsPerCall / 1e3).toFixed(1)} → ${(r.b.nsPerCall / 1e3).toFixed(1)} µs`)
+      if (r.a.calls >= 10 && r.b.calls >= 10 && rose(r.a.nsPerCall, r.b.nsPerCall)) out.regressions.push(`${r.fn}: CPU ${(r.a.nsPerCall / 1e6).toFixed(2)} → ${(r.b.nsPerCall / 1e6).toFixed(2)} ms per call`)
       else if (!(r.a.calls && r.b.calls) && r.a.share >= 0.01 && rose(r.a.share, r.b.share)) out.regressions.push(`${r.fn}: share of the app's CPU ${(100 * r.a.share).toFixed(1)}% → ${(100 * r.b.share).toFixed(1)}%`)
     }
     for (const [title, rows] of Object.entries(out.waits)) for (const r of rows)

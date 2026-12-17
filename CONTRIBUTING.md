@@ -30,7 +30,7 @@ It builds the collector image (with its tests) and the UI image, runs the five S
 
 ## Run the end-to-end test
 
-One command installs the try-it stack, runs the demo shop in two builds and a Node.js app with the SDK, and checks 14 scenarios, from install to a Parca outage, against the apps' own timings (about 10 minutes, on a host that can run the collector). Run it when you change the collector, the UI, `compare.mjs` or the Compose files, and put its result file in your pull request.
+One command installs the try-it stack, runs the demo shop in two builds and a Node.js app with the SDK, and checks 15 scenarios, from install to a Parca outage, against the apps' own timings (about 10 minutes, on a host that can run the collector). Run it when you change the collector, the UI, `compare.mjs` or the Compose files, and put its result file in your pull request.
 
 ```sh
 node tests/e2e/run.mjs            # scenarios: tests/e2e/README.md

@@ -42,4 +42,4 @@ Live memory is a snapshot: compare the shares of functions, not the sum over a t
 
 ## Time windows
 
-The collector writes every 10 seconds, stamped with the start of those 10 seconds. A time range in Parca or in the compare script includes whole 10-second blocks, so very short ranges are rough, and two ranges less than 10 seconds apart can share a block.
+The collector writes every 10 seconds, stamped with the start of those 10 seconds. A time range on the Prioby page or in the compare script includes whole 10-second blocks, so very short ranges are rough, and two ranges less than 10 seconds apart can share a block.

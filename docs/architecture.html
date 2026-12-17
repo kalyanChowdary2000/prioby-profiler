@@ -88,7 +88,7 @@
 <figure>
 <svg viewBox="0 0 1140 680" role="img" aria-labelledby="sysT sysD">
   <title id="sysT">System architecture of prioby with stock Parca</title>
-  <desc id="sysD">Apps make system calls into the Linux kernel. Our kprobes on tcp_sendmsg, tcp_recvmsg, tcp_close and vfs_fsync_range tail-call the profiler's unwinder. The unwinder sends named stacks to the prioby process, and our ring buffer sends call durations. prioby joins them and writes pprof to the Parca server WriteRaw API every 10 seconds. The stock Parca agent sends CPU and off-CPU profiles and uploads debug info. The server names native frames by build ID. The Parca UI and the judge script read from the server.</desc>
+  <desc id="sysD">Apps make system calls into the Linux kernel. Our kprobes on tcp_sendmsg, tcp_recvmsg, tcp_close and vfs_fsync_range tail-call the profiler's unwinder. The unwinder sends named stacks to the prioby process, and our ring buffer sends call durations. prioby joins them and writes pprof to the Parca server WriteRaw API every 10 seconds. The stock Parca agent sends CPU and off-CPU profiles and uploads debug info. The server names native frames by build ID. The Prioby page and the judge script read from the server.</desc>
   <defs>
     <marker id="m-fw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--fw)"/></marker>
     <marker id="m-lib" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--lib)"/></marker>
@@ -240,8 +240,8 @@
 
   <!-- readers -->
   <rect x="894" y="470" width="230" height="56" rx="10" class="b-sv"/>
-  <text x="908" y="492" class="h" font-size="13">Parca UI</text>
-  <text x="908" y="511" font-size="12">flame graphs per profile type</text>
+  <text x="908" y="492" class="h" font-size="13">Prioby page (ui/)</text>
+  <text x="908" y="511" font-size="12">tables, charts, flame graphs</text>
   <rect x="894" y="538" width="230" height="74" rx="10" class="b-sv"/>
   <text x="908" y="560" class="h" font-size="13">fw-judge.mjs (test only)</text>
   <text x="908" y="579" font-size="12">gRPC queries; compares with</text>

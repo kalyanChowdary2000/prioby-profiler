@@ -13,7 +13,7 @@
 | **Repository** | `prioby-profiler` — the **only** repo (D17): collector, docs, lab, and any patched upstream code |
 | **Audience** | **Customer-facing — published** (D16). Everything in the repo is public; GPL and Apache obligations apply |
 | **What it is** | Three layers next to stock Parca (D20): **L1** the eBPF collector + stock agent (no code change); **L2** a higher CPU sampling rate on the stock agent (config, D19); **L3** an opt-in SDK per language for what the kernel cannot see (one line per app) |
-| **What it is not** | A new profiler backend, a Parca replacement, or a forked Parca. The Prioby UI (`ui/`, D29) is a separate small page that reads Parca's query API and links to Parca's own page for flame graphs |
+| **What it is not** | A new profiler backend, a Parca replacement, or a forked Parca. The Prioby page (`ui/`, D29, D31) is a separate small page that reads Parca's query API; it draws its own charts and flame graphs, so users need no other page. Parca is the store |
 | **Primary backend** | Stock Parca server `v0.30.1` |
 | **Stock agent version** | `parca-agent v0.52.1` |
 | **Profiler library** | Parca's fork of the OpenTelemetry eBPF profiler, commit `e145e0e5` |
@@ -291,7 +291,7 @@ For A, B, or C to compare "old build vs new build," profiles must carry a **vers
 | Non-goal | Reason |
 |---|---|
 | A new Parca server | Stock server already accepts non-agent senders and arbitrary type names |
-| A replacement or fork of Parca's UI | Parca's page renders every profile type and the flame graphs; the Prioby UI (D29) adds only the per-function and per-call tables, the compare gate and host status, and links to Parca |
+| A fork of Parca or of Parca's UI | The Prioby page (D31) is its own page over Parca's unchanged query API; Parca's own page still runs on its port, unused and undocumented |
 | A new profiler library | OTel profiler library is imported, not forked (unless a phase explicitly decides) |
 | A patched agent for sampling (e.g. Coroot-style weighted samples) | Needs an agent patch (rule 1). The higher rate itself is a stock-agent flag (D19, P11) |
 | Pyroscope backend | Requires in-app code; excluded by constraint 4 |
@@ -337,6 +337,7 @@ Every decision that shaped the project. Do not re-litigate without a new entry.
 | D28 | 2026-12-17 | Reverses D4 and the profile-type part of D27: every profile type starts with `prioby_` (`fireweave_net` → `prioby_net`, `fireweave_fsync` → `prioby_fsync`, `fireweave_ping` → `prioby_ping`). Data stored before the change keeps the old names; frozen results and NOTES entries before 2026-12-17 use them | Prioby is its own tool, not tied to any one company; one prefix is simpler to explain. Nothing is published yet, so no user depends on the old names |
 | D29 | 2026-12-17 | A Prioby UI: one small Node page (`ui/`, no packages) next to Parca. It reads Parca's HTTP query API with the code of `compare.mjs` (same numbers), the collectors' new `-metrics` `/status` JSON, and links to Parca's page for flame graphs. Parca stays unmodified (rule 1). Pages: apps and waits, compare two builds with the gate, SDK data, hosts and status | Users asked for per-function waits, per-call numbers, compare and host health in one place; Parca's page has none of these tables. A fork of Parca's UI would be a second large codebase to maintain |
 | D30 | 2026-12-17 | Folder layout: project records (`plan.md`, `IMPLEMENTATION.md`, `NOTES.md`, `release-readiness.md`) in `docs/project/`; `docs/sdk/spec.md` → `docs/sdk/spec.md`; `tools/compare/compare.mjs` → `tools/compare/`; `lab/compose.yml` → `lab/compose.yml` | The root and `docs/` hold what users read; the lab-only compose file sits with the lab; compare is a user tool, not part of the collector |
+| D31 | 2026-12-17 | The Prioby page replaces Parca's page for users: it adds Explore (any profile type, label filters, split by a label, a chart and a flame graph), a panel per function (calls and time per call over time, callers, callees, file and lines) and a flame graph of the change between two builds. Docs, the Compose file, the Kubernetes manifest and the e2e test no longer link to Parca's page; `PARCA_LINK` is gone and `docs/find-in-parca.md` became part of `docs/ui.md`. Parca stays unmodified (rule 1): its port stays published on 127.0.0.1 because SDK apps on the host and `compare.mjs` use its API, and its own page keeps running there (Parca has no flag to turn it off). A Parca change was considered (2026-12-17, the user offered it): the only gain found is a function filter on `query_range`, so that a function's chart is one query instead of 20 merged profiles per line; measured 0.47 s for one hour on the lab, so not worth a fork that would cut off users who run their own Parca. Revisit if that chart gets slow on long ranges |
 
 ---
 
@@ -942,7 +943,7 @@ After P0–P20, by D22 nothing is an "accepted gap". What remains:
 | 2026-12-16 | D18 release cuts; D19 sampling rate (overturns D10's rate part); D20 SDK per language (overturns D14); D21 drop Pyroscope / one judge; D22 gap map; new phases P11–P20; P6 superseded |
 | 2026-12-16 | D23 amends D22 (no layer planned for Go/Rust network, Bun); D24 delete `lab/coroot`; D25 Pyroscope SDK code stays dormant in the apps |
 | 2026-12-16 | D26 licenses (Apache-2.0 + GPL-2.0 eBPF); D27 rename to `prioby`, GHCR |
-| 2026-12-17 | D28 profile types `prioby_*`; D29 Prioby UI; D30 folder layout |
+| 2026-12-17 | D28 profile types `prioby_*`; D29 Prioby UI; D30 folder layout; D31 the Prioby page replaces Parca's page for users |
 
 ---
 

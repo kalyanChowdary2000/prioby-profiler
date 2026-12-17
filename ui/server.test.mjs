@@ -20,14 +20,19 @@ const ID = { "1.0": "aaa", "2.0": "bbb" }
 function parca(path, q) {
   const query = q.get("query") ?? q.get("merge.query") ?? ""
   const ids = Object.entries(ID).filter(([v, id]) => query.includes(`version="${v}"`) || new RegExp(`container_id=~"[^"]*${id}`).test(query)).map(([v]) => v)
-  const series = (labels, v) => ({ labelset: { labels: Object.entries(labels).map(([name, value]) => ({ name, value })) }, samples: [{ timestamp: new Date(Date.now() - 5000).toISOString(), value: String(v) }] })
+  const series = (labels, v) => ({ labelset: { labels: Object.entries(labels).map(([name, value]) => ({ name, value })) }, samples: [{ timestamp: new Date(Math.floor(Date.now() / 1e4) * 1e4 - 1e4).toISOString(), value: String(v) }] })
   if (path === "/api/profiles/types") return { types: [
     { name: "prioby_async", sampleType: "async_wait", sampleUnit: "nanoseconds", periodType: "calls", periodUnit: "count", delta: true },
     { name: "prioby_async", sampleType: "calls", sampleUnit: "count", periodType: "calls", periodUnit: "count", delta: true },
     { name: "prioby_memory", sampleType: "inuse_space", sampleUnit: "bytes", periodType: "space", periodUnit: "bytes", delta: false },
+    { name: "prioby_net", sampleType: "net_wait", sampleUnit: "nanoseconds", periodType: "calls", periodUnit: "count", delta: true },
+    { name: "prioby_net", sampleType: "calls", sampleUnit: "count", periodType: "calls", periodUnit: "count", delta: true },
+    { name: "parca_agent", sampleType: "samples", sampleUnit: "count", periodType: "cpu", periodUnit: "nanoseconds", delta: true },
   ] }
+  if (path === "/api/profiles/labels") return { labelNames: ["container", "node", "version"] }
   if (path === "/api/profiles/query_range") {
     const by = q.getAll("sumBy").join(",")
+    if (by === "version") return { series: [series({ version: "1.0" }, 5), series({ version: "2.0" }, 9), series({}, 1)] }
     if (query.startsWith("parca_agent") && query.endsWith("{}") && by === "container,version,node")
       return { series: [series({ container: "shop", version: "1.0", node: "n1" }, 2e9), series({ container: "shop", version: "2.0", node: "n1" }, 1e9), series({ node: "n1" }, 5e9)] }
     if (query.startsWith("parca_agent") && query.endsWith("{}")) return { series: [series({ node: "n1", container_id: "aaa", container: "shop" }, 1)] }
@@ -56,17 +61,53 @@ before(async () => {
   fake = createServer((req, res) => { const u = new URL(req.url, "http://x"); const b = parca(u.pathname, u.searchParams); res.writeHead(b ? 200 : 404, { "Content-Type": "application/json" }); res.end(JSON.stringify(b ?? { message: "not found" })) })
   collector = createServer((req, res) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify({ version: "0.1.0", node: "n1", checks: [{ name: "BTF", status: "ok" }], lastWrite: Math.floor(Date.now() / 1000), windowsDropped: 0 })) })
   const [pp, cp] = await Promise.all([listen(fake), listen(collector)])
-  Object.assign(process.env, { PARCA: `127.0.0.1:${pp}`, PARCA_LINK: "http://parca.example:7070", PRIOBY_STATUS: `127.0.0.1:${cp},127.0.0.1:1` })
+  Object.assign(process.env, { PARCA: `127.0.0.1:${pp}`, PRIOBY_STATUS: `127.0.0.1:${cp},127.0.0.1:1` })
   server = (await import("./server.mjs")).server
   base = `http://127.0.0.1:${await listen(server)}`
 })
 after(() => { for (const s of [fake, collector, server]) s.close() })
 const get = async (p, init) => { const r = await fetch(base + p, init); return [r.status, r.headers.get("content-type").startsWith("application/json") ? await r.json() : await r.text()] }
 
-test("the page and its config", async () => {
+test("the page and its scripts", async () => {
   const [s, html] = await get("/")
-  assert.equal(s, 200); assert.match(html, /<title>Prioby<\/title>/)
-  assert.deepEqual((await get("/api/config"))[1], { parcaLink: "http://parca.example:7070" })
+  assert.equal(s, 200); assert.match(html, /<title>Prioby<\/title>/); assert.doesNotMatch(html, /parca/i)
+  for (const f of ["app.js", "views.js"]) {
+    const r = await fetch(`${base}/${f}`)
+    assert.equal(r.status, 200); assert.equal(r.headers.get("content-type"), "text/javascript")
+  }
+  assert.equal((await get("/constructor"))[0], 404)
+})
+
+const NETQ = "prioby_net:net_wait:nanoseconds:calls:count:delta", CALLSQ = "prioby_net:calls:count:calls:count:delta"
+const enc = encodeURIComponent
+
+test("types, labels and the values of one label, largest first", async () => {
+  const [, { types }] = await get("/api/types")
+  assert.ok(types.some((t) => t.id === NETQ))
+  assert.equal(types.find((t) => t.name === "parca_agent").unit, "nanoseconds") // CPU samples are stored as count × period
+  assert.deepEqual((await get("/api/labels"))[1].labels, ["container", "node", "version"])
+  assert.deepEqual((await get(`/api/values?type=${NETQ}&label=version`))[1].values, [["2.0", 9], ["1.0", 5]])
+})
+
+test("chart: one series per label value, with the calls of each step", async () => {
+  const [s, out] = await get(`/api/chart?query=${enc(NETQ + "{}")}&calls=${enc(CALLSQ + "{}")}&by=container,version`)
+  assert.equal(s, 200); assert.equal(out.unit, "nanoseconds"); assert.ok(out.step >= 10)
+  assert.equal(out.series.length, 1); assert.deepEqual(out.series[0].labels, { container: "shop", version: "1.0" })
+  assert.equal(out.series[0].points[0][1], 300e6); assert.equal(out.series[0].points[0][2], 10)
+})
+
+test("flame graph: the call path, root first", async () => {
+  const [s, { tree, unit }] = await get(`/api/flame?query=${enc(NETQ + '{version="1.0"}')}`)
+  assert.equal(s, 200); assert.equal(unit, "nanoseconds")
+  assert.equal(tree.v, 300e6); assert.equal(tree.c[0].n, "main.handler"); assert.equal(tree.c[0].c[0].n, "main.listProducts")
+})
+
+test("one function: its callers with their calls, and a point per slice of the range", async () => {
+  const [s, out] = await get(`/api/function?query=${enc(NETQ + '{version="1.0"}')}&calls=${enc(CALLSQ + '{version="1.0"}')}&fn=main.listProducts&slices=4&from=${Date.now() - 4e5}&to=${Date.now()}`)
+  assert.equal(s, 200)
+  assert.equal(out.total, 300e6); assert.equal(out.calls, 10)
+  assert.deepEqual(out.callers, [{ fn: "main.handler", v: 300e6, calls: 10 }])
+  assert.equal(out.points.length, 4); assert.deepEqual(out.points[0].slice(1), [300e6, 10]); assert.equal(out.width, 1e5)
 })
 
 test("apps: one row per container and version, waits joined, host processes left out", async () => {
@@ -76,7 +117,7 @@ test("apps: one row per container and version, waits joined, host processes left
   assert.equal(apps[0].netCalls, 10); assert.equal(apps[0].netNs, 300e6); assert.deepEqual(apps[0].nodes, ["n1"])
 })
 
-test("one app: waits per function with time per call, and the Parca queries for the links", async () => {
+test("one app: waits per function with time per call, and the queries behind them", async () => {
   const [s, out] = await get("/api/app?container=shop&version=1.0")
   assert.equal(s, 200)
   const row = out.waits["Waits on the database and other services (network)"].find((r) => r.fn === "main.listProducts")
@@ -119,6 +160,12 @@ test("hosts with Parca down: the collectors' status still shows", async () => {
 
 test("bad input is a 400, an unknown app a 404, other methods and paths refused", async () => {
   assert.equal((await get("/api/apps?since=soon"))[0], 400)
+  assert.equal((await get("/api/apps?from=5&to=1"))[0], 400)
+  assert.equal((await get(`/api/flame?query=${enc("nope:x{}")}`))[0], 400)
+  assert.equal((await get(`/api/flame?query=${enc(NETQ)}`))[0], 400)
+  assert.equal((await get(`/api/chart?query=${enc(NETQ + "{}")}&by=${enc("a b")}`))[0], 400)
+  assert.equal((await get(`/api/function?query=${enc(NETQ + "{}")}`))[0], 400)
+  assert.equal((await get(`/api/values?type=${NETQ}&label=${enc("x}")}`))[0], 400)
   assert.equal((await get("/api/app?container=shop&match=(("))[0], 400)
   assert.equal((await get("/api/app"))[0], 400)
   assert.equal((await get("/api/compare?container=shop&a=1.0"))[0], 400)

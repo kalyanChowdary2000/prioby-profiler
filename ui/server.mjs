@@ -1,11 +1,10 @@
 #!/usr/bin/env node
-// Prioby UI: a small web page next to Parca. It reads Parca's HTTP query API (like tools/compare/compare.mjs,
-// whose code it uses, so the numbers are the same) and the collectors' /status, and links to Parca's own page
-// for flame graphs. Parca stays unmodified. Needs only Node 18 or newer: no packages.
+// Prioby UI: the page to read Prioby's data. Parca is its store: it reads Parca's HTTP query API (with the
+// code of tools/compare/compare.mjs, so the numbers are the same) and the collectors' /status, and draws the
+// tables, charts and flame graphs itself. Parca stays unmodified. Needs only Node 18 or newer: no packages.
 //
 // Settings (environment variables):
 //   PARCA          Parca server this UI reads                      default http://localhost:7070
-//   PARCA_LINK     Parca address for the links in the browser      default PARCA
 //   PRIOBY_STATUS  collectors' -metrics addresses, host:port, comma-separated; a name with several addresses
 //                  (a Kubernetes headless Service) means every one of them        default none
 //   PRIOBY_TOKEN   bearer token for Parca                          default none
@@ -15,29 +14,125 @@ import { createServer } from "node:http"
 import { readFileSync } from "node:fs"
 import { lookup } from "node:dns/promises"
 import { pathToFileURL } from "node:url"
-import { parcaClient, collect, compare, CPU, WAITS, typeQuery } from "../tools/compare/compare.mjs"
+import { parcaClient, collect, compare, fnTotals, parseProfile, flameTree, neighbours, CPU, WAITS, typeQuery } from "../tools/compare/compare.mjs"
 
 const url = (s) => (/^https?:\/\//.test(s) ? s : `http://${s}`).replace(/\/$/, "")
 const PARCA = url(process.env.PARCA || "http://localhost:7070")
-const LINK = url(process.env.PARCA_LINK || PARCA)
 const STATUS = (process.env.PRIOBY_STATUS || "").split(",").map((s) => s.trim()).filter(Boolean)
 const PORT = Number(process.env.PORT || 7171)
 const p = parcaClient(PARCA)
-const page = readFileSync(new URL("index.html", import.meta.url))
+// the page's files, read once: a fixed list, so no path from a request reaches the file system
+const FILES = Object.fromEntries([["index.html", "text/html; charset=utf-8"], ["app.js", "text/javascript"], ["views.js", "text/javascript"]]
+  .map(([f, type]) => [f, { type, body: readFileSync(new URL(f, import.meta.url)) }]))
 
 class Bad extends Error { constructor(m, code = 400) { super(m); this.code = code } }
+// the time range: from/to (epoch ms, a range picked on a chart), else the last `since`
 const range = (q) => {
+  if (q.get("from") || q.get("to")) {
+    const r = [Number(q.get("from")), Number(q.get("to"))]
+    if (!(r[0] > 0 && r[0] < r[1])) throw new Bad("from, to: want epoch milliseconds, from before to")
+    return r
+  }
   const m = /^(\d+)([mhd])$/.exec(q.get("since") || "1h")
   if (!m) throw new Bad("since: want e.g. 15m, 6h, 2d")
   const now = Date.now()
   return [now - Number(m[1]) * { m: 6e4, h: 36e5, d: 864e5 }[m[2]], now]
 }
+// the step of a chart: about 150 points, at least the collector's 10 s
+const stepOf = ([from, to]) => Math.max(10, Math.ceil((to - from) / 150e3 / 10) * 10)
+// the unit of a type's values: Parca stores a sample count with a period in nanoseconds (the agent's CPU
+// samples) as count × period, so its values are nanoseconds (one CPU sample reads 1e9/19 at the agent's 19 Hz)
+const unitOf = (t) => t.sampleUnit === "count" && t.sampleType === "samples" && t.periodUnit === "nanoseconds" ? "nanoseconds" : t.sampleUnit
+// profile types, cached for a minute
+let typesCache = { at: 0, types: [] }
+async function types() {
+  if (Date.now() - typesCache.at > 60e3) typesCache = { at: Date.now(), types: ((await p.get("/profiles/types", {}))?.types ?? []).map((t) => ({ id: typeQuery(t), unit: unitOf(t), ...t })) }
+  return typesCache.types
+}
+// a Parca query from the page: one known profile type and a label selector
+async function expr(q, name = "query", optional = false) {
+  const s = q.get(name)
+  if (!s && optional) return null
+  const m = /^([A-Za-z0-9_:]+)\{([^\n]*)\}$/.exec(s ?? "")
+  if (!m || s.length > 8000) throw new Bad(`${name}: want <profile type>{<labels>}`)
+  const t = (await types()).find((x) => x.id === m[1])
+  if (!t) throw new Bad(`${name}: unknown profile type ${m[1]}`)
+  return { query: s, type: t }
+}
+// run tasks with at most n at a time
+async function pool(tasks, n = 6) {
+  const out = new Array(tasks.length)
+  let i = 0
+  await Promise.all(Array.from({ length: Math.min(n, tasks.length) }, async () => { while (i < tasks.length) { const k = i++; out[k] = await tasks[k]() } }))
+  return out
+}
+const samplesOf = async (query, r) => { const b = await p.pprof(query, r); return b ? parseProfile(b) : [] }
 const regex = (s) => { try { return s ? new RegExp(s) : null } catch (e) { throw new Bad(`match: ${e.message}`) } }
 const exact = (s) => { if (!s) throw new Bad("container is required"); return "^" + s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$" }
 const NET = WAITS[0], FSYNC = WAITS[1]
 
 const api = {
-  async config() { return { parcaLink: LINK } },
+  // Every profile type in Parca (the SDKs', the collector's, the agent's and any other sender's).
+  async types() { return { types: await types() } },
+
+  // Label names in Parca, and the values of one label for one profile type with their totals.
+  async labels(q) {
+    const [from, to] = range(q)
+    return { labels: (await p.get("/profiles/labels", { start: new Date(from).toISOString(), end: new Date(to).toISOString() }))?.labelNames ?? [] }
+  },
+  async values(q) {
+    const { type } = await expr(new URLSearchParams({ query: `${q.get("type")}{}` }))
+    const label = q.get("label")
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(label ?? "")) throw new Bad("label: want a label name")
+    const s = await p.series(type.id + "{}", range(q), [label])
+    return { values: s.filter((x) => x.labels[label] != null).sort((a, b) => b.total - a.total).map((x) => [x.labels[label], x.total]) }
+  },
+
+  // A query over time, one series per value of the `by` labels; with `calls`, also the calls of each step.
+  async chart(q) {
+    const { query, type } = await expr(q), calls = await expr(q, "calls", true)
+    const r = range(q), step = stepOf(r), by = (q.get("by") || "").split(",").filter(Boolean)
+    if (by.some((l) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(l))) throw new Bad("by: want label names")
+    const [vs, cs] = await Promise.all([p.series(query, r, by, `${step}s`), calls ? p.series(calls.query, r, by, `${step}s`) : []])
+    const key = (l) => by.map((b) => l[b] ?? "").join("\u0000")
+    const callsBy = new Map(cs.map((s) => [key(s.labels), new Map(s.points)]))
+    return {
+      step, unit: type.unit, delta: type.delta,
+      series: vs.map((s) => ({ labels: s.labels, total: s.total, points: s.points.map(([t, v]) => calls ? [t, v, callsBy.get(key(s.labels))?.get(t) ?? 0] : [t, v]) })).sort((a, b) => b.total - a.total),
+    }
+  },
+
+  // The flame graph of a query in the time range.
+  async flame(q) {
+    const { query, type } = await expr(q)
+    const min = Number(q.get("min") ?? 0.001)
+    if (!(min >= 0 && min < 0.5)) throw new Bad("min: want a share between 0 and 0.5")
+    // shortcut: the whole tree goes to the browser; nodes under min of the total are merged, which keeps it to a
+    // few thousand nodes on the profiles seen so far. Stream or page it if a profile ever gets too big.
+    const tree = flameTree(await samplesOf(query, range(q)), min)
+    return { unit: type.unit, delta: type.delta, sampleType: type.sampleType, tree }
+  },
+
+  // One function: who called it, what it called, its file and lines, and over time its value and calls.
+  async function(q) {
+    const { query, type } = await expr(q), calls = await expr(q, "calls", true), fn = q.get("fn")
+    if (!fn) throw new Bad("fn: want a function name")
+    const r = range(q), slices = Math.min(30, Math.max(4, Number(q.get("slices") || 20)))
+    const [all, allCalls] = await Promise.all([samplesOf(query, r), calls ? samplesOf(calls.query, r) : []])
+    const n = neighbours(all, fn), nc = calls ? neighbours(allCalls, fn) : null
+    const withCalls = (list, from) => list.map(([f, v]) => ({ fn: f, v, calls: from ? (from.find((x) => x[0] === f)?.[1] ?? 0) : null }))
+    // one merged profile per slice of the range: Parca's time series cannot be filtered by function
+    const width = (r[1] - r[0]) / slices
+    const points = await pool(Array.from({ length: slices }, (_, i) => async () => {
+      const sr = [r[0] + i * width, r[0] + (i + 1) * width]
+      const [v, c] = await Promise.all([p.pprof(query, sr), calls ? p.pprof(calls.query, sr) : null])
+      return [Math.round(sr[0]), v ? fnTotals(v).fns[fn] ?? 0 : 0, calls ? (c ? fnTotals(c).fns[fn] ?? 0 : 0) : null]
+    }))
+    return {
+      fn, unit: type.unit, delta: type.delta, total: n.total, calls: nc?.total ?? null, file: n.file, lines: n.lines.slice(0, 10),
+      callers: withCalls(n.callers.slice(0, 15), nc?.callers), callees: withCalls(n.callees.slice(0, 15), nc?.callees), width: Math.round(width), points,
+    }
+  },
 
   // Every app the agent profiles (by container and version), with its database/network and disk waits.
   async apps(q) {
@@ -139,7 +234,8 @@ export const server = createServer(async (req, res) => {
   const u = new URL(req.url, "http://x")
   const send = (status, type, body) => { res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }); res.end(body) }
   if (req.method !== "GET") return send(405, "text/plain", "GET only")
-  if (u.pathname === "/" || u.pathname === "/index.html") return send(200, "text/html; charset=utf-8", page)
+  const name = u.pathname === "/" ? "index.html" : u.pathname.slice(1), file = Object.hasOwn(FILES, name) && FILES[name]
+  if (file) return send(200, file.type, file.body)
   if (u.pathname === "/healthz") return send(200, "text/plain", "ok")
   const fn = u.pathname.startsWith("/api/") && Object.hasOwn(api, u.pathname.slice(5)) && api[u.pathname.slice(5)]
   if (!fn) return send(404, "text/plain", "not found")

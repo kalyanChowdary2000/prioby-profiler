@@ -4,8 +4,8 @@
 
 1. [Is my system supported?](support.md): hosts, kernels, platforms, and what you get per language
 2. [Quick start in 5 minutes](quickstart.md): Prioby, a Parca server and a demo shop with known slow functions
-3. [The Prioby page](ui.md): apps, their slow functions with time per call, compare builds, SDK data, host status
-4. [Find your slow function in Parca](find-in-parca.md): which profile type, which filter, how to read it
+3. [How to use Prioby](how-to-use.md): the whole guide in one place: Docker, Kubernetes, plain hosts, when you need an SDK, the page, CI
+4. [The Prioby page](ui.md): apps, a function's call paths and history, Explore with flame graphs, compare, SDK data, hosts
 
 **Install**
 

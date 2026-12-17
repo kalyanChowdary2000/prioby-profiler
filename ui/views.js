@@ -1,0 +1,177 @@
+// Drawing for the Prioby page: value formats, the flame graph, the time chart, the function panel.
+// No library: plain DOM and SVG.
+
+export const H = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c])
+export const fmt = (x, d = 1) => x == null || !isFinite(x) ? "—" : Number(x).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d })
+export const int = (x) => x == null ? "—" : Math.round(x).toLocaleString()
+export const pct = (x) => x == null || !isFinite(x) ? "—" : fmt(100 * x, 1) + "%"
+const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+
+// A value in the profile's unit, readable: nanoseconds as ms or s, bytes as KiB/MiB/GiB, counts as numbers.
+export function amount(v, unit) {
+  if (v == null || !isFinite(v)) return "—"
+  if (v === 0) return "0"
+  if (unit === "nanoseconds") return v >= 1e10 ? `${fmt(v / 1e9)} s` : v >= 1e5 ? `${fmt(v / 1e6, v < 1e7 ? 2 : 1)} ms` : `${fmt(v / 1e3)} µs`
+  if (unit === "bytes") return v >= 2 ** 30 ? `${fmt(v / 2 ** 30)} GiB` : v >= 2 ** 20 ? `${fmt(v / 2 ** 20)} MiB` : `${fmt(v / 1024)} KiB`
+  return int(v)
+}
+// One call's share of a value: ms per call for time, bytes per call for bytes.
+export const perCall = (v, calls, unit) => calls ? amount(v / calls, unit) : "—"
+
+// ---------- flame graph ----------
+// tree: {n, v, s, f, l, c} from the server (diff: also va, the value on side A, and totals ta/tb).
+// Root at the top; click a box to zoom into it, click a row above to zoom out; type in the search box to light up
+// matching functions. opts.onPick(node) is called on a click (for the function panel).
+const ROW = 20
+const hue = (name) => { // the same color for a package or module, wherever it appears
+  const pkg = name.replace(/\(.*$/, "").split(/::|\.|\/|#/).slice(0, -1).join(".") || name
+  let h = 0
+  for (const ch of pkg) h = (h * 31 + ch.charCodeAt(0)) >>> 0
+  return 20 + (h % 50) // warm hues, like most flame graphs
+}
+export function flameGraph(el, data, opts = {}) {
+  const { unit } = data, diff = !!opts.diff
+  const root = data.tree
+  ;(function link(n, parent, depth) { n.parent = parent; n.depth = depth; for (const c of n.c) link(c, n, depth + 1) })(root, null, 0)
+  let focus = root, query = opts.search ?? ""
+  el.innerHTML = `<div class="fg-bar"><input type="search" placeholder="Search functions (text or /regex/)" value="${H(query)}" aria-label="Search functions">
+    <span class="fg-match muted small"></span><button type="button" class="fg-reset secondary" hidden>Reset zoom</button>
+    <span class="muted small">${diff ? "Width: build B. Red: a bigger share in B than in A; green: smaller." : "Width: share of the total. Click a box to zoom in."}</span></div>
+    <div class="fg" role="img" aria-label="Flame graph"></div><div class="fg-tip" hidden></div>`
+  const box = el.querySelector(".fg"), tip = el.querySelector(".fg-tip"), input = el.querySelector("input"), reset = el.querySelector(".fg-reset")
+  const matcher = () => {
+    if (!query) return null
+    const m = /^\/(.+)\/$/.exec(query)
+    try { return m ? new RegExp(m[1]) : { test: (s) => s.toLowerCase().includes(query.toLowerCase()) } } catch { return null }
+  }
+  function draw() {
+    const W = box.clientWidth || 1000, match = matcher(), nodes = []
+    const ancestors = []
+    for (let a = focus.parent; a; a = a.parent) ancestors.unshift(a)
+    ancestors.forEach((a, i) => nodes.push({ n: a, x: 0, w: W, y: i, dim: true }))
+    const top = ancestors.length
+    ;(function place(n, x, w, y) {
+      nodes.push({ n, x, w, y })
+      let cx = x
+      for (const c of n.c) { const cw = (c.v / n.v) * w; if (cw >= 0.5) place(c, cx, cw, y + 1); cx += cw }
+    })(focus, 0, W, top)
+    let matched = 0
+    const seen = new Set()
+    const frag = document.createDocumentFragment()
+    for (const { n, x, w, y, dim } of nodes) {
+      const d = document.createElement("div")
+      d.className = "fg-n" + (dim ? " fg-dim" : "") + (n.other ? " fg-other" : "")
+      d.style.cssText = `left:${x}px;top:${y * ROW}px;width:${Math.max(w - 1, 1)}px`
+      let bg
+      if (diff) {
+        const d0 = (n.va ?? 0) / root.va, d1 = n.v / root.v, ch = Math.max(-1, Math.min(1, (d1 - d0) / Math.max(d0, d1, 1e-9)))
+        bg = ch > 0.02 ? `hsl(0 70% ${88 - 30 * ch}%)` : ch < -0.02 ? `hsl(130 45% ${88 + 30 * ch}%)` : "hsl(40 10% 86%)"
+      } else bg = n === root ? "hsl(40 10% 80%)" : `hsl(${hue(n.n)} 75% ${70 + (n.depth % 3) * 4}%)`
+      if (match) {
+        if (match.test(n.n)) { d.classList.add("fg-hit"); let a = n.parent, inside = false; while (a) { if (seen.has(a)) inside = true; a = a.parent } if (!inside && !dim) matched += n.v; seen.add(n) }
+        else d.classList.add("fg-faint")
+      }
+      d.style.background = bg
+      if (w > 28) d.textContent = n.n
+      d.node = n
+      frag.append(d)
+    }
+    box.replaceChildren(frag)
+    box.style.height = `${(Math.max(...nodes.map((x) => x.y)) + 1) * ROW}px`
+    el.querySelector(".fg-match").textContent = match ? `matches: ${pct(matched / focus.v)} of ${focus === root ? "the total" : "this view"}` : ""
+    reset.hidden = focus === root
+  }
+  box.addEventListener("click", (e) => { const n = e.target.node; if (!n || n.other) return; focus = n.c.length || n.parent ? n : focus; draw(); opts.onPick?.(n) })
+  box.addEventListener("mousemove", (e) => {
+    const n = e.target.node
+    if (!n) { tip.hidden = true; return }
+    const share = n.v / root.v, ofParent = n.parent ? n.v / n.parent.v : 1
+    tip.innerHTML = `<b class="mono">${H(n.n)}</b><br>` +
+      (diff ? `A: ${amount(n.va ?? 0, unit)} (${pct((n.va ?? 0) / root.va)}) → B: ${amount(n.v, unit)} (${pct(share)})` : `${amount(n.v, unit)}, ${pct(share)} of the total, ${pct(ofParent)} of its caller`) +
+      (n.s ? `<br>itself (not in what it called): ${amount(n.s, unit)}` : "") +
+      (n.f ? `<br><span class="mono">${H(n.f)}</span>${n.l ? ` line${n.l.length > 1 ? "s" : ""} ${n.l.map(([l, v]) => `${l} (${pct(v / n.v)})`).join(", ")}` : ""}` : "")
+    const r = el.getBoundingClientRect()
+    tip.hidden = false
+    tip.style.left = `${Math.min(e.clientX - r.left + 12, r.width - 380)}px`
+    tip.style.top = `${e.clientY - r.top + 16}px`
+  })
+  box.addEventListener("mouseleave", () => { tip.hidden = true })
+  input.addEventListener("input", () => { query = input.value; draw() })
+  reset.addEventListener("click", () => { focus = root; draw() })
+  draw()
+  const ro = new ResizeObserver(() => draw())
+  ro.observe(box)
+  return { search(q) { query = input.value = q; draw() } }
+}
+
+// Two trees into one: B's shape, each node with B's value (v) and A's (va).
+export function diffTree(a, b) {
+  const merge = (na, nb) => {
+    const byName = new Map((na?.c ?? []).map((c) => [c.n, c]))
+    return { ...nb, va: na?.v ?? 0, c: nb.c.map((c) => merge(byName.get(c.n), c)) }
+  }
+  return merge(a, b)
+}
+
+// ---------- time chart ----------
+// series: [{name, points: [[t, v]]}]; format(v) for the axis and the hover; onRange(from, to) when the reader
+// drags across the chart. At most 8 lines are drawn; the legend says how many more there are.
+const COLORS = ["#0f6e56", "#c2410c", "#2563eb", "#9333ea", "#ca8a04", "#db2777", "#0891b2", "#4d7c0f"]
+export function timeChart(el, { series, format = (v) => fmt(v), from, to, onRange, title = "" }) {
+  const shown = series.slice(0, 8), W = Math.max(el.clientWidth, 320), Hh = 170, R = 12, T = 10, B = 24
+  const pts = shown.flatMap((s) => s.points).filter((p) => p[1] != null && isFinite(p[1]))
+  if (!pts.length) { el.innerHTML = `<p class="muted small">${H(title)}: no data in this time range.</p>`; return }
+  const t0 = from ?? Math.min(...pts.map((p) => p[0])), t1 = to ?? Math.max(...pts.map((p) => p[0]))
+  const vmax = Math.max(...pts.map((p) => p[1])) || 1
+  const L = Math.max(48, 12 + 7 * Math.max(...[0, 0.5, 1].map((f) => format(f * vmax).length))) // room for the longest axis label
+  const x = (t) => L + ((t - t0) / Math.max(t1 - t0, 1)) * (W - L - R), y = (v) => T + (1 - v / vmax) * (Hh - T - B)
+  const ticks = [0, 0.5, 1].map((f) => f * vmax), times = Array.from({ length: 5 }, (_, i) => t0 + (i / 4) * (t1 - t0))
+  const path = (s) => {
+    let d = "", pen = false
+    for (const [t, v] of s.points) { if (v == null || !isFinite(v)) { pen = false; continue } d += `${pen ? "L" : "M"}${x(t).toFixed(1)},${y(v).toFixed(1)}`; pen = true }
+    return d
+  }
+  // a point with no neighbour draws no line: mark it with a dot
+  const dots = (s, i) => s.points.map(([t, v], k) => v == null || !isFinite(v) || s.points[k - 1]?.[1] != null || s.points[k + 1]?.[1] != null ? ""
+    : `<circle cx="${x(t).toFixed(1)}" cy="${y(v).toFixed(1)}" r="2.5" fill="${COLORS[i]}"/>`).join("")
+  el.innerHTML = `<div class="chart-title small muted">${H(title)}${onRange ? " · drag across the chart to pick a time range" : ""}</div>
+    <svg width="${W}" height="${Hh}" class="chart" role="img" aria-label="${H(title)}">
+    ${ticks.map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" class="grid"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" class="axis">${H(format(v))}</text>`).join("")}
+    ${times.map((t) => `<text x="${x(t)}" y="${Hh - 6}" text-anchor="middle" class="axis">${clock(t)}</text>`).join("")}
+    ${shown.map((s, i) => `<path d="${path(s)}" fill="none" stroke="${COLORS[i]}" stroke-width="1.6"/>${dots(s, i)}`).join("")}
+    <line class="cursor" y1="${T}" y2="${Hh - B}" visibility="hidden"/><rect class="sel" y="${T}" height="${Hh - T - B}" visibility="hidden"/>
+    <rect class="hit" x="${L}" y="${T}" width="${W - L - R}" height="${Hh - T - B}" fill="transparent"/></svg>
+    ${shown.length > 1 || series.length > 8 ? `<div class="legend small">${shown.map((s, i) => `<span><i style="background:${COLORS[i]}"></i>${H(s.name)}</span>`).join("")}${series.length > 8 ? `<span class="muted">${series.length - 8} more not drawn</span>` : ""}</div>` : ""}
+    <div class="chart-tip small" hidden></div>`
+  const svg = el.querySelector("svg"), cursor = svg.querySelector(".cursor"), sel = svg.querySelector(".sel"), hit = svg.querySelector(".hit"), tip = el.querySelector(".chart-tip")
+  const tOf = (e) => t0 + ((e.clientX - svg.getBoundingClientRect().left - L) / (W - L - R)) * (t1 - t0)
+  let start = null
+  hit.addEventListener("mousemove", (e) => {
+    const t = tOf(e)
+    cursor.setAttribute("x1", x(t)); cursor.setAttribute("x2", x(t)); cursor.setAttribute("visibility", "visible")
+    const near = shown.map((s, i) => { const p = s.points.reduce((b, q) => Math.abs(q[0] - t) < Math.abs(b[0] - t) ? q : b, s.points[0] ?? [0, null]); return [i, s.name, p] })
+    tip.hidden = false
+    tip.innerHTML = `${clock(near[0]?.[2][0] ?? t)}<br>` + near.map(([i, n, p]) => `<i style="background:${COLORS[i]}"></i>${shown.length > 1 ? H(n) + ": " : ""}${H(format(p[1]))}`).join("<br>")
+    tip.style.left = `${Math.min(x(t) + 10, W - 220)}px`
+    if (start != null) { sel.setAttribute("x", Math.min(x(start), x(t))); sel.setAttribute("width", Math.abs(x(t) - x(start))); sel.setAttribute("visibility", "visible") }
+  })
+  hit.addEventListener("mouseleave", () => { cursor.setAttribute("visibility", "hidden"); tip.hidden = true; start = null; sel.setAttribute("visibility", "hidden") })
+  if (onRange) {
+    hit.addEventListener("mousedown", (e) => { start = tOf(e); e.preventDefault() })
+    hit.addEventListener("mouseup", (e) => {
+      if (start == null) return
+      const end = tOf(e), a = Math.min(start, end), b = Math.max(start, end)
+      start = null; sel.setAttribute("visibility", "hidden")
+      if (b - a > (t1 - t0) / 100) onRange(Math.round(Math.max(a, t0)), Math.round(Math.min(b, t1)))
+    })
+  }
+}
+
+// Series of a chart endpoint answer as lines: per second for delta types (time: ms per second), else as is;
+// with calls, the time (or bytes) per call.
+export function chartLines(out, { perCallLine = false, name = (l) => Object.values(l).join(" ") || "all" } = {}) {
+  const step = out.step, unit = out.unit
+  if (perCallLine) return out.series.map((s) => ({ name: name(s.labels), points: s.points.map(([t, v, c]) => [t, c ? v / c : null]) }))
+  return out.series.map((s) => ({ name: name(s.labels), points: s.points.map(([t, v]) => [t, out.delta ? v / step : v]) }))
+}
+export const rateFormat = (unit, delta) => (v) => unit === "nanoseconds" ? (delta ? `${fmt(v / 1e6)} ms/s` : amount(v, unit)) : unit === "bytes" ? amount(v, unit) + (delta ? "/s" : "") : delta ? `${fmt(v)}/s` : fmt(v)

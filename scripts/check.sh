@@ -36,6 +36,7 @@ config() {
   step "compose file, --profile parca" docker compose -f deploy/compose.yml --profile parca config -q
   step "demo compose file" docker compose -f deploy/demo/compose.yml config -q
   for f in tools/compare/*.mjs ui/*.mjs scripts/*.mjs tests/e2e/*.mjs lab/tool-matrix/*.mjs; do step "node --check $f" node --check "$f"; done
+  for f in ui/*.js; do step "node --check $f (browser module)" sh -c 'node --input-type=module --check < "$1"' sh "$f"; done
   step "compare.mjs pprof decoder test" node --test tools/compare/compare.test.mjs
   step "Prioby UI server test (fake Parca)" node --test ui/server.test.mjs
   step "UI image" docker build -q -f ui/Dockerfile -t prioby-ui:check .

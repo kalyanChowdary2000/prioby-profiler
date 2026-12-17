@@ -4,3 +4,5 @@
 !tools/compare/compare.mjs
 !ui/server.mjs
 !ui/index.html
+!ui/app.js
+!ui/views.js

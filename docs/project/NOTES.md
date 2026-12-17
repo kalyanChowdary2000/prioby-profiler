@@ -689,3 +689,26 @@ At 0.1 Parca's wait values are about a tenth of the real time, as sampling predi
 - S9: the 20% gate also named `main.saveReceiptSync` (fsync 1.63 → 1.98 ms per call, +21%) with unchanged code. Disk flush times move by about 20% between runs here, as before (compare.md). The scenario's claim is now "an unchanged database call stays within 20%", not "only the slowed function".
 
 **Rename to `prioby_*`, lab check**: lab collector rebuilt, judge `fw-2026-12-17T05-55-47-479Z.json` (go-plain, java-plain, python-plain): every Prioby cell has the same verdict as `fw-2026-12-17T05-10-27-028Z.json`; fsync counts 843/844 (Java), 797/797 (Python). Stock Parca's sampled cells moved (Python disk, net, async: p→y, n→p), as in earlier runs.
+
+## The Prioby page replaces Parca's page; how-to-use guide (2026-12-17, IMPLEMENTATION.md Step 23; plan D31)
+
+What changed: the page gained Explore (any profile type, label filters, split by a label, chart, flame graph with zoom, search and a table), a panel per function (calls and time per call in 20 slices of the range, callers, callees, file and lines), lazy flame graphs on the app page and a flame graph of the change on Compare. No page, doc, Compose file or manifest links to Parca's own page any more. `docs/how-to-use.md` is the guide for users.
+
+**Against the lab Parca (tm-go-plain, one hour):** `main.listProducts` 30.80 ms per call over 3,533 calls on its panel; called from `main.main.func4`, calls into `database/sql.(*DB).QueryContext`, `/src/main.go` line 88. Its flame graph path: `net/http … main.main.func4 > main.listProducts`, 63 nodes, 6.8 KB of JSON. Times: chart 0.05 s, flame graph 0.08 s, function panel 0.47 s (40 merged-profile queries: Parca's `query_range` has no function filter, so the panel queries one merged profile per slice).
+
+**CPU values are nanoseconds.** For `parca_agent:samples:count:cpu:nanoseconds:delta` Parca returns count × period: one CPU sample of the lab Go app read 52,631,578 = 1e9/19 (the agent's 19 Hz). The page treats `samples`/`count` with a nanosecond period as nanoseconds; before that its CPU chart and flame graph showed raw numbers.
+
+**The lab Parca keeps memory only** (`--storage-active-memory=4294967296`): the data of a load at 05:52 UTC was gone by 06:33, when the earliest series started at 06:22. Lab checks of the page need fresh load.
+
+**Parca not modified (D31).** The user offered to change Parca. The one gain found is a function filter on `query_range` (one query instead of 20 per chart line); 0.47 s per hour of range does not justify a fork that users with their own Parca could not run.
+
+**End-to-end test, 15 scenarios** (kernel 7.0.14-linuxkit, arm64, Docker 29.9.2):
+
+| Run | Result | What failed | Fix |
+|---|---|---|---|
+| `e2e-2026-12-17T06-40-29-464Z` | 13/15 | S7: the CPU table had no `main.` rows when read; Parca names Go frames only after the agent has uploaded the binary's debug info (named later, the same data had them). S13: the app page never finished loading: closed flame-graph sections carried a "Loading…" placeholder | S3 waits until the CPU table names `main.scoreOrders`; the placeholder appears only when a section is opened; troubleshooting.md explains the naming delay |
+| `e2e-2026-12-17T06-49-29-983Z` | 14/15 | S13: 4 "links to Parca" on Apps were the Parca containers' own app links (`#/app?container=prioby-e2e-parca-1`); `main.getShippingQuote` missing from build 2.0's CPU table (it mostly waits: no CPU sample in a short run) | look for links that leave the page (`href^="http"`) instead of the word; do not expect that function |
+| `e2e-2026-12-17T06-56-18-557Z` | 15/15 | — | — |
+| `e2e-2026-12-17T07-02-42-946Z` | 15/15 | — | the gate's CPU line in ms (`CPU 22.50 → 43.60 ms per call`), screenshots over the last 15 minutes |
+
+Numbers of the last run (the app's own `/stats` in brackets): `main.listProducts` 30.96 (31.10) ms per call, 1,164 (1,165) calls; fsync 1,164 (1,164); `-calls` 1,165 (1,164) calls of `main.scoreOrders`, CPU 22.50 (22.25) ms per call; Node SDK async database 32.02 (32.11) ms and HTTP 62.53 (62.75) ms; gate `main.scoreOrders` CPU 22.50 → 43.60 ms per call, `main.listProducts` 30.96 → 31.01 ms. New S12: the function panel's 1,165 calls equal the app table's, and its 20 slices add up to 1,165. S13: every click passed (compare diff flame graph, Explore flame graph and the panel of a clicked box, the app page's function panel and flame graph), no link leaves the page, no browser errors. S14: Parca stopped 40 s, 4 windows pending, 4 write errors, 0 dropped, 246 fsyncs stamped inside the outage arrived.

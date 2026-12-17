@@ -33,7 +33,7 @@ After that the SDK writes only when something fails, at most one line a minute, 
 |---|---|---|
 | `PRIOBY_SDK_ENABLED` | unset (off) | `1` switches the SDK on. Unset: no hooks, no threads, nothing sent |
 | `PRIOBY_SERVER` | `http://parca:7070` | Parca server base URL. **It must be reachable from the app** (see below) |
-| `PRIOBY_SERVICE` | unset | Your name for the app, sent as the `service` label on every series. Use it to find the app in Parca |
+| `PRIOBY_SERVICE` | unset | Your name for the app, sent as the `service` label on every series. Use it to find the app on the Prioby page |
 | `PRIOBY_VERSION` | unset | The app's build version, sent as the `version` label (compare before and after a release) |
 | `PRIOBY_TOKEN` | unset | Sent as `Authorization: Bearer <token>` with every upload, for a proxy in front of Parca. Parca itself does not check it. Use `https://` in `PRIOBY_SERVER` when you set it |
 | `PRIOBY_FLUSH` | `10` | Seconds between uploads |
@@ -49,7 +49,7 @@ Every upload has a 10 second time limit; a failed upload is not retried.
 | A container on the `prioby_default` network (`docker run --network prioby_default …`, or `networks: [prioby_default]` with `external: true` in your Compose file) | `http://parca:7070` |
 | Directly on the same machine | `http://localhost:7070` |
 | Another container or machine | the Parca address on your private network, e.g. `http://10.0.0.5:7070`. The `--profile parca` server listens on 127.0.0.1 only; set `PARCA_BIND` to open it, private network only: Parca's write endpoint has no login ([SECURITY.md](../../SECURITY.md)) |
-| Kubernetes | the Parca Service, e.g. `http://parca.monitoring.svc:7070` |
+| Kubernetes | the Parca Service: `http://parca.parca.svc.cluster.local:7070` with the install of [kubernetes.md](../kubernetes.md) |
 
 ### Kubernetes
 
@@ -61,7 +61,7 @@ containers:
     image: registry.example.com/shop:1.4.2
     env:
       - { name: PRIOBY_SDK_ENABLED, value: "1" }
-      - { name: PRIOBY_SERVER, value: "http://parca.monitoring.svc:7070" }
+      - { name: PRIOBY_SERVER, value: "http://parca.parca.svc.cluster.local:7070" }
       - { name: PRIOBY_SERVICE, value: "shop" }
       - { name: PRIOBY_VERSION, value: "1.4.2" }
       # the activation line of your language, for example:
@@ -96,6 +96,9 @@ Requests served in 45 s by the same app with the SDK off and on, under the same 
 | Java | 5,527 → 5,522 (−0.1%) | — |
 | .NET | 10,825 → 10,628 (−1.8%) | +55 MiB memory; idle CPU 0.1–0.2% → 0.5–3.4% |
 
-## Find the data in Parca
+## Find the data
 
-Profile types: `prioby_async` (`async_wait` nanoseconds and `calls`, per `kind` = `db` or `http`) and `prioby_memory` (see the table above). Each series has the labels `comm`, `pid`, `container_id`, `sdk_version`, and `service` and `version` when set, like the collector's, so you can select one app or one container, for example `prioby_async:async_wait:nanoseconds:calls:count:delta{service="shop",kind="http"}`. New data shows up in Parca a few seconds after each upload.
+The Prioby page's **SDK data** lists every app that sends SDK data; open one for its async waits and memory per function, with the call paths ([ui.md](../ui.md)). In **Explore**, pick the profile and filter by label.
+
+
+Profile types: `prioby_async` (`async_wait` nanoseconds and `calls`, per `kind` = `db` or `http`) and `prioby_memory` (see the table above). Each series has the labels `comm`, `pid`, `container_id`, `sdk_version`, and `service` and `version` when set, like the collector's, so you can select one app or one container, for example `prioby_async:async_wait:nanoseconds:calls:count:delta{service="shop",kind="http"}`. New data shows up a few seconds after each upload.

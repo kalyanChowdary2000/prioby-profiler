@@ -1,6 +1,6 @@
 # Prioby in one command: the stock Parca agent and the prioby collector on this host, sending to a Parca server.
 #
-#   Try it (also starts a Parca server, web page on http://localhost:7070; the Prioby page is http://localhost:7171):
+#   Try it (also starts a Parca server to store the data; the Prioby page is http://localhost:7171):
 #     docker compose -f deploy/compose.yml --profile parca up -d
 #   Use your own Parca server (host:port of its gRPC/HTTP address, on a private network):
 #     PARCA=10.0.0.5:7070 docker compose -f deploy/compose.yml up -d
@@ -18,7 +18,6 @@
 #                   server has no login, so open it wider only on a private network)
 #   PRIOBY_TOKEN    bearer token sent with every write, for a proxy in front of Parca   default none
 #   UI_PORT         host port of the Prioby page                default 7171 (on PARCA_BIND, like Parca's)
-#   PARCA_LINK      Parca's address as your browser reaches it, for the page's links   default http://localhost:PARCA_PORT
 # Needs Linux >= 5.10 with BTF (/sys/kernel/btf/vmlinux). The image is built from this repository until it is published.
 name: prioby
 
@@ -69,16 +68,15 @@ services:
       timeout: 30s
     restart: unless-stopped
 
-  # The Prioby page: apps and their waits per function, compare two builds, SDK data, host status. Links to Parca's page.
+  # The Prioby page: apps and their waits per function, flame graphs, charts, compare two builds, SDK data, host status.
   ui:
     build: { context: .., dockerfile: ui/Dockerfile }
     image: prioby-ui:local
     environment:
       PARCA: http://${PARCA:-parca:7070}
-      PARCA_LINK: ${PARCA_LINK:-http://localhost:${PARCA_PORT:-7070}}
       PRIOBY_STATUS: prioby:9464
       PRIOBY_TOKEN: ${PRIOBY_TOKEN:-}
-    ports: ["${PARCA_BIND:-127.0.0.1}:${UI_PORT:-7171}:7171"] # no login, like Parca's page: keep it on this machine or a private network
+    ports: ["${PARCA_BIND:-127.0.0.1}:${UI_PORT:-7171}:7171"] # no login: keep it on this machine or a private network
     restart: unless-stopped
 
   # Optional: a Parca server, for trying Prioby on one machine. Data is lost when the container is removed.

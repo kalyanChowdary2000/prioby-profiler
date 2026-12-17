@@ -274,7 +274,7 @@ What was fixed, and what cannot be finished in this repository and why. Measurem
 | B6 SDK safety | ✅ | All five SDKs catch their own failures; self-checks run apps with forced failures. Also fixed: Java without `jdk.jfr` aborted the JVM before any SDK code ran; JFR and Node uploads could keep a finished program alive |
 | B7 Licenses in the image | ✅ | `/licenses` (Apache-2.0, GPL-2.0 eBPF + `GPL-SOURCE.md`, every linked Go module), OCI labels, base images pinned |
 | B8 Support check | ✅ | `prioby -check`, the same checks at start, [support.md](../support.md) |
-| B9 Parca guide | ✅ | [find-in-parca.md](../find-in-parca.md) with screenshots and ready query links |
+| B9 Guide to finding the slow function | ✅ | first done as a guide to Parca's page; since D31 it is [ui.md](../ui.md) (profile types, labels, reading the flame graph) on the Prioby page |
 | B10 App name and version labels | ✅ | `container`, `version`, `node` (Kubernetes: `namespace`, `pod`) on every series |
 | B11 Packaged compare | ✅ | One file, Node 18+, no packages; by version; SDK data; `--fail-over` gate ([compare.md](../compare.md)) |
 | B12 SDK activation recipes | ✅ | `docs/sdk/*.md`; `python -m prioby -m uvicorn …` and `prioby-run`. Untested recipes are marked (PM2, Celery, Rails, Sidekiq) |
@@ -297,10 +297,10 @@ What was fixed, and what cannot be finished in this repository and why. Measurem
 | compare ignores SDK data | ✅ |
 | `GPL-SOURCE.md` | ✅ `calls.bpf.c`, how to find the commit |
 | CONTRIBUTING, code of conduct, templates, support | ✅ |
-| Guides (section 7) | ✅ all pages; docs index [docs/README.md](../README.md) |
-| A Prioby UI (added 2026-12-17, plan D29) | ✅ [ui.md](../ui.md): apps and waits, one app's functions with time per call and flame-graph links, compare with the gate, SDK data, hosts and status. 🟡 the `prioby-ui` image is built by `release.yml` but not published (B1) |
+| Guides (section 7) | ✅ all pages; docs index [docs/README.md](../README.md); one guide for users from install to CI: [how-to-use.md](../how-to-use.md) |
+| A Prioby UI (added 2026-12-17, plan D29) | ✅ [ui.md](../ui.md): apps and waits, one app's functions with time per call, a panel per function (history, callers, callees), Explore with flame graphs (D31), compare with the gate and a diff flame graph, SDK data, hosts and status. 🟡 the `prioby-ui` image is built by `release.yml` but not published (B1) |
 | One profile-type prefix | ✅ `prioby_*` (plan D28) |
-| End-to-end test | ✅ `tests/e2e/run.mjs`, 14 scenarios, 14 of 14 pass on Docker Desktop arm64 ([tests/e2e/](../../tests/e2e/README.md)); run it again on each B2 machine |
+| End-to-end test | ✅ `tests/e2e/run.mjs`, 15 scenarios, 15 of 15 pass on Docker Desktop arm64 (2026-12-17, two runs) ([tests/e2e/](../../tests/e2e/README.md)); run it again on each B2 machine |
 | Plan codes in user docs, README claim | ✅ |
 | Stock Parca at the shipped defaults | ✅ measured: at off-CPU 0.1 its wait values are about a tenth of the real time (NOTES) |
 | Limits documented | ✅ [install.md](../install.md#limits) |

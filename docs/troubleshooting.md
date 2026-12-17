@@ -24,15 +24,16 @@ docker compose -f deploy/compose.yml logs --tail 50 prioby
 | `-server …: want a URL`, `-flush …`, `-calls …` | a flag is wrong (exit code 2) | fix the flag; `prioby -h` lists them |
 | `tracer stopped: unrecoverable error` | the eBPF tracer failed while running (exit code 1) | the container restarts; if it repeats, open an issue with the log |
 
-## Nothing appears in Parca
+## Nothing appears on the Prioby page
 
 1. Is prioby writing? The log shows `flushed N series` every 10 s. `N` is 0 when no app on the host made network rounds or disk flushes in that time: send some traffic.
-2. Is the profile type there? In Parca's **Profile type** list, look for `prioby_net` and `prioby_fsync`. They appear after the first write with data.
+2. Is the profile type there? On the Prioby page, **Explore**, the **Profile** list shows "Waits on the database and other services (Prioby)" and "Disk flush waits (Prioby)". They appear after the first write with data. **Hosts** shows each collector's last write and its errors.
 3. Is your filter right? Try without a filter first, then `container="<name>"` with the name `docker ps` shows. Kubernetes `container` is the name inside the pod; use `pod` or `namespace` to narrow.
-4. Is the time range right? Parca shows the last 15 minutes by default.
+4. Is the time range right? The page shows the last hour by default (top right).
 
 ## My function is not named
 
+- **CPU of a new app shows no function names for its first minute or two**: the Parca server names compiled code once the agent has uploaded the binary's debug info. It names the earlier samples too, as soon as it has it: wait and reload. In one end-to-end run, the Go demo shop's CPU was not yet named 2 minutes after the app started, and was a few minutes later.
 - **Frames show as addresses (`0x7f…`)** in Rust, C or C++: the Parca server needs the binary's symbols, which the stock agent uploads. Keep the agent running, and do not strip the binary (or upload its debug info).
 - **Java, .NET or Python frames are missing or unnamed**: check that `CAP_CHECKPOINT_RESTORE` is there (`-check`). Every 60 s the log shows `frames (type=total/unnamed …)`: a runtime whose frames are all unnamed (`total` equals `unnamed`), other than `native`, is not being read; open an issue with that line.
 - **The wait is under runtime or library functions, not yours**: some runtimes send requests from a background routine (Go HTTP clients, Node.js without the SDK, async Rust). The wait is timed per app and port, but not tied to the function ([support](support.md)). Node, Python, Ruby and Java SDKs name async calls.
@@ -40,7 +41,7 @@ docker compose -f deploy/compose.yml logs --tail 50 prioby
 
 ## `-calls` counts nothing
 
-The log says `calls: no running program has a function "…" yet` when no executable on the host has that symbol: use the name exactly as Parca shows it (Go `main.scoreOrders`, Rust `score_orders`), and check the binary keeps its symbol table (not built with `-ldflags=-s`, not stripped). A Rust release build may inline the function; `#[inline(never)]` on it should keep its symbol (not tested here). On kernels before 6.6 `-check` shows `warn  uprobe_multi` and call counting is off.
+The log says `calls: no running program has a function "…" yet` when no executable on the host has that symbol: use the name exactly as the Prioby page shows it (Go `main.scoreOrders`, Rust `score_orders`), and check the binary keeps its symbol table (not built with `-ldflags=-s`, not stripped). A Rust release build may inline the function; `#[inline(never)]` on it should keep its symbol (not tested here). On kernels before 6.6 `-check` shows `warn  uprobe_multi` and call counting is off.
 
 ## The SDK sends nothing
 
@@ -52,7 +53,7 @@ Each SDK prints one line on start, for example `prioby: sdk 0.1.0 on, sending to
 
 ## Compare says "no CPU profiles for container …"
 
-The name or version does not match a label in Parca, or the build had no traffic in the last `--since`. Look the labels up in Parca (the **Query** fields list the values), and check that the agent has the relabel rules (`container`, `container_id`, `version`).
+The name or version does not match a label in Parca, or the build had no traffic in the last `--since`. Look the labels up on the Prioby page (**Explore**: the filter's value box lists the values of a label), and check that the agent has the relabel rules (`container`, `container_id`, `version`).
 
 ## Still stuck
 

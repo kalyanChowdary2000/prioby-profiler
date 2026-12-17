@@ -2,7 +2,7 @@
 
 **Prioby names the function behind database, network and disk waits that stock Parca leaves unnamed.** It is an eBPF collector that runs alongside an unmodified [Parca](https://www.parca.dev/) server and the stock `parca-agent`. No Parca patch, no app code change.
 
-> Status: pre-release. v0.1.0 is not tagged and the image is not published yet ([CHANGELOG](CHANGELOG.md), [what is still open](docs/project/release-readiness.md)). Documentation: [docs/](docs/README.md). Evidence: [docs/project/NOTES.md](docs/project/NOTES.md).
+> Status: pre-release. v0.1.0 is not tagged and the image is not published yet ([CHANGELOG](CHANGELOG.md), [what is still open](docs/project/release-readiness.md)). **How to use it** (Docker, Kubernetes, SDKs, CI): [docs/how-to-use.md](docs/how-to-use.md). All documentation: [docs/](docs/README.md). Evidence: [docs/project/NOTES.md](docs/project/NOTES.md).
 
 ## How it works
 
@@ -22,17 +22,14 @@ flowchart LR
     end
 
     parca[("Parca server<br/>(stock)<br/>stores all the profiles")]
-    page["Prioby page<br/>slow functions, time per call,<br/>compare builds, host status"]
-    ui["Parca web page<br/>flame graphs"]
+    page["Prioby page<br/>slow functions, time per call,<br/>flame graphs, compare builds, host status"]
     compare["Compare script<br/>before vs after a deploy, in CI"]
 
     agent --> parca
     prioby --> parca
     sdk --> parca
     parca --> page
-    parca --> ui
     parca --> compare
-    page -. "links to" .-> ui
 ```
 
 **In plain words:**
@@ -40,7 +37,7 @@ flowchart LR
 1. **Your app runs as usual.** Nothing in its code changes. Every time it reads from the database, calls another service or writes to disk, it waits, and the Linux kernel sees that.
 2. **Two helpers watch from the side.** The stock Parca agent records what is using the CPU. The Prioby collector records every wait: how long it took and which function in your app caused it.
 3. **Optional: an SDK inside the app.** Some waits are invisible from outside (for example, a Node.js function that starts a database call and moves on). For those, and for memory, the app can load a small Prioby SDK with one line.
-4. **Everything lands in one place.** All three send their findings to your Parca server. The Prioby page lists, per app and per function, where the time went and how long each call waited; each function links to its flame graph on Parca's page.
+4. **Everything lands in one place.** All three send their findings to your Parca server. The Prioby page lists, per app and per function, where the time went and how long each call waited, with each function's call paths, callers and history.
 5. **Before vs after.** After a deploy, the Prioby page (or the compare script, in CI) puts the two builds side by side: "this function now uses twice the CPU per call".
 
 **What you get, for example:** "the checkout page is slow" becomes "`listProducts` spent 31 ms per call waiting on the database, 3,690 calls in 45 seconds". Stock Parca samples the CPU, and with off-CPU recording a share of the waits; in the lab its off-CPU data missed the waiting function for Go database calls, .NET async calls and Python asyncio, which Prioby named. Prioby times every wait instead of sampling it, splits it by destination port and counts the calls.
@@ -72,7 +69,7 @@ Optional: **`prioby_calls`** (`-calls`) counts every call of the native function
 On a Linux server with Docker, from a copy of this repository:
 
 ```sh
-# try it on one machine (also starts a Parca server: http://localhost:7070; the Prioby page: http://localhost:7171)
+# try it on one machine (also starts a Parca server to store the data; the Prioby page: http://localhost:7171)
 docker compose -f deploy/compose.yml --profile parca up -d
 
 # or send to your own Parca server
