@@ -5,9 +5,12 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PackageId>Prioby</PackageId><!-- placeholder: name and registry are decided in P20 -->
-    <Version>0.0.0</Version>
+    <Version>0.1.0</Version><!-- also Sdk.Version -->
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
   </PropertyGroup>
+  <ItemGroup>
+    <None Include="LICENSE;THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
   <ItemGroup>
     <!-- MIT; live EventPipe session on the app's own process, with stacks -->
     <PackageReference Include="Microsoft.Diagnostics.NETCore.Client" Version="0.2.750501" />

@@ -15,6 +15,7 @@ namespace Prioby;
 
 public static class Sdk
 {
+    public const string Version = "0.1.0"; // also in Prioby.csproj
     static readonly object Lock = new();
     static Dictionary<string, (List<string> Frames, long Bytes)> alloc = new();
     static DateTime since = DateTime.UtcNow;
@@ -50,6 +51,7 @@ public static class Sdk
         };
         new Thread(() => { try { source.Process(); } catch (Exception e) { Warn($"eventpipe: {e.Message}"); } }) { IsBackground = true, Name = "prioby-eventpipe" }.Start();
         var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        if (Env("PRIOBY_TOKEN", "") is { Length: > 0 } token) http.DefaultRequestHeaders.Authorization = new("Bearer", token);
         new Thread(() =>
         {
             while (true)
@@ -58,6 +60,7 @@ public static class Sdk
                 try { Flush(http, server); } catch (Exception e) { Warn($"writeraw: {e.Message}"); } // drop the batch
             }
         }) { IsBackground = true, Name = "prioby-flush" }.Start();
+        Console.Error.WriteLine($"prioby: sdk {Version} on, sending to {server}; hooks: none (the collector names .NET waits); memory: on");
     }
 
     static void Flush(HttpClient http, string server)
@@ -74,7 +77,7 @@ public static class Sdk
 
     static object Labels(string name)
     {
-        var l = new SortedDictionary<string, string>(StringComparer.Ordinal) { ["__name__"] = name, ["pid"] = Environment.ProcessId.ToString() };
+        var l = new SortedDictionary<string, string>(StringComparer.Ordinal) { ["__name__"] = name, ["pid"] = Environment.ProcessId.ToString(), ["sdk_version"] = Version };
         var comm = Read("/proc/self/comm").Trim();
         l["comm"] = comm.Length > 0 ? comm : "dotnet";
         // cgroup v2 with a private namespace hides the id in /proc/self/cgroup; Docker's /etc/hostname mount still names it
@@ -83,6 +86,7 @@ public static class Sdk
         if (m.Success) l["container_id"] = m.Value; else if (m2.Success) l["container_id"] = m2.Groups[1].Value;
         var v = Environment.GetEnvironmentVariable("PRIOBY_VERSION");
         if (!string.IsNullOrEmpty(v)) l["version"] = v;
+        if (Env("PRIOBY_SERVICE", "") is { Length: > 0 } svc) l["service"] = svc;
         return new { labels = l.Select(kv => new { name = kv.Key, value = kv.Value }).ToArray() };
     }
 

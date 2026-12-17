@@ -24,8 +24,9 @@ import jdk.jfr.consumer.RecordedFrame;
 import jdk.jfr.consumer.RecordingStream;
 
 /**
- * Prioby SDK for Java (L3, docs/sdk-spec.md). Load with {@code -javaagent:prioby.jar}; does nothing unless
+ * Prioby SDK for Java (docs/sdk-spec.md). Load with {@code -javaagent:prioby.jar}; does nothing unless
  * PRIOBY_SDK_ENABLED=1. No bytecode changes: everything comes from JFR, in-process (RecordingStream, JDK 14+).
+ * Never stops the app: any failure (no jdk.jfr module, unreachable server) is caught and logged.
  * - prioby_async kind=http: java.net.http.HttpClient.send parks the calling thread until the reply; jdk.ThreadPark
  *   events whose stack holds HttpClientImpl.send give the waiting method and the wait.
  * - prioby_memory: jdk.ObjectAllocationSample (throttled allocation samples with stacks, JDK 16+), alloc_space.
@@ -33,6 +34,7 @@ import jdk.jfr.consumer.RecordingStream;
  * names blocking JDBC); no call counts yet (spec §6).
  */
 public final class Agent {
+    static final String VERSION = "0.1.0"; // also in build.sh (jar manifest)
     static final String HTTP_SEND = "jdk.internal.net.http.HttpClientImpl.send";
     static final Object LOCK = new Object();
     static Map<String, long[]> async = new HashMap<>(); // stack key -> {ns, calls}
@@ -42,25 +44,15 @@ public final class Agent {
     static long warned;
 
     public static void premain(String args, Instrumentation inst) {
-        if ("1".equals(System.getenv("PRIOBY_SDK_ENABLED"))) start();
+        if (!"1".equals(System.getenv("PRIOBY_SDK_ENABLED"))) return;
+        try { start(); } catch (Throwable t) { System.err.println("prioby: not started: " + t); } // e.g. a JRE without jdk.jfr
     }
 
     static void start() {
         String server = env("PRIOBY_SERVER", "http://parca:7070");
         long every = (long) (1000 * Double.parseDouble(env("PRIOBY_FLUSH", "10")));
-        RecordingStream rs = new RecordingStream();
-        rs.enable("jdk.ThreadPark").withThreshold(Duration.ofMillis(1)).withStackTrace();
-        rs.enable("jdk.ObjectAllocationSample").with("throttle", "150/s").withStackTrace();
-        rs.onEvent("jdk.ThreadPark", e -> {
-            if (e.getStackTrace() == null || "prioby-flush".equals(threadName(e))) return;
-            boolean http = false;
-            for (RecordedFrame f : e.getStackTrace().getFrames()) if (name(f).equals(HTTP_SEND)) { http = true; break; }
-            if (http) add(async, e, e.getDuration().toNanos(), 1);
-        });
-        rs.onEvent("jdk.ObjectAllocationSample", e -> {
-            if (e.getStackTrace() != null) add(alloc, e, e.getLong("weight"), 0);
-        });
-        rs.startAsync();
+        Jfr.start();
+        System.err.println("prioby: sdk " + VERSION + " on, sending to " + server + "; hooks: HttpClient.send; memory: on");
         Thread t = new Thread(() -> {
             while (true) {
                 try { Thread.sleep(every); flush(server); } catch (InterruptedException ie) { return; } catch (Throwable x) { warn("flush: " + x); }
@@ -70,29 +62,52 @@ public final class Agent {
         t.start();
     }
 
-    static String threadName(RecordedEvent e) {
-        return e.getThread() == null ? "" : e.getThread().getJavaName();
-    }
-
-    static String name(RecordedFrame f) {
-        return f.getMethod().getType().getName() + "." + f.getMethod().getName();
-    }
-
-    static void add(Map<String, long[]> into, RecordedEvent e, long v, long calls) {
-        List<String[]> fs = new ArrayList<>();
-        StringBuilder key = new StringBuilder();
-        for (RecordedFrame f : e.getStackTrace().getFrames()) { // leaf first, like pprof
-            if (!f.isJavaFrame()) continue;
-            String[] fr = {name(f), f.getMethod().getType().getName(), String.valueOf(Math.max(0, f.getLineNumber()))};
-            fs.add(fr);
-            key.append(fr[0]).append(':').append(fr[2]).append('\n');
+    /** Everything that names a jdk.jfr type, in its own class: on a JVM without the jdk.jfr module only this class
+     *  fails to load (inside start's try), not Agent itself, which the JVM must load to call premain. */
+    static final class Jfr {
+        static void start() {
+            RecordingStream rs = new RecordingStream();
+            rs.enable("jdk.ThreadPark").withThreshold(Duration.ofMillis(1)).withStackTrace();
+            rs.enable("jdk.ObjectAllocationSample").with("throttle", "150/s").withStackTrace();
+            rs.onEvent("jdk.ThreadPark", e -> {
+                if (e.getStackTrace() == null || "prioby-flush".equals(threadName(e))) return;
+                boolean http = false;
+                for (RecordedFrame f : e.getStackTrace().getFrames()) if (name(f).equals(HTTP_SEND)) { http = true; break; }
+                if (http) add(async, e, e.getDuration().toNanos(), 1);
+            });
+            rs.onEvent("jdk.ObjectAllocationSample", e -> {
+                if (e.getStackTrace() != null) add(alloc, e, e.getLong("weight"), 0);
+            });
+            // not rs.startAsync(): its thread is not a daemon, so the JVM would never exit after main returns
+            Thread jfr = new Thread(() -> { try { rs.start(); } catch (Throwable x) { warn("jfr: " + x); } }, "prioby-jfr");
+            jfr.setDaemon(true);
+            jfr.start();
         }
-        String k = key.toString();
-        synchronized (LOCK) {
-            frames.putIfAbsent(k, fs);
-            long[] a = into.computeIfAbsent(k, x -> new long[2]);
-            a[0] += v;
-            a[1] += calls;
+
+        static String threadName(RecordedEvent e) {
+            return e.getThread() == null ? "" : e.getThread().getJavaName();
+        }
+
+        static String name(RecordedFrame f) {
+            return f.getMethod().getType().getName() + "." + f.getMethod().getName();
+        }
+
+        static void add(Map<String, long[]> into, RecordedEvent e, long v, long calls) {
+            List<String[]> fs = new ArrayList<>();
+            StringBuilder key = new StringBuilder();
+            for (RecordedFrame f : e.getStackTrace().getFrames()) { // leaf first, like pprof
+                if (!f.isJavaFrame()) continue;
+                String[] fr = {name(f), f.getMethod().getType().getName(), String.valueOf(Math.max(0, f.getLineNumber()))};
+                fs.add(fr);
+                key.append(fr[0]).append(':').append(fr[2]).append('\n');
+            }
+            String k = key.toString();
+            synchronized (LOCK) {
+                frames.putIfAbsent(k, fs);
+                long[] a = into.computeIfAbsent(k, x -> new long[2]);
+                a[0] += v;
+                a[1] += calls;
+            }
         }
     }
 
@@ -112,9 +127,11 @@ public final class Agent {
         HttpURLConnection c = (HttpURLConnection) URI.create(server + "/api/profiles/writeraw").toURL().openConnection();
         c.setRequestMethod("POST");
         c.setDoOutput(true);
-        c.setConnectTimeout(5000);
+        c.setConnectTimeout(10000);
         c.setReadTimeout(10000);
         c.setRequestProperty("content-type", "application/json");
+        String token = System.getenv("PRIOBY_TOKEN");
+        if (token != null && !token.isEmpty()) c.setRequestProperty("authorization", "Bearer " + token);
         try (OutputStream o = c.getOutputStream()) { o.write(body); }
         int code = c.getResponseCode();
         if (code / 100 != 2) warn("writeraw: " + code); // drop the batch; never block the app
@@ -127,6 +144,7 @@ public final class Agent {
         String comm = read("/proc/self/comm").trim();
         l.put("comm", comm.isEmpty() ? "java" : comm);
         l.put("pid", String.valueOf(ProcessHandle.current().pid()));
+        l.put("sdk_version", VERSION);
         if (kind != null) l.put("kind", kind);
         // cgroup v2 with a private namespace hides the id in /proc/self/cgroup; Docker's /etc/hostname mount still names it
         Matcher m = Pattern.compile("[0-9a-f]{64}").matcher(read("/proc/self/cgroup"));
@@ -134,6 +152,8 @@ public final class Agent {
         if (m.find()) l.put("container_id", m.group()); else if (m2.find()) l.put("container_id", m2.group(1));
         String v = System.getenv("PRIOBY_VERSION");
         if (v != null && !v.isEmpty()) l.put("version", v);
+        String svc = System.getenv("PRIOBY_SERVICE");
+        if (svc != null && !svc.isEmpty()) l.put("service", svc);
         return l;
     }
 
@@ -256,6 +276,10 @@ public final class Agent {
         Map<String, List<String[]>> fs = Map.of("k", List.<String[]>of(new String[]{"App.getShippingQuote", "App", "80"}));
         String p = new String(pprof(new String[][]{{"async_wait", "nanoseconds"}, {"calls", "count"}}, new String[]{"calls", "count"}, cells, fs, 1000, 10000, 2), StandardCharsets.ISO_8859_1);
         if (!p.contains("App.getShippingQuote") || !p.contains("async_wait")) throw new AssertionError("pprof");
+        if ("1".equals(System.getenv("PRIOBY_SDK_ENABLED"))) { // run by build.sh as an app with the agent on: let some uploads fail
+            List<String> keep = new ArrayList<>();
+            for (long t = System.currentTimeMillis(); System.currentTimeMillis() - t < 1500; ) keep.add(String.valueOf(System.nanoTime()));
+        }
         System.out.println("self-check ok");
     }
 }

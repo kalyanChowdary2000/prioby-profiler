@@ -1,29 +1,101 @@
-# Prioby SDKs (L3, opt-in)
+# Prioby SDKs (opt-in)
 
 The collector names waits from the kernel. Two things are not visible from the kernel: an **async call**, where the function returns before the wait, and **memory inside a language runtime**. An SDK reports these two things to the same Parca server, with one line added to how the app starts. It is off unless `PRIOBY_SDK_ENABLED=1`. Format and labels: [sdk-spec.md](../sdk-spec.md).
 
-| Language | Page | Async DB / HTTP named | Memory | Cost in the lab (requests, SDK off → on) |
-|---|---|---|---|---|
-| Node.js | [node.md](node.md) | `pg`, `fetch` | live (V8 sampling heap profiler) | see the results page |
-| Bun | [node.md](node.md#bun) | `pg`, `fetch` (the Node SDK) | none: Bun has no heap profiler for it | see the results page |
-| Python | [python.md](python.md) | `asyncpg`, `aiohttp` | live (`tracemalloc`, 0.2 s of every 10 s) | see the results page |
-| Ruby | [ruby.md](ruby.md) | `pg`, `Net::HTTP` | live (`ObjectSpace`, 0.2 s of every 10 s) | see the results page |
-| Java | [java.md](java.md) | `HttpClient.send` | allocated (JFR) | see the results page |
-| .NET | [dotnet.md](dotnet.md) | not needed: the collector names .NET async waits | allocated (EventPipe) | see the results page |
+| Language | Page | Async DB / HTTP named | Memory |
+|---|---|---|---|
+| Node.js | [node.md](node.md) | `pg`, `fetch`, `http`/`https` (axios, node-fetch, ...) | live bytes |
+| Bun | [node.md](node.md#bun) | the same as Node | none: Bun has no heap profiler the SDK can use |
+| Python | [python.md](python.md) | `asyncpg`, `psycopg` (async), `aiohttp`, `httpx` (async) | live bytes, sampled 0.2 s of every 10 s |
+| Ruby | [ruby.md](ruby.md) | `pg`, `Net::HTTP` | live bytes, sampled 0.2 s of every 10 s |
+| Java | [java.md](java.md) | `HttpClient.send` | allocated bytes |
+| .NET | [dotnet.md](dotnet.md) | not needed: the collector names .NET async waits | allocated bytes |
 
-Measured results, with the cost of each SDK: [lab/tools-by-language.html](../../lab/tools-by-language.html#sdk) and [NOTES](../NOTES.md) P13–P18. Go and Rust have no SDK: their memory comes from their own pprof endpoints, which Parca scrapes.
+Go and Rust have no SDK: their memory comes from their own pprof endpoints, which Parca scrapes.
 
-**Status:** not published. Package names and registries are placeholders until the owner decides them (plan P20); install from this repository. Every SDK has no runtime dependency except .NET (two MIT libraries from Microsoft: `Microsoft.Diagnostics.NETCore.Client`, `Microsoft.Diagnostics.Tracing.TraceEvent`).
+**Status:** version 0.1.0, not published to any registry yet (package names are placeholders until the owner decides them). Install from this repository. No SDK has a runtime dependency except .NET (two MIT libraries from Microsoft, listed in `sdk/dotnet/THIRD-PARTY-NOTICES.txt`). Each SDK folder has the Apache-2.0 `LICENSE`.
+
+## Is it on?
+
+Each SDK prints one line to the app's error output (stderr) when it starts:
+
+```
+prioby: sdk 0.1.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https; memory: on
+```
+
+`hooks` lists the libraries the SDK actually attached to in this process; a library the app does not have is not listed. No line means the SDK was not loaded or `PRIOBY_SDK_ENABLED` is not `1`. `prioby: not started: …` means the SDK hit an error at start and switched itself off; the app runs on unchanged.
+
+After that the SDK writes only when something fails, at most one line a minute, for example `prioby: writeraw: …` when the server cannot be reached. A failed upload drops that batch; it never stops, crashes or blocks the app.
 
 ## Settings (all SDKs)
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `PRIOBY_SDK_ENABLED` | unset (off) | `1` switches the SDK on. Unset: no hooks, no threads, nothing sent |
-| `PRIOBY_SERVER` | `http://parca:7070` | Parca server base URL. Its write endpoint has no authentication: private network only ([SECURITY.md](../../SECURITY.md)) |
+| `PRIOBY_SERVER` | `http://parca:7070` | Parca server base URL. **It must be reachable from the app** (see below) |
+| `PRIOBY_SERVICE` | unset | Your name for the app, sent as the `service` label on every series. Use it to find the app in Parca |
+| `PRIOBY_VERSION` | unset | The app's build version, sent as the `version` label (compare before and after a release) |
+| `PRIOBY_TOKEN` | unset | Sent as `Authorization: Bearer <token>` with every upload, for a proxy in front of Parca. Parca itself does not check it. Use `https://` in `PRIOBY_SERVER` when you set it |
 | `PRIOBY_FLUSH` | `10` | Seconds between uploads |
-| `PRIOBY_VERSION` | unset | The app's build version, sent as the `version` label |
+
+Every upload has a 10 second time limit; a failed upload is not retried.
+
+### Reaching the Parca server
+
+`http://parca:7070` is the Parca server started by `docker compose -f deploy/compose.yml --profile parca up -d`, and that name resolves **only inside that Compose network** (`prioby_default`). Pick the case that fits:
+
+| Where the app runs | `PRIOBY_SERVER` |
+|---|---|
+| A container on the `prioby_default` network (`docker run --network prioby_default …`, or `networks: [prioby_default]` with `external: true` in your Compose file) | `http://parca:7070` |
+| Directly on the same machine | `http://localhost:7070` |
+| Another container or machine | the Parca address on your private network, e.g. `http://10.0.0.5:7070`. The `--profile parca` server listens on 127.0.0.1 only; set `PARCA_BIND` to open it, private network only: Parca's write endpoint has no login ([SECURITY.md](../../SECURITY.md)) |
+| Kubernetes | the Parca Service, e.g. `http://parca.monitoring.svc:7070` |
+
+### Kubernetes
+
+The same environment variables in the container spec; the SDK file comes from the image (see each language page for the Dockerfile lines):
+
+```yaml
+containers:
+  - name: shop
+    image: registry.example.com/shop:1.4.2
+    env:
+      - { name: PRIOBY_SDK_ENABLED, value: "1" }
+      - { name: PRIOBY_SERVER, value: "http://parca.monitoring.svc:7070" }
+      - { name: PRIOBY_SERVICE, value: "shop" }
+      - { name: PRIOBY_VERSION, value: "1.4.2" }
+      # the activation line of your language, for example:
+      - { name: NODE_OPTIONS, value: "--require /opt/prioby/index.cjs" }
+```
+
+## What "memory" means in each language
+
+The SDKs use each runtime's own heap profiler, and the runtimes measure different things:
+
+| Language | Profile type in Parca | What the number is | Limits |
+|---|---|---|---|
+| Node.js | `prioby_memory` `inuse_space` | bytes still alive, sampled about once per 32 KiB allocated | a function V8 inlines into its caller is shown as the caller ([node.md](node.md)) |
+| Bun | none | — | Bun has no sampling heap profiler |
+| Python | `prioby_memory` `inuse_space` | bytes still alive of the objects allocated during 0.2 s of every 10 s | `tracemalloc` is too slow to keep on ([python.md](python.md)) |
+| Ruby | `prioby_memory` `inuse_space` | bytes still alive of the objects allocated during 0.2 s of every 10 s | one frame per sample: the method that owns the allocating line, not the whole stack |
+| Java | `prioby_memory` `alloc_space` | bytes allocated (the allocation rate), not what is still alive | JFR samples at most 150 allocations a second |
+| .NET | `prioby_memory` `alloc_space` | bytes allocated (the allocation rate), not what is still alive | one sample per ~100 KB allocated; no line numbers |
+
+"Still alive" answers *what holds memory*; "allocated" answers *what makes the garbage collector work*.
+
+## Cost measured in the lab
+
+Requests served in 45 s by the same app with the SDK off and on, under the same load, on one machine (results files in `lab/tool-matrix/results/`). Differences of ±2% are within the spread of repeated runs with the SDK off. These runs were made with the SDKs before version 0.1.0 added the `http`/`https` (Node), `psycopg` and `httpx` (Python) hooks; those hooks were tested for correctness, not for cost.
+
+| Language | Requests, SDK off → on | Other cost |
+|---|---|---|
+| Node.js | 10,811 → 11,058 (+2.3%); another run 11,361 → 11,214 (−1.3%) | Optional: V8 inlining off for exact memory names, −2.2% (mixed load) to −8.5% (memory-heavy load) |
+| Bun | 12,317 → 12,184 (−1.1%) | — |
+| Python | 9,142 → 7,409 (−19%); another run −25% | Worst case: a GIL-bound app where every seventh request allocates 10,000 strings. Async hooks alone, no memory: −5%. Start-up ~15 s slower in the lab container (not measured precisely) |
+| Ruby | 4,849 → 4,877 (+0.6%) | — |
+| Java | 5,527 → 5,522 (−0.1%) | — |
+| .NET | 10,825 → 10,628 (−1.8%) | +55 MiB memory; idle CPU 0.1–0.2% → 0.5–3.4% |
 
 ## Find the data in Parca
 
-Profile types: `prioby_async` (`async_wait` nanoseconds and `calls`, per `kind` = `db` or `http`) and `prioby_memory` (`inuse_space` for live bytes, `alloc_space` for allocated bytes). Each series has `comm`, `pid`, `container_id` and `version` labels, like the collector's, so you can select one container.
+Profile types: `prioby_async` (`async_wait` nanoseconds and `calls`, per `kind` = `db` or `http`) and `prioby_memory` (see the table above). Each series has the labels `comm`, `pid`, `container_id`, `sdk_version`, and `service` and `version` when set, like the collector's, so you can select one app or one container, for example `prioby_async:async_wait:nanoseconds:calls:count:delta{service="shop",kind="http"}`. New data shows up in Parca a few seconds after each upload.

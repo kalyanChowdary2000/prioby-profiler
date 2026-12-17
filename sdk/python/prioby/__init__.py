@@ -1,13 +1,15 @@
-"""Prioby SDK for Python (L3, docs/sdk-spec.md).
+"""Prioby SDK for Python (docs/sdk-spec.md).
 
-Load with `python -m prioby app.py`, or `import prioby` in sitecustomize. Does nothing unless PRIOBY_SDK_ENABLED=1.
+Load with `python -m prioby app.py` (or `python -m prioby -m uvicorn ...`), or `import prioby` in sitecustomize.
+Does nothing unless PRIOBY_SDK_ENABLED=1. Never stops the app: every failure of the SDK is caught and logged.
 Reports to Parca's WriteRaw, like the collector:
-- prioby_async: for each asyncpg query or aiohttp request, the stack of the coroutine that STARTED it and the time
-  until it completed.
+- prioby_async: for each asyncpg, psycopg (async) query or aiohttp, httpx (async) request, the stack of the coroutine
+  that STARTED it and the time until it completed.
 - prioby_memory: live bytes by allocation stack, from tracemalloc (standard library), traced for TRACE_S of every
   flush interval: tracemalloc records every allocation (10-17x slower allocation-heavy code, NOTES "P14"), so it runs
   duty-cycled. Value: bytes of objects allocated in that window and still alive at its end.
-shortcut: hooks asyncpg and aiohttp only (no httpx, no sync clients: the collector names those); no call counts yet.
+shortcut: hooks asyncpg, psycopg async, aiohttp and httpx async only (sync clients: the collector names those); no
+call counts yet.
 """
 import base64
 import contextvars
@@ -22,6 +24,7 @@ import tracemalloc
 import urllib.request
 
 __all__ = ["pprof"]
+__version__ = "0.1.0"
 
 _inside = contextvars.ContextVar("prioby_inside", default=False)  # set while a recorded call runs: inner calls skipped
 _lock = threading.Lock()
@@ -29,6 +32,7 @@ _agg = {}  # (kind, frames) -> [ns, calls]
 _since = time.time()
 _warned = 0.0
 _HERE = os.path.dirname(os.path.abspath(__file__))
+_own_tracing = False  # tracemalloc is on because of the SDK (not the app)
 TRACE_S = 0.2  # tracemalloc on for this long per flush interval
 FRAMES = 16  # stack depth per allocation; the function is usually within the first few
 
@@ -53,9 +57,14 @@ def _add(kind, frames, t0):
 
 def _wrap(kind, fn):
     async def prioby(*args, **kwargs):
-        if _inside.get():
+        try:
+            frames = None if _inside.get() else _stack(sys._getframe(1))  # frame 1: the coroutine that awaited this call
+        except Exception as e:
+            frames = None
+            _warn(f"stack: {e}")
+        if frames is None:
             return await fn(*args, **kwargs)
-        frames, t0 = _stack(sys._getframe(1)), time.perf_counter_ns()  # frame 1: the coroutine that awaited this call
+        t0 = time.perf_counter_ns()
         token = _inside.set(True)
         try:
             return await fn(*args, **kwargs)
@@ -66,21 +75,44 @@ def _wrap(kind, fn):
     return prioby
 
 
+def _hook_asyncpg():
+    from asyncpg.connection import Connection
+    import asyncpg
+    for m in ("fetch", "fetchrow", "fetchval", "execute", "executemany", "close"):
+        setattr(Connection, m, _wrap("db", getattr(Connection, m)))
+    asyncpg.connect = _wrap("db", asyncpg.connect)  # connection setup is part of the DB wait
+
+
+def _hook_psycopg():
+    from psycopg import AsyncConnection, AsyncCursor
+    AsyncConnection.connect = classmethod(_wrap("db", AsyncConnection.connect.__func__))  # setup is part of the wait
+    AsyncConnection.execute = _wrap("db", AsyncConnection.execute)  # calls AsyncCursor.execute: counted once
+    for m in ("execute", "executemany"):
+        setattr(AsyncCursor, m, _wrap("db", getattr(AsyncCursor, m)))
+
+
+def _hook_aiohttp():
+    import aiohttp
+    aiohttp.ClientSession._request = _wrap("http", aiohttp.ClientSession._request)  # until the headers
+    aiohttp.ClientResponse.read = _wrap("http", aiohttp.ClientResponse.read)  # the body (json()/text() call read())
+
+
+def _hook_httpx():
+    import httpx
+    httpx.AsyncClient.send = _wrap("http", httpx.AsyncClient.send)  # get/post/request call send; reads the body too
+
+
 def _hook():
-    try:
-        from asyncpg.connection import Connection
-        import asyncpg
-        for m in ("fetch", "fetchrow", "fetchval", "execute", "executemany", "close"):
-            setattr(Connection, m, _wrap("db", getattr(Connection, m)))
-        asyncpg.connect = _wrap("db", asyncpg.connect)  # connection setup is part of the DB wait
-    except ImportError:
-        pass
-    try:
-        import aiohttp
-        aiohttp.ClientSession._request = _wrap("http", aiohttp.ClientSession._request)  # until the headers
-        aiohttp.ClientResponse.read = _wrap("http", aiohttp.ClientResponse.read)  # the body (json()/text() call read())
-    except ImportError:
-        pass
+    hooked = []
+    for name, fn in (("asyncpg", _hook_asyncpg), ("psycopg", _hook_psycopg), ("aiohttp", _hook_aiohttp), ("httpx", _hook_httpx)):
+        try:
+            fn()
+            hooked.append(name)
+        except ImportError:
+            pass  # the app does not use it
+        except Exception as e:  # a library version we do not know: skip it, never stop the app
+            _warn(f"{name} not hooked: {e!r}")
+    return hooked
 
 
 # --- tracemalloc frames carry file and line only: map them to the function (code object) that owns the line ---
@@ -117,13 +149,15 @@ def _memory_cells():
 
 
 def _labels(name, **extra):
-    lab = {"__name__": name, "comm": _read("/proc/self/comm").strip() or "python", "pid": str(os.getpid()), **extra}
+    lab = {"__name__": name, "comm": _read("/proc/self/comm").strip() or "python", "pid": str(os.getpid()), "sdk_version": __version__, **extra}
     # cgroup v2 with a private namespace hides the id in /proc/self/cgroup; Docker's /etc/hostname mount still names it
     cid = re.search(r"[0-9a-f]{64}", _read("/proc/self/cgroup")) or re.search(r"containers/([0-9a-f]{64})/", _read("/proc/self/mountinfo"))
     if cid:
         lab["container_id"] = cid.group(cid.lastindex or 0)
     if os.environ.get("PRIOBY_VERSION"):
         lab["version"] = os.environ["PRIOBY_VERSION"]
+    if os.environ.get("PRIOBY_SERVICE"):
+        lab["service"] = os.environ["PRIOBY_SERVICE"]
     return {"labels": [{"name": k, "value": lab[k]} for k in sorted(lab)]}
 
 
@@ -146,11 +180,11 @@ def _flush(server):
         out.append(_series(_labels("prioby_memory"), dict(types=[("inuse_space", "bytes")], period=("space", "bytes"), cells=mem, start=now, dur=0)))
     if not out:
         return
-    req = urllib.request.Request(server + "/api/profiles/writeraw", json.dumps({"series": out}).encode(), {"content-type": "application/json"})
-    try:
-        urllib.request.urlopen(req, timeout=10).read()
-    except Exception as e:  # drop the batch; never block the app
-        _warn(f"writeraw: {e}")
+    headers = {"content-type": "application/json"}
+    if os.environ.get("PRIOBY_TOKEN"):
+        headers["authorization"] = "Bearer " + os.environ["PRIOBY_TOKEN"]
+    req = urllib.request.Request(server + "/api/profiles/writeraw", json.dumps({"series": out}).encode(), headers)
+    urllib.request.urlopen(req, timeout=10).read()  # an error drops the batch (caller logs it); never blocks the app
 
 
 def _warn(m):
@@ -168,23 +202,53 @@ def _read(p):
         return ""
 
 
-def start():
-    server = os.environ.get("PRIOBY_SERVER", "http://parca:7070")
-    every = float(os.environ.get("PRIOBY_FLUSH", "10"))
-    _hook()
-
-    def loop():
-        while True:
+def _loop(server, every):
+    global _own_tracing
+    while True:
+        try:
             time.sleep(max(0.0, every - TRACE_S))
-            tracemalloc.start(FRAMES)
+            # the app's own tracemalloc is left as it is. shortcut: an app that starts tracemalloc inside this 0.2 s
+            # window has it stopped with ours; a per-app opt-out would fix it if anyone hits it
+            _own_tracing = not tracemalloc.is_tracing()
+            if _own_tracing:
+                tracemalloc.start(FRAMES)
             time.sleep(TRACE_S)
-            try:
-                _flush(server)
-            except Exception as e:
-                _warn(f"flush: {e}")
-            finally:
+            _flush(server)
+        except Exception as e:  # drop the batch; never stop the app
+            _warn(f"writeraw: {e}")
+        finally:
+            if _own_tracing:
                 tracemalloc.stop()  # also frees its traces
-    threading.Thread(target=loop, name="prioby-flush", daemon=True).start()
+                _own_tracing = False
+
+
+def _thread(server, every):
+    threading.Thread(target=_loop, args=(server, every), name="prioby-flush", daemon=True).start()
+
+
+def start():
+    try:
+        server = os.environ.get("PRIOBY_SERVER", "http://parca:7070")
+        every = float(os.environ.get("PRIOBY_FLUSH", "10"))
+        hooked = _hook()
+        _thread(server, every)
+        os.register_at_fork(after_in_child=lambda: _after_fork(server, every))
+        print(f"prioby: sdk {__version__} on, sending to {server}; hooks: {', '.join(hooked) or 'none'}; memory: on", file=sys.stderr)
+    except Exception as e:
+        print(f"prioby: not started: {e!r}", file=sys.stderr)
+
+
+def _after_fork(server, every):
+    """A forked child (gunicorn, Celery prefork, multiprocessing fork) has no flush thread: start its own."""
+    global _lock, _agg, _since, _own_tracing
+    try:
+        _lock, _agg, _since = threading.Lock(), {}, time.time()  # the parent sends what it collected
+        if _own_tracing:  # forked inside the parent's tracing window: do not keep tracing in the child
+            tracemalloc.stop()
+            _own_tracing = False
+        _thread(server, every)
+    except Exception as e:
+        _warn(f"after fork: {e!r}")
 
 
 # --- minimal pprof (profile.proto) encoder: the fields the collector writes ---

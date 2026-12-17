@@ -21,7 +21,7 @@ An SDK is an opt-in library, loaded with one line, that reports exactly these th
 | Runtime | Line |
 |---|---|
 | Node | `node --require @prioby/sdk app.js` |
-| Python | `import prioby` in `sitecustomize`, or `python -m prioby app.py` |
+| Python | `import prioby` in `sitecustomize`, `python -m prioby app.py`, or `python -m prioby -m <module>` (`prioby-run`) |
 | Ruby | `ruby -rprioby app.rb` |
 | Java | `-javaagent:prioby.jar` |
 | .NET | `DOTNET_STARTUP_HOOKS=/path/Prioby.dll` |
@@ -29,7 +29,10 @@ An SDK is an opt-in library, loaded with one line, that reports exactly these th
 
 Package names are placeholders; names and registries are decided in P20.
 
-- Configuration (environment only): `PRIOBY_SERVER` (Parca base URL, default `http://parca:7070`), `PRIOBY_FLUSH` (seconds, default 10), `PRIOBY_VERSION` (the app's build version, see §5).
+- Configuration (environment only): `PRIOBY_SERVER` (Parca base URL, default `http://parca:7070`), `PRIOBY_FLUSH` (seconds, default 10), `PRIOBY_VERSION` (the app's build version, see §5), `PRIOBY_SERVICE` (the `service` label), `PRIOBY_TOKEN` (sent as `Authorization: Bearer <token>`).
+- **Never stops the app.** Every failure of the SDK (start, a hook on an unexpected library version, stack capture, upload) is caught and logged to stderr; the app keeps running. Uploads time out after 10 s and are not retried; a finished program waits at most 10 s for the last one.
+- **One startup line** on stderr, naming the server, the hooks that attached and whether memory is on, e.g. `prioby: sdk 0.1.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https; memory: on`.
+- **Forking servers** (gunicorn, Puma cluster): each child process starts its own upload thread (Python `os.register_at_fork`, Ruby `Process._fork`).
 
 ## 3. Wire format
 
@@ -63,12 +66,14 @@ All new types use `prioby_*` (plan §0). Sample types follow the collector: a va
 | `container_id` | from `/proc/self/cgroup`, same parsing as the collector; empty outside containers |
 | `version` | `PRIOBY_VERSION` if set; the clean source for comparing builds (plan §5.4) |
 | `kind` | `prioby_async` only: `db` or `http` (from the hooked client library) |
+| `service` | `PRIOBY_SERVICE` if set |
+| `sdk_version` | the SDK's own version (0.1.0) |
 
 No user-supplied free-form labels in v1 (cardinality).
 
 ## 6. What each SDK hooks
 
-- **Async attribution:** wrap the runtime's DB and HTTP client entry points (e.g. Node `pg`, `fetch`/`http`; Python `asyncpg`, `aiohttp`/`httpx`; Java `HttpClient.sendAsync`, JDBC; .NET `HttpClient`, Npgsql; Ruby `pg`, `Net::HTTP`). At call start, capture the stack (the initiating function); at completion, record the duration against that stack. The runtime's context mechanism carries the start record across awaits: Node/Bun `AsyncLocalStorage`, Python `contextvars`, Ruby fiber-locals, Java context propagation, .NET `AsyncLocal<T>`. If a runtime cannot attribute the wait to the initiating function, the SDK says so and the language stays a gap (P13–P18 prompt).
+- **Async attribution** (the libraries hooked as built, with tested versions: [docs/sdk/README.md](sdk/README.md)): wrap the runtime's DB and HTTP client entry points (e.g. Node `pg`, `fetch`/`http`; Python `asyncpg`, `aiohttp`/`httpx`; Java `HttpClient.sendAsync`, JDBC; .NET `HttpClient`, Npgsql; Ruby `pg`, `Net::HTTP`). At call start, capture the stack (the initiating function); at completion, record the duration against that stack. The runtime's context mechanism carries the start record across awaits: Node/Bun `AsyncLocalStorage`, Python `contextvars`, Ruby fiber-locals, Java context propagation, .NET `AsyncLocal<T>`. If a runtime cannot attribute the wait to the initiating function, the SDK says so and the language stays a gap (P13–P18 prompt).
 - **Memory:** the runtime's own heap profiler; no allocation hooks of our own. As built (NOTES P13–P18):
 
 | Runtime | Source | Value | Limit found |

@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
-# Prioby SDK for Ruby (L3, docs/sdk-spec.md).
+# Prioby SDK for Ruby (docs/sdk-spec.md).
 # Load with `ruby -rprioby app.rb` (RUBYLIB pointing at this lib/). Does nothing unless PRIOBY_SDK_ENABLED=1.
+# Never stops the app: every failure of the SDK is rescued and logged (at most once a minute).
 # Reports to Parca's WriteRaw, like the collector:
 # - prioby_async: for each pg query or Net::HTTP request, the stack of the method that STARTED it and the time until it
 #   completed. With blocking calls the collector already names the method; this matters under a fiber scheduler.
@@ -15,6 +16,7 @@ require "objspace"
 require "zlib"
 
 module Prioby
+  VERSION = "0.1.0"
   TRACE_S = 0.2 # allocation tracing on for this long per flush interval
   HERE = File.expand_path(__dir__)
   @lock = Mutex.new
@@ -22,6 +24,7 @@ module Prioby
   @since = Time.now.to_f
   @warned = 0.0
   @owners = {}
+  @tracing = false # allocation tracing is on because of the SDK
 
   module_function
 
@@ -30,7 +33,12 @@ module Prioby
   # Thread#[] is fiber-local: set while a recorded call runs, so its inner calls are not recorded again
   def record(kind)
     return yield if Thread.current[:prioby_inside]
-    frames = caller_locations(2, 64).reject { |l| l.path&.start_with?(HERE) }.map { |l| [l.label, l.path.to_s, l.lineno] }
+    frames = begin
+      caller_locations(2, 64).reject { |l| l.path&.start_with?(HERE) }.map { |l| [l.label, l.path.to_s, l.lineno] }
+    rescue StandardError => e
+      warn_once("stack: #{e.message}")
+      return yield
+    end
     t0 = now_ns
     Thread.current[:prioby_inside] = true
     begin
@@ -55,15 +63,27 @@ module Prioby
     def request(*a, &b) = Prioby.record("http") { super(*a, &b) }
   end
 
-  def hook
-    begin
-      require "pg"
-      PG::Connection.prepend(PGConnection)
-      PG::Connection.singleton_class.prepend(PGConnect)
-    rescue LoadError
-      nil # app does not use pg
+  # Process._fork runs for every fork (Puma cluster, Unicorn, Sidekiq swarm, Resque): the child starts its own flush thread
+  module Fork
+    def _fork
+      pid = super
+      Prioby.after_fork if pid.zero?
+      pid
     end
-    Net::HTTP.prepend(HTTP)
+  end
+
+  def hook
+    hooked = []
+    { "pg" => -> { require "pg"; PG::Connection.prepend(PGConnection); PG::Connection.singleton_class.prepend(PGConnect) },
+      "net-http" => -> { Net::HTTP.prepend(HTTP) } }.each do |name, fn|
+      fn.call
+      hooked << name
+    rescue LoadError
+      nil # the app does not use it
+    rescue StandardError, ScriptError => e # a library version we do not know: skip it, never stop the app
+      warn_once("#{name} not hooked: #{e.message}")
+    end
+    hooked
   end
 
   # allocation line -> the innermost method/block that owns it, from the file's compiled instruction sequences
@@ -95,12 +115,13 @@ module Prioby
   end
 
   def labels(name, extra = {})
-    l = { "__name__" => name, "comm" => read("/proc/self/comm").strip, "pid" => Process.pid.to_s }.merge(extra)
+    l = { "__name__" => name, "comm" => read("/proc/self/comm").strip, "pid" => Process.pid.to_s, "sdk_version" => VERSION }.merge(extra)
     l["comm"] = "ruby" if l["comm"].empty?
     # cgroup v2 with a private namespace hides the id in /proc/self/cgroup; Docker's /etc/hostname mount still names it
     cid = read("/proc/self/cgroup")[/[0-9a-f]{64}/] || read("/proc/self/mountinfo")[%r{containers/([0-9a-f]{64})/}, 1]
     l["container_id"] = cid if cid
     l["version"] = ENV["PRIOBY_VERSION"] if ENV["PRIOBY_VERSION"]
+    l["service"] = ENV["PRIOBY_SERVICE"] if ENV["PRIOBY_SERVICE"]
     { "labels" => l.keys.sort.map { |k| { "name" => k, "value" => l[k] } } }
   end
 
@@ -122,7 +143,11 @@ module Prioby
     out << series(labels("prioby_memory"), types: [%w[inuse_space bytes]], period: %w[space bytes], cells: mem, start: now, dur: 0) unless mem.empty?
     return if out.empty?
     uri = URI("#{server}/api/profiles/writeraw")
-    r = Net::HTTP.post(uri, JSON.generate("series" => out), "content-type" => "application/json")
+    headers = { "content-type" => "application/json" }
+    headers["authorization"] = "Bearer #{ENV["PRIOBY_TOKEN"]}" if ENV["PRIOBY_TOKEN"]
+    r = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: 10, read_timeout: 10, write_timeout: 10) do |h|
+      h.post(uri.request_uri, JSON.generate("series" => out), headers)
+    end
     warn_once("writeraw: #{r.code} #{r.body.to_s[0, 200]}") unless r.is_a?(Net::HTTPSuccess)
   rescue StandardError => e # drop the batch; never block the app
     warn_once("writeraw: #{e.message}")
@@ -141,20 +166,49 @@ module Prioby
   end
 
   def start
-    server = ENV.fetch("PRIOBY_SERVER", "http://parca:7070")
-    every = Float(ENV.fetch("PRIOBY_FLUSH", "10"))
-    hook
+    @server = ENV.fetch("PRIOBY_SERVER", "http://parca:7070")
+    @every = Float(ENV.fetch("PRIOBY_FLUSH", "10"))
+    hooked = hook
+    flush_thread
+    Process.singleton_class.prepend(Fork)
+    $stderr.puts("prioby: sdk #{VERSION} on, sending to #{@server}; hooks: #{hooked.empty? ? "none" : hooked.join(", ")}; memory: on")
+  rescue StandardError, ScriptError => e
+    $stderr.puts("prioby: not started: #{e.message}")
+  end
+
+  def flush_thread
     Thread.new do
       Thread.current[:prioby_inside] = true # our own WriteRaw POST is not an app call
+      Thread.current.report_on_exception = false
       loop do
-        sleep([every - TRACE_S, 0].max)
+        sleep([@every - TRACE_S, 0].max)
+        @tracing = true
         ObjectSpace.trace_object_allocations_start
         sleep(TRACE_S)
-        ObjectSpace.trace_object_allocations_stop
-        flush(server)
+        stop_tracing
+        flush(@server)
         ObjectSpace.trace_object_allocations_clear
+      rescue StandardError, ScriptError => e # never stop the app
+        stop_tracing
+        warn_once("flush: #{e.message}")
       end
     end
+  end
+
+  def stop_tracing
+    return unless @tracing
+    @tracing = false
+    ObjectSpace.trace_object_allocations_stop
+  end
+
+  def after_fork
+    @lock = Mutex.new
+    @agg = Hash.new { |h, k| h[k] = [0, 0] } # the parent sends what it collected
+    @since = Time.now.to_f
+    stop_tracing # forked inside the parent's tracing window: do not keep tracing in the child
+    flush_thread
+  rescue StandardError => e
+    warn_once("after fork: #{e.message}")
   end
 
   # --- minimal pprof (profile.proto) encoder: the fields the collector writes ---
@@ -237,6 +291,38 @@ if $PROGRAM_NAME == __FILE__ # self-check: ruby sdk/ruby/lib/prioby.rb
   p = Prioby.pprof(types: [%w[async_wait nanoseconds], %w[calls count]], period: %w[calls count], cells: [[[["list_products", "a.rb", 3]], [5_000_000, 2]]], start: 1.0, dur: 10.0)
   raise "pprof" unless p.include?("list_products") && p.include?("async_wait")
   raise "owner" unless Prioby.owner(__FILE__, __LINE__) == "<main>"
+  require "open3"
+  require "socket"
+  require "tmpdir"
+  Dir.mktmpdir do |fake|
+    # forced failures: a pg that raises on load, an unreachable server, a bad setting. The app must run to the end.
+    File.write(File.join(fake, "pg.rb"), "raise 'broken pg'\n")
+    run = ->(env, app) { Open3.capture3({ "PRIOBY_SDK_ENABLED" => "1", "PRIOBY_FLUSH" => "0.5" }.merge(env), RbConfig.ruby, "-I", fake, "-I", __dir__, "-rprioby", "-e", app) }
+    out, err, st = run.({ "PRIOBY_SERVER" => "http://127.0.0.1:1" }, "sleep 1.5; puts 'app ok'")
+    raise "app stopped: #{err}" unless st.success? && out.include?("app ok")
+    raise "startup line: #{err}" unless err.include?("prioby: sdk #{Prioby::VERSION} on, sending to http://127.0.0.1:1; hooks: net-http; memory: on") && err.include?("pg not hooked")
+    out, err, st = run.({ "PRIOBY_FLUSH" => "x" }, "puts 'app ok'")
+    raise "app stopped: #{err}" unless st.success? && out.include?("app ok") && err.include?("prioby: not started")
+    # fork: the child starts its own flush thread and sends; token header and labels on every series
+    srv = TCPServer.new("127.0.0.1", 0)
+    got = []
+    Thread.new do
+      loop do
+        c = srv.accept
+        head = +""
+        head << c.gets until head.end_with?("\r\n\r\n")
+        body = JSON.parse(c.read(head[/content-length: (\d+)/i, 1].to_i))
+        body["series"].each { |x| got << [head[/^authorization: (.*)\r$/i, 1], x["labels"]["labels"].to_h { |l| [l["name"], l["value"]] }] }
+        c.write("HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+        c.close
+      end
+    end
+    app = "pid = fork; keep = []; t = Time.now; (keep << Time.now.to_s; sleep 0.001) while Time.now - t < 2; exit!(0) if pid.nil?; Process.wait(pid); puts pid"
+    out, err, st = run.({ "PRIOBY_SERVER" => "http://127.0.0.1:#{srv.addr[1]}", "PRIOBY_TOKEN" => "t0k", "PRIOBY_SERVICE" => "check" }, app)
+    raise "fork app: #{err}" unless st.success?
+    raise "labels: #{got.first}" unless !got.empty? && got.all? { |a, l| a == "Bearer t0k" && l["service"] == "check" && l["sdk_version"] == Prioby::VERSION }
+    raise "forked child #{out.strip} sent nothing: #{got.map { |_, l| l["pid"] }}" unless got.any? { |_, l| l["pid"] == out.strip }
+  end
   puts "self-check ok"
 elsif ENV["PRIOBY_SDK_ENABLED"] == "1"
   Prioby.start

@@ -1,10 +1,10 @@
 # Placeholder name and registry: decided in P20 (docs/sdk-spec.md §2).
 Gem::Specification.new do |s|
   s.name = "prioby"
-  s.version = "0.0.0"
+  s.version = "0.1.0"
   s.summary = "Prioby SDK for Ruby: names the method behind pg/Net::HTTP waits and live memory, sent to Parca"
   s.license = "Apache-2.0"
   s.authors = ["Prioby"]
-  s.files = ["lib/prioby.rb"]
+  s.files = ["lib/prioby.rb", "LICENSE"]
   s.required_ruby_version = ">= 3.1"
 end
