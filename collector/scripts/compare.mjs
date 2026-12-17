@@ -13,7 +13,10 @@
 //   --container   the app's container name as Parca's container label shows it; a regular expression
 //                 matches several (replicas: "shop-.*")
 //   --since       how far back version sides look (default 1h; s, m, h, d)
-//   --fn a,b      exact function names to show, as Parca shows them (default: the --top functions)
+//   --fn a,b      exact function names to show, as Parca shows them
+//   --match re    show only functions whose name matches this regular expression, e.g. '^main\.' (Go),
+//                 'shop' (a package or class name); without --fn or --match the rows are the functions with the most
+//                 time, which includes runtime and kernel frames
 //   --top         rows per table (default 15)
 //   --parca       Parca server (default http://localhost:7070); env PRIOBY_TOKEN is sent as a bearer token
 //   --out         folder for the markdown and JSON reports (default results)
@@ -56,20 +59,23 @@ export function fnTotals(gz) {
       for (const [lf, , lv] of fields(v)) { if (lf === 1) id = lv; else if (lf === 4) for (const [nf, , nv] of fields(lv)) if (nf === 1) fns.push(nv) }
       locs.set(id, fns)
     } else if (f === 5) { // Function: 1 id, 2 name
-      let id = 0, name = 0
-      for (const [ff, , fv] of fields(v)) { if (ff === 1) id = fv; else if (ff === 2) name = fv }
-      funcs.set(id, name)
+      let id = 0, name = 0, file = 0
+      for (const [ff, , fv] of fields(v)) { if (ff === 1) id = fv; else if (ff === 2) name = fv; else if (ff === 4) file = fv }
+      funcs.set(id, [name, file])
     } else if (f === 6) strings.push(Buffer.from(v).toString())
   }
-  const fns = {}
+  const fns = {}, files = {}
   let total = 0
   for (const s of samples) {
     total += s.value
     const names = new Set()
-    for (const l of s.locs) for (const fid of locs.get(l) ?? []) names.add(strings[funcs.get(fid)])
-    for (const n of names) if (n) fns[n] = (fns[n] ?? 0) + s.value
+    for (const l of s.locs) for (const fid of locs.get(l) ?? []) {
+      const [n, f] = funcs.get(fid) ?? [0, 0]
+      if (strings[n]) { names.add(strings[n]); if (strings[f]) files[strings[n]] = strings[f] }
+    }
+    for (const n of names) fns[n] = (fns[n] ?? 0) + s.value
   }
-  return { total, fns }
+  return { total, fns, files }
 }
 
 // --- Parca HTTP query API ---
@@ -109,7 +115,8 @@ const WAITS = [ // title, wait type, calls type, extra matcher
 
 async function main() {
   const CONTAINER = arg("container"), TOP = Number(arg("top", 15)), FNS = arg("fn")?.split(",").map((s) => s.trim()).filter(Boolean)
-  const usage = "usage: node compare.mjs --container <name> --a version=<v>|<from>/<to> --b version=<v>|<from>/<to> [--since 1h] [--fn a,b] [--top 15] [--parca http://localhost:7070] [--out results] [--fail-over 20]"
+  const MATCH = arg("match") ? new RegExp(arg("match")) : null
+  const usage = "usage: node compare.mjs --container <name> --a version=<v>|<from>/<to> --b version=<v>|<from>/<to> [--since 1h] [--fn a,b | --match <regex>] [--top 15] [--parca http://localhost:7070] [--out results] [--fail-over 20]"
   if (!CONTAINER || !arg("a") || !arg("b")) { console.error(usage); process.exit(2) }
   const since = /^(\d+)([smhd])$/.exec(arg("since", "1h"))
   if (!since) { console.error(`--since ${arg("since")}: want e.g. 30m, 6h, 2d`); process.exit(2) }
@@ -139,7 +146,7 @@ async function main() {
     console.error("note: the two windows are less than 10 s apart; prioby writes every 10 s, so one window may count the other's calls")
   // collector and SDK series carry container_id: select them by the ids the agent saw for each side
   const idSel = (w, extra = "") => `{container_id=~"${out.sides[w].containerIds.join("|")}"${extra}}`
-  const choose = (a, b) => FNS ?? [...new Set([...Object.keys(a.fns), ...Object.keys(b.fns)])].sort((x, y) => Math.max(a.fns[y] ?? 0, b.fns[y] ?? 0) - Math.max(a.fns[x] ?? 0, b.fns[x] ?? 0)).slice(0, TOP)
+  const choose = (a, b) => FNS ?? [...new Set([...Object.keys(a.fns), ...Object.keys(b.fns)])].filter((f) => !MATCH || MATCH.test(f)).sort((x, y) => Math.max(a.fns[y] ?? 0, b.fns[y] ?? 0) - Math.max(a.fns[x] ?? 0, b.fns[x] ?? 0)).slice(0, TOP)
 
   const cpu = { a: await profile(CPU + agentSel("a"), S.a.range), b: await profile(CPU + agentSel("b"), S.b.range) }
   const calls = { a: await profile(CALLS + idSel("a"), S.a.range), b: await profile(CALLS + idSel("b"), S.b.range) }
@@ -207,6 +214,7 @@ async function main() {
       live ? "| function | share of live memory (A → B) |" : "| function | MiB allocated (A → B) | share (A → B) |", live ? "|---|---|" : "|---|---|---|",
       ...rows.map((r) => live ? `| ${r.fn} | ${arrow(r.shareA, r.shareB, pct)} |` : `| ${r.fn} | ${arrow(r.a, r.b, (v) => (v / 2 ** 20).toFixed(1))} | ${arrow(r.shareA, r.shareB, pct)} |`))
   if (failOver != null) md.push("", `## Gate: more than ${failOver}% worse`, "", out.regressions.length ? out.regressions.map((r) => `- ${r}`).join("\n") : "Nothing rose by more than that.")
+  if (!FNS && !MATCH) md.push("", "Rows are the functions with the most time, runtime and kernel frames included. Show only your own code with --match (e.g. --match '^main\\.') or name functions with --fn.")
   const text = md.join("\n") + "\n"
   console.log(text)
   const dir = resolve(arg("out", "results")), base = join(dir, `compare-${CONTAINER.replace(/[^\w.-]+/g, "_")}-${new Date().toISOString().replace(/[:.]/g, "-")}`)
