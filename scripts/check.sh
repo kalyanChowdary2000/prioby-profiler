@@ -1,0 +1,44 @@
+#!/bin/sh
+# The local equivalent of CI (.github/workflows/ci.yml). Run from anywhere: sh scripts/check.sh [collector|sdks|config]...
+# No argument runs all three. Stops at the first failure.
+# Needs: Docker (with Compose), Node >= 20, Python >= 3.11. Ruby >= 3.1, or Docker runs the Ruby check.
+set -eu
+cd "$(dirname "$0")/.."
+passed=""
+step() { # name command...
+  name=$1; shift
+  echo "==> $name"
+  if ! "$@"; then echo "FAILED: $name"; [ -n "$passed" ] && printf "passed before it:%s\n" "$passed"; exit 1; fi
+  passed="$passed
+  $name"
+}
+
+ruby_check() {
+  if command -v ruby >/dev/null && ruby -e 'exit(Gem::Version.new(RUBY_VERSION) >= Gem::Version.new("3.1"))'; then
+    ruby sdk/ruby/lib/prioby.rb
+  else # macOS ships Ruby 2.6
+    docker run --rm -v "$PWD/sdk/ruby:/w:ro" -w /w ruby:3.3-slim ruby lib/prioby.rb
+  fi
+}
+
+collector() { # go generate (bpf2go) and go test run inside the build stage
+  step "collector image (go generate, go test, go build)" docker build -f collector/Dockerfile -t prioby:check .
+}
+sdks() {
+  step "Node SDK self-check" node sdk/node/index.cjs
+  step "Python SDK self-check" sh -c 'cd sdk/python && python3 -m prioby'
+  step "Ruby SDK self-check" ruby_check
+  step "Java SDK build and self-check" sh sdk/java/build.sh
+  step ".NET SDK build and self-check" sh sdk/dotnet/build.sh
+}
+config() {
+  step "compose file" docker compose -f deploy/compose.yml config -q
+  step "compose file, --profile parca" docker compose -f deploy/compose.yml --profile parca config -q
+  for f in collector/scripts/*.mjs lab/tool-matrix/*.mjs; do step "node --check $f" node --check "$f"; done
+}
+
+[ $# -eq 0 ] && set -- collector sdks config
+for part in "$@"; do
+  case $part in collector|sdks|config) $part ;; *) echo "unknown part: $part (collector, sdks, config)"; exit 2 ;; esac
+done
+printf "all passed:%s\n" "$passed"

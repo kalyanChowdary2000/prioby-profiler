@@ -1,0 +1,65 @@
+name: Bug report
+description: Something does not work, or Prioby shows the wrong thing
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Security problems: do not use this form, see SECURITY.md.
+        Remove anything private (host names, function names you cannot share) before you post.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran (command and settings such as PARCA or PRIOBY_CALLS), what you expected, and what happened.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Prioby version
+      description: "`docker compose -f deploy/compose.yml exec prioby /prioby -version`, or the commit if you built it yourself"
+    validations:
+      required: true
+  - type: input
+    id: kernel
+    attributes:
+      label: Kernel and architecture
+      description: Output of `uname -r` and `uname -m`
+      placeholder: 6.8.0-45-generic x86_64
+    validations:
+      required: true
+  - type: input
+    id: btf
+    attributes:
+      label: BTF
+      description: Output of `ls /sys/kernel/btf/vmlinux`
+    validations:
+      required: true
+  - type: textarea
+    id: ps
+    attributes:
+      label: Containers
+      description: Output of `docker compose -f deploy/compose.yml ps`
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: "`docker logs prioby-prioby-1 2>&1 | tail -50` and, if relevant, `docker logs prioby-parca-agent-1 2>&1 | tail -50`"
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: check
+    attributes:
+      label: Host report
+      description: Output of `prioby -check`, if your version has it
+      render: text
+  - type: input
+    id: app
+    attributes:
+      label: Your app
+      description: Language and runtime version (for example Java 21, Python 3.12), and whether it runs in a container
