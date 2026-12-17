@@ -4,6 +4,52 @@
 
 > Status: pre-release. v0.1.0 is not tagged and the image is not published yet ([CHANGELOG](CHANGELOG.md)). Plans: [plan.md](plan.md) (master), [IMPLEMENTATION.md](IMPLEMENTATION.md). Evidence: [docs/NOTES.md](docs/NOTES.md).
 
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph server["Your server"]
+        direction TB
+        app["Your app<br/>(code unchanged)"]
+        sdk["Prioby SDK<br/>optional add-on loaded by the app<br/>sees: async waits, memory"]
+        kernel["Linux kernel<br/>sees everything the app does"]
+        agent["Parca agent<br/>(stock)<br/>asks: what is using the CPU?"]
+        prioby["Prioby collector<br/>asks: what is waiting?<br/>database, network, disk"]
+        app -.- sdk
+        app --> kernel
+        kernel -- "CPU samples" --> agent
+        kernel -- "every wait, timed,<br/>with the function that caused it" --> prioby
+    end
+
+    parca[("Parca server<br/>(stock)<br/>stores all the profiles")]
+    ui["Parca web page<br/>you look up a slow function"]
+    compare["Compare script<br/>before vs after a deploy"]
+
+    agent --> parca
+    prioby --> parca
+    sdk --> parca
+    parca --> ui
+    parca --> compare
+```
+
+**In plain words:**
+
+1. **Your app runs as usual.** Nothing in its code changes. Every time it reads from the database, calls another service or writes to disk, it waits, and the Linux kernel sees that.
+2. **Two helpers watch from the side.** The stock Parca agent records what is using the CPU. The Prioby collector records every wait: how long it took and which function in your app caused it.
+3. **Optional: an SDK inside the app.** Some waits are invisible from outside (for example, a Node.js function that starts a database call and moves on). For those, and for memory, the app can load a small Prioby SDK with one line.
+4. **Everything lands in one place.** All three send their findings to your Parca server, where you open a web page and see, per function, where the time went.
+5. **Before vs after.** After a deploy, the compare script puts two time windows side by side: "this function now uses twice the CPU per call".
+
+**What you get, for example:** "the checkout page is slow" becomes "`listProducts` spent 31 ms per call waiting on the database, 3,690 calls in 45 seconds". Without Prioby, Parca shows the CPU but often cannot say which function was waiting.
+
+| Question | Who answers it |
+|---|---|
+| Which function uses the CPU? | Parca agent (stock) |
+| Which function waits on the database, the network or the disk, and for how long? | Prioby collector |
+| Which async function waits, and which function uses memory? | Prioby SDK (optional) |
+| How many times was a function called? | Prioby collector with `-calls` (compiled languages) |
+| Did the last deploy make a function slower? | Compare script |
+
 ## What it does
 
 Stock Parca samples CPU, and with off-CPU recording it samples waits. For a database query, an HTTP call or an `fsync`, it often cannot say which function was waiting. That happens when the thread that waits is not the one that started the call, or the runtime frames are lost. Prioby adds its own kernel probes:
