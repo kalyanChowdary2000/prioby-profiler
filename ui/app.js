@@ -142,6 +142,24 @@ const fnButton = (fn, query, calls) => `<button type="button" class="fnbtn" data
 const OWN_STACK = (c) => /parca|prioby/.test(c) && /(^|[-_])(parca|parca-agent|prioby|ui)(-\d+)?$/.test(c)
 const avg = (ns, n) => n ? amount(ns / n, "nanoseconds") : "—"
 const bar = (v, max, text) => `<div class="barcell"><span>${text}</span><div class="track"><i style="width:${max ? Math.max(v ? 2 : 0, 100 * v / max).toFixed(1) : 0}%"></i></div></div>`
+// The install commands, as in README.md and docs/how-to-use.md; keep them in step.
+const REL = "https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.0.0"
+const SETUP = {
+  docker: { title: "Get started in 3 commands", sub: "One Linux host with Docker. Parca comes with it.", lines: ["mkdir prioby && cd prioby", `for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO ${REL}/$f; done`, "docker compose --profile parca up -d"], foot: "Then open <b>http://localhost:7171</b>. Uninstall: <code>docker compose down</code>." },
+  parca: { title: "Your own Parca: 3 commands", sub: "Already run a Parca server? Point Prioby at it.", lines: ["mkdir prioby && cd prioby", `for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO ${REL}/$f; done`, "PARCA=10.0.0.5:7070 docker compose up -d"], foot: "Use your Parca's address. Details: docs/existing-parca.md." },
+  k8s: { title: "Kubernetes in 4 steps", sub: "From a clone of the repository. One collector per node.", lines: ["# Parca server and agent, as Parca documents them", "kubectl apply -f https://github.com/parca-dev/parca/releases/download/v0.30.1/kubernetes-manifest.yaml", "kubectl apply -f https://github.com/parca-dev/parca-agent/releases/download/v0.52.1/kubernetes-manifest.yaml", "kubectl apply -f deploy/kubernetes/parca-agent-config.yaml", "kubectl -n parca rollout restart daemonset/parca-agent", "kubectl apply -f deploy/kubernetes/prioby.yaml", "kubectl apply -f deploy/kubernetes/ui.yaml", "kubectl -n parca port-forward svc/prioby-ui 7171 &"], foot: "Then open <b>http://localhost:7171</b>. All steps: docs/how-to-use.md, section 4." },
+}
+const setupCode = (k) => SETUP[k].lines.map((l) => l.startsWith("#") ? `<span class="c">${H(l)}</span>` : `<span class="p">$ </span>${H(l)}`).join("\n")
+const setupCard = (k = "docker") => `<div class="setup" id="setup"><h2>${SETUP[k].title}</h2><p class="sub">${SETUP[k].sub}</p>
+  <div class="seg" role="tablist">${[["docker", "Docker"], ["parca", "Your own Parca"], ["k8s", "Kubernetes"]].map(([v, t]) => `<button type="button" role="tab" data-setup="${v}" class="${v === k ? "on" : ""}" aria-selected="${v === k}">${t}</button>`).join("")}</div>
+  <pre><button type="button" class="copy" data-copy="${k}">Copy</button>${setupCode(k)}</pre><p class="foot">${SETUP[k].foot}</p></div>`
+function onSetupClicks() {
+  $("#setup")?.addEventListener("click", async (e) => {
+    const tab = e.target.closest("[data-setup]"), copy = e.target.closest("[data-copy]")
+    if (tab) { $("#setup").outerHTML = setupCard(tab.dataset.setup); onSetupClicks() }
+    if (copy) { await navigator.clipboard?.writeText(SETUP[copy.dataset.copy].lines.join("\n")).catch(() => {}); copy.textContent = "Copied" }
+  })
+}
 async function apps() {
   const { apps } = await get("apps")
   const showOwn = localStorage.getItem("prioby.showOwn") === "1", own = apps.filter((a) => OWN_STACK(a.container)).length
@@ -154,7 +172,19 @@ async function apps() {
     })
     $("#own")?.addEventListener("change", (e) => { localStorage.setItem("prioby.showOwn", e.target.checked ? "1" : "0"); render() })
   })
-  return `<h1>Apps</h1><p class="lead">The apps that waited longest come first. Click an app to see which of its functions waited, on what, and for how long.</p>
+  const tot = list.reduce((x, a) => ({ wait: x.wait + a.wait, calls: x.calls + a.netCalls + a.fsyncCalls, hosts: new Set([...x.hosts, ...a.nodes]) }), { wait: 0, calls: 0, hosts: new Set() })
+  const worst = list[0]?.wait ? list[0] : null
+  later.push(onSetupClicks)
+  const kpi = (color, label, big, sub, link) => `<${link ? `a href="${link}"` : "div"} class="kpi" style="--k:${color}"><span class="label">${label}</span>${big}<span class="label">${sub}</span></${link ? "a" : "div"}>`
+  return `<section class="hero"><div class="pitch"><h1>Find the function behind every slow wait.</h1>
+    <p>CPU profilers miss the time your app spends waiting on databases, other services and disk. Prioby times each of those waits in the Linux kernel and names the function that made it. Your code does not change.</p>
+    <ol><li><b>1</b><span>Run three commands on a Linux host with Docker (kernel 5.10 or newer).</span></li><li><b>2</b><span>Prioby sees every container on the host: Go, Rust, Java, .NET, Python, Ruby, Node.js.</span></li><li><b>3</b><span>Open this page: each app, its slowest functions, time per call, flame graphs, before and after a deploy.</span></li></ol></div>
+    ${setupCard()}</section>
+    <div class="kpis">${kpi("#4f46e5", "Apps watched", `<b>${int(list.length)}</b>`, `on ${int(tot.hosts.size)} host${tot.hosts.size === 1 ? "" : "s"}`)}
+    ${kpi("#7c3aed", "Time spent waiting", `<b>${tot.wait ? amount(tot.wait, "nanoseconds") : "none"}</b>`, "databases, services, disk")}
+    ${kpi("#0891b2", "Calls and flushes timed", `<b>${int(tot.calls)}</b>`, "every one, not a sample")}
+    ${worst ? kpi("#db2777", "Waiting longest", `<b class="fn">${H(worst.container)}</b>`, `${amount(worst.wait, "nanoseconds")} · open it →`, href("app", { container: worst.container, version: worst.version })) : kpi("#db2777", "Waiting longest", "<b>—</b>", "no waits in this range")}</div>
+    <h2>Apps</h2><p class="lead">The apps that waited longest come first. Click an app to see which of its functions waited, on what, and for how long.</p>
     <div class="toolbar"><input id="appq" type="search" placeholder="Filter apps by name" aria-label="Filter apps by name" size="28">
     ${own ? `<label class="check"><input type="checkbox" id="own"${showOwn ? " checked" : ""}> Show Prioby's and Parca's own containers (${own})</label>` : ""}</div>` +
     table([["App"], ["Version"], ["Time waiting", "n"], ["Database and service calls", "n"], ["Avg per call", "n"], ["Disk flushes", "n"], ["Avg per flush", "n"], ["CPU", "n"], ["Hosts"], ["Last data"]],
@@ -185,7 +215,9 @@ async function app(q) {
   const [net, fsync, adb, ahttp, agrpc] = Object.keys(out.waits)
   const sdk = out.waits[adb].length || out.waits[ahttp].length || out.waits[agrpc].length || Object.keys(out.memory).length
   const stat = (id, label, big, sub) => `<button type="button" class="stat" data-jump="${id}"><span class="label">${label}</span><b>${big}</b><span class="label">${sub}</span></button>`
-  let h = top(versions) + `<div class="summary">` +
+  const big = [[net, "waiting on databases and services"], [fsync, "waiting on disk flushes"], [adb, "in async database calls"], [ahttp, "in async HTTP calls"], [agrpc, "in gRPC calls"]]
+    .flatMap(([k, what]) => out.waits[k].slice(0, 1).map((r) => ({ ...r, what }))).sort((x, y) => y.a.ns - x.a.ns)[0]
+  let h = top(versions) + (big ? `<div class="answer"><span class="big" aria-hidden="true">🎯</span><div>The function that waited longest: <code>${H(big.fn)}</code>, ${amount(big.a.ns, "nanoseconds")} ${big.what}${big.a.calls ? ` over ${int(big.a.calls)} calls, <b>${perCall(big.a.ns, big.a.calls, "nanoseconds")} per call</b>` : ""}.</div></div>` : "") + `<div class="summary">` +
     stat("s-net", "Waiting on databases and services", t.netCalls ? amount(t.netNs, "nanoseconds") : "none", t.netCalls ? `${int(t.netCalls)} calls · ${avg(t.netNs, t.netCalls)} each` : "no calls timed") +
     stat("s-disk", "Waiting on disk flushes", t.fsyncCalls ? amount(t.fsyncNs, "nanoseconds") : "none", t.fsyncCalls ? `${int(t.fsyncCalls)} flushes · ${avg(t.fsyncNs, t.fsyncCalls)} each` : "no fsync") +
     stat("s-cpu", "CPU", amount(t.cpuNs, "nanoseconds"), "on-CPU time, sampled") +

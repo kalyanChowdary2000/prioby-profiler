@@ -12,7 +12,7 @@ Pick the time range at the top right: 15 minutes to 7 days. It applies to every 
 
 ## Apps
 
-Every container the Parca agent profiles in the time range, one row per build (the `version` label), the app that waited longest first. For each: its total time waiting (network and disk), its database and service calls with the average time per call, its disk flushes (`fsync`) with the time per flush, its CPU time and the hosts it ran on. Type in the filter box to find an app; click a row to open it. Prioby's and Parca's own containers are hidden; a checkbox shows them.
+At the top: what Prioby does, the install commands (Docker, your own Parca, Kubernetes, with a copy button), and four numbers for the time range: apps watched, time spent waiting, calls and flushes timed, and the app waiting longest. Below them, every container the Parca agent profiles in the time range, one row per build (the `version` label), the app that waited longest first. For each: its total time waiting (network and disk), its database and service calls with the average time per call, its disk flushes (`fsync`) with the time per flush, its CPU time and the hosts it ran on. Type in the filter box to find an app; click a row to open it. Prioby's and Parca's own containers are hidden; a checkbox shows them.
 
 ![Apps page](img/ui-apps.png)
 
@@ -20,7 +20,7 @@ No apps? The agent is not running, or it lacks the relabel rules that add the `c
 
 ## One app
 
-At the top, the app's totals: time waiting on databases and services, on disk flushes, CPU, and whether it sends SDK data. Click one to jump to its section. Then one section per kind of wait, then CPU, then what the app's SDK sent:
+First, one line names the function that waited longest, with its total wait, calls and time per call (the top row of the biggest wait section). Then the app's totals: time waiting on databases and services, on disk flushes, CPU, and whether it sends SDK data. Click one to jump to its section. Then one section per kind of wait, then CPU, then what the app's SDK sent:
 
 - **Waits on the database and other services (network)**: two charts (calls per second, time per call), then each function whose calls waited on a TCP reply, with calls, total wait and **time per call**. A function counts every wait that happened below it, so a handler shows the sum of the queries it made.
 - **Disk flushes (fsync)**: the same for `fsync`; the count is exact.

@@ -116,7 +116,7 @@ export function diffTree(a, b) {
 // ---------- time chart ----------
 // series: [{name, points: [[t, v]]}]; format(v) for the axis and the hover; onRange(from, to) when the reader
 // drags across the chart. At most 8 lines are drawn; the legend says how many more there are.
-const COLORS = ["#0f6e56", "#c2410c", "#2563eb", "#9333ea", "#ca8a04", "#db2777", "#0891b2", "#4d7c0f"]
+const COLORS = ["#4f46e5", "#c2410c", "#2563eb", "#9333ea", "#ca8a04", "#db2777", "#0891b2", "#4d7c0f"]
 export function timeChart(el, { series, format = (v) => fmt(v), from, to, onRange, title = "" }) {
   const shown = series.slice(0, 8), W = Math.max(el.clientWidth, 320), Hh = 170, R = 12, T = 10, B = 24
   const pts = shown.flatMap((s) => s.points).filter((p) => p[1] != null && isFinite(p[1]))
