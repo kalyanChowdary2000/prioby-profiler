@@ -12,6 +12,7 @@ package processmanager // import "go.opentelemetry.io/ebpf-profiler/processmanag
 // HA/tracer and tools/coredump modules only.
 
 import (
+	"debug/elf"
 	"errors"
 	"fmt"
 	"os"
@@ -549,7 +550,10 @@ func (pm *ProcessManager) processPIDExit(pid libpf.PID) {
 // SynchronizeMappings when an attached interpreter has requested mapping updates.
 func isInterpreterMapping(m *process.RawMapping) bool {
 	return (m.IsAnonymous() && (m.IsExecutable() || m.IsPrctlNamed())) ||
-		strings.HasSuffix(m.Path, ".dll")
+		strings.HasSuffix(m.Path, ".dll") ||
+		// prioby: a single-file .NET app maps each bundled assembly as a read-only view of
+		// the app file at an offset (the .NET instance checks for a PE header there)
+		(m.IsFileBacked() && m.FileOffset != 0 && m.Flags&(elf.PF_X|elf.PF_W) == 0)
 }
 
 type interpreterMappingCollector struct {

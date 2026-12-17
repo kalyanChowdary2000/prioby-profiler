@@ -4,9 +4,9 @@ The collector names waits from the kernel. Two things are not visible from the k
 
 | Language | Page | Async DB / HTTP named | Memory |
 |---|---|---|---|
-| Node.js | [node.md](node.md) | `pg`, `fetch`, `http`/`https` (axios, node-fetch, ...) | live bytes |
+| Node.js | [node.md](node.md) | `pg`, `fetch`, `http`/`https` (axios, node-fetch, ...), `@grpc/grpc-js` unary calls | live bytes |
 | Bun | [node.md](node.md#bun) | the same as Node | none: Bun has no heap profiler the SDK can use |
-| Python | [python.md](python.md) | `asyncpg`, `psycopg` (async), `aiohttp`, `httpx` (async) | live bytes, sampled 0.2 s of every 10 s |
+| Python | [python.md](python.md) | `asyncpg`, `psycopg` (async), `aiohttp`, `httpx` (async), `grpcio` unary calls | live bytes, sampled 0.2 s of every 10 s |
 | Ruby | [ruby.md](ruby.md) | `pg`, `Net::HTTP` | live bytes, sampled 0.2 s of every 10 s |
 | Java | [java.md](java.md) | `HttpClient.send` | allocated bytes |
 | .NET | [dotnet.md](dotnet.md) | not needed: the collector names .NET async waits | allocated bytes |

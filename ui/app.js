@@ -156,7 +156,7 @@ async function app(q) {
   const counted = out.cpu.some((r) => r.a.calls)
   let h = head + `<p class="lead">Containers ${H(s.containers.join(", "))} (${H(s.containerIds.map((c) => c.slice(0, 12)).join(", "))}), versions ${H(s.versions.join(", ") || "none")}. Each row: the time spent in calls that passed through this function. Click a function for when it waited, who called it and what it called.</p>`
   if (!match) h += `<p class="muted small">${OWN_CODE_HINT}</p>`
-  const [net, fsync, adb, ahttp] = Object.keys(out.waits)
+  const [net, fsync, adb, ahttp, agrpc] = Object.keys(out.waits)
   h += waitSection("Waits on the database and other services (network)", out.waits[net], Q[net], Q[net + " calls"])
   h += waitSection("Disk flushes (fsync)", out.waits[fsync], Q[fsync], Q[fsync + " calls"])
   h += `<h2>CPU per function</h2>` + rateChart(Q.cpu, "CPU over time") +
@@ -164,12 +164,13 @@ async function app(q) {
       out.cpu.map((r) => `<tr><td class="fn">${fnButton(r.fn, Q.cpu, counted ? Q.calls : null)}</td><td class="n">${amount(r.a.ns, "nanoseconds")}</td><td class="n">${pct(r.a.share)}</td>` + (counted ? `<td class="n">${int(r.a.calls)}</td><td class="n">${perCall(r.a.ns, r.a.calls, "nanoseconds")}</td>` : "") + `</tr>`)) +
     flameToggle(Q.cpu)
   if (!counted) h += `<p class="muted small">CPU per call needs the collector's <code>-calls</code> (native code; docs/install.md).</p>`
-  const sdk = out.waits[adb].length || out.waits[ahttp].length || Object.keys(out.memory).length
+  const sdk = out.waits[adb].length || out.waits[ahttp].length || out.waits[agrpc].length || Object.keys(out.memory).length
   h += `<h2>From the SDK</h2>`
   if (!sdk) h += `<p class="muted">No SDK data from this app. Node.js, Python, Ruby, Java, .NET and Bun apps can send async waits and memory with one line (docs/sdk/README.md).</p>`
   else {
     if (out.waits[adb].length) h += waitSection("Async database calls (SDK)", out.waits[adb], Q[adb], Q[adb + " calls"])
     if (out.waits[ahttp].length) h += waitSection("Async HTTP calls (SDK)", out.waits[ahttp], Q[ahttp], Q[ahttp + " calls"])
+    if (out.waits[agrpc].length) h += waitSection("gRPC calls (SDK)", out.waits[agrpc], Q[agrpc], Q[agrpc + " calls"])
     for (const [type, m] of Object.entries(out.memory)) {
       const qy = Q["memory " + type]
       h += `<h2>${m.live ? "Live memory (bytes still alive)" : "Memory allocated"} <span class="muted small">${H(type)}</span></h2>` + rateChart(qy, m.live ? "Live memory over time" : "Allocation rate over time") +
@@ -290,9 +291,9 @@ async function comparePage(q) {
     ? `<div class="box fail"><span class="pill fail">Gate: fail</span> ${out.regressions.length} function${out.regressions.length > 1 ? "s" : ""} got more than ${fo}% worse<ul>${out.regressions.map((r) => `<li class="fn">${H(r)}</li>`).join("")}</ul><span class="small muted">Rows with fewer than 10 calls on a side are not judged.</span></div>`
     : fo != null ? `<div class="box ok"><span class="pill ok">Gate: pass</span> nothing rose by more than ${fo}% (rows with 10 or more calls on both sides).</div>` : ""
   if (!match) h += `<p class="muted small">${OWN_CODE_HINT}</p>`
-  const [net, fsync, adb, ahttp] = Object.keys(out.waits)
-  for (const t of [net, fsync, adb, ahttp]) {
-    if (!out.waits[t].length && (t === adb || t === ahttp)) continue
+  const [net, fsync, adb, ahttp, agrpc] = Object.keys(out.waits)
+  for (const t of Object.keys(out.waits)) {
+    if (!out.waits[t].length && t.endsWith("(SDK)")) continue
     h += `<h2>${H(t)}</h2>` + table([["Function"], ["Calls A → B", "n"], ["Per call A → B", "n"], ["Change", "n"]],
       out.waits[t].map((r) => `<tr><td class="fn">${H(r.fn)}</td><td class="n">${int(r.a.calls)} → ${int(r.b.calls)}</td>${r.a.calls >= 10 && r.b.calls >= 10 ? changeCell(r.a.nsPerCall, r.b.nsPerCall, (v) => amount(v, "nanoseconds"), fo) : `<td class="n">${amount(r.a.nsPerCall, "nanoseconds")} → ${amount(r.b.nsPerCall, "nanoseconds")}</td><td class="n muted">few calls</td>`}</tr>`))
   }
@@ -306,7 +307,7 @@ async function comparePage(q) {
       m.rows.map((r) => `<tr><td class="fn">${H(r.fn)}</td>${m.live ? "" : `<td class="n">${amount(r.a, "bytes")} → ${amount(r.b, "bytes")}</td>`}<td class="n">${pct(r.shareA)} → ${pct(r.shareB)}</td></tr>`))
   // the difference as a flame graph
   const QA = out.queries.a, QB = out.queries.b
-  const kinds = [["cpu", "CPU"], [net, "Network waits"], [fsync, "Disk flushes"], [adb, "Async database (SDK)"], [ahttp, "Async HTTP (SDK)"], ...Object.keys(out.memory).map((t) => ["memory " + t, `Memory ${t}`])].filter(([k]) => QA[k] && QB[k])
+  const kinds = [["cpu", "CPU"], [net, "Network waits"], [fsync, "Disk flushes"], [adb, "Async database (SDK)"], [ahttp, "Async HTTP (SDK)"], [agrpc, "gRPC (SDK)"], ...Object.keys(out.memory).map((t) => ["memory " + t, `Memory ${t}`])].filter(([k]) => QA[k] && QB[k])
   h += `<h2>Where the shares moved</h2><form class="bar" id="dk"><label>Flame graph of<select name="k">${kinds.map(([k, n]) => `<option value="${H(k)}">${H(n)}</option>`).join("")}</select></label></form><div id="diff"><div class="loading">Loading…</div></div>`
   later.push(() => {
     const show = async () => {

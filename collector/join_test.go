@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -14,12 +15,12 @@ func TestJoinEitherOrder(t *testing.T) {
 	if _, ok := j.addStack(1, k, fr, now); ok {
 		t.Fatal("stack alone must not complete a round")
 	}
-	h, ok := j.addDur(1, 30e6, 5432, now)
+	h, ok := j.addDur(1, 30e6, 0, 5432, now)
 	if !ok || h.dur != 30e6 || h.dport != 5432 || h.key != k || h.frames[0].Fn != "listProducts" {
 		t.Fatalf("stack then dur: got %+v %v", h, ok)
 	}
 
-	if _, ok := j.addDur(2, 60e6, 8080, now); ok {
+	if _, ok := j.addDur(2, 60e6, 0, 8080, now); ok {
 		t.Fatal("dur alone must not complete a round")
 	}
 	h, ok = j.addStack(2, k, fr, now)
@@ -31,6 +32,34 @@ func TestJoinEitherOrder(t *testing.T) {
 	j.expire(now.Add(time.Minute), 30*time.Second)
 	if len(j.pending) != 0 || j.dropped != 1 {
 		t.Fatalf("expire: pending=%d dropped=%d", len(j.pending), j.dropped)
+	}
+}
+
+func TestWaker(t *testing.T) {
+	j := newJoiner()
+	now := time.Unix(100, 0)
+	sender := []frame{{Fn: "tcp_sendmsg", Kernel: true}, {Fn: "SocketConnection.DoSendAsync"}}
+	j.addWaker(wakerBit|9, []frame{{Fn: "futex_wake", Kernel: true}, {Fn: "pthread_cond_signal"}, {Fn: "RedisCartStore.GetCartAsync"}}, now)
+	j.addStack(4, seriesKey{}, sender, now)
+	h, _ := j.addDur(4, 1e6, wakerBit|9, 6379, now)
+	fs, ok := j.withWaker(h)
+	var names []string
+	for _, f := range fs {
+		names = append(names, f.Fn)
+	}
+	if want := "tcp_sendmsg SocketConnection.DoSendAsync " + handedOff + " pthread_cond_signal RedisCartStore.GetCartAsync"; !ok || strings.Join(names, " ") != want {
+		t.Fatalf("got %q %v, want %q", names, ok, want)
+	}
+	if _, ok := j.withWaker(h); ok { // taken once
+		t.Fatal("a waker's stack is used by one round")
+	}
+	if fs, ok := j.withWaker(half{frames: sender}); !ok || len(fs) != 2 {
+		t.Fatal("a round without a waker keeps its stack")
+	}
+	j.addWaker(wakerBit|10, sender, now)
+	j.expire(now.Add(time.Minute), 30*time.Second)
+	if len(j.wakers) != 0 || j.dropped != 0 {
+		t.Fatalf("expire: wakers=%d dropped=%d", len(j.wakers), j.dropped)
 	}
 }
 

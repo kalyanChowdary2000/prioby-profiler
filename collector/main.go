@@ -25,10 +25,26 @@ import (
 )
 
 type traceReporter struct {
-	fs, net *agg
-	j       *joiner
-	fr      *frameStats
-	traces  atomic.Uint64
+	fs, net          *agg
+	j                *joiner
+	fr               *frameStats
+	traces           atomic.Uint64
+	handoffs, missed atomic.Uint64 // rounds charged to the waking thread; wakers' stacks that did not arrive
+}
+
+// round adds a joined network round, under its waker's stack if a hand-off thread sent it.
+func (r *traceReporter) round(h half) {
+	fs, ok := r.j.withWaker(h)
+	if h.wid != 0 {
+		if ok {
+			r.handoffs.Add(1)
+		} else {
+			r.missed.Add(1)
+		}
+	}
+	k := h.key
+	k.DPort = h.dport
+	r.net.add(k, fs, int64(h.dur))
 }
 
 func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMeta) error {
@@ -46,9 +62,10 @@ func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMe
 		r.fs.add(k, toFrames(t), int64(m.ContextValues[0]))
 	case "net_wait":
 		r.traces.Add(1)
-		if h, ok := r.j.addStack(m.ContextValues[0], k, toFrames(t), time.Now()); ok {
-			k.DPort = h.dport
-			r.net.add(k, h.frames, int64(h.dur))
+		if id := m.ContextValues[0]; id&wakerBit != 0 {
+			r.j.addWaker(id, toFrames(t), time.Now())
+		} else if h, ok := r.j.addStack(id, k, toFrames(t), time.Now()); ok {
+			r.round(h)
 		}
 	}
 	return nil
@@ -103,7 +120,7 @@ func defaultNode() string {
 func run() int {
 	server := flag.String("server", "http://parca:7070", "Parca server base URL (WriteRaw over the HTTP gateway); env PRIOBY_TOKEN, if set, is sent as a bearer token")
 	doFsync := flag.Bool("fsync", false, "enable the fsync probe (profile prioby_fsync)")
-	doNet := flag.Bool("net", false, "enable the outgoing-TCP round probe (profile prioby_net)")
+	doNet := flag.Bool("net", false, "enable the outgoing-TCP round probe and, on kernel 6.6+, Go gRPC client calls (profile prioby_net)")
 	callNames := flag.String("calls", "", "count calls of these native functions, comma-separated, named as Parca shows them (e.g. main.scoreOrders, score_orders); uprobes, kernel >= 6.6 (profile prioby_calls)")
 	every := flag.Duration("flush", 10*time.Second, "how often profiles are written to Parca")
 	node := flag.String("node", defaultNode(), "node label on every profile (default: env NODE_NAME, else the host name)")
@@ -236,11 +253,9 @@ func run() int {
 		probes = append(probes, fsyncProbe())
 	}
 	if *doNet {
-		probes = append(probes, netProbe(func(id, dur uint64, dport uint16) {
-			if h, ok := r.j.addDur(id, dur, dport, time.Now()); ok {
-				k := h.key
-				k.DPort = dport
-				r.net.add(k, h.frames, int64(dur))
+		probes = append(probes, netProbe(func(id, dur, wid uint64, dport uint16) {
+			if h, ok := r.j.addDur(id, dur, wid, dport, time.Now()); ok {
+				r.round(h)
 			}
 		}))
 	}
@@ -251,6 +266,19 @@ func run() int {
 		}
 		defer p.Unload()
 		logf("probe %s attached", p.meta.SampleTypes[0].Type)
+	}
+
+	var gp *grpcProbe
+	if *doNet {
+		if h.uprobeMulti != nil {
+			logf("grpc: gRPC calls of Go clients are not timed: %v", h.uprobeMulti)
+		} else if gp, err = newGrpcProbe(func(k seriesKey, fs []frame, dur uint64) { r.net.add(k, fs, int64(dur)) }); err != nil {
+			logf("grpc: %v (gRPC calls of Go clients are not timed)", err)
+			gp = nil
+		} else {
+			defer gp.Close()
+			gp.scan()
+		}
 	}
 
 	var cc *callCounter
@@ -286,12 +314,18 @@ func run() int {
 					ss = append(ss, cc.flush(last, now.Sub(last))...)
 					cc.scan() // executables started since the last flush
 				}
+				if gp != nil {
+					gp.scan()
+				}
 				addLabels(ctx, ss, *node, mc)
 				snd.send(ctx, ss)
 				logf("flushed %d series; traces=%d unjoined=%d", len(ss), r.traces.Load(), r.j.unjoined())
 				last = now
 				if now.Sub(lastStats) >= time.Minute {
 					logf("frames (type=total/unnamed; native names come from the server): %s", r.fr.summary())
+					if n, miss := r.handoffs.Load(), r.missed.Load(); n+miss > 0 {
+						logf("hand-off threads: %d rounds charged to the waking thread, %d without its stack", n, miss)
+					}
 					lastStats = now
 				}
 			}

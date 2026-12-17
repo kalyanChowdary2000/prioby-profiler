@@ -228,16 +228,16 @@ What you get without and with an SDK, measured in this repository's lab ([suppor
 
 | Language | Without an SDK | Add the SDK when you want | SDK |
 |---|---|---|---|
-| Go | database and disk named; HTTP calls timed per app and port | — | none: Go's memory comes from its own pprof endpoint |
+| Go | database, disk and gRPC calls named (gRPC: kernel 6.6+); HTTP calls timed per app and port | — | none: Go's memory comes from its own pprof endpoint |
 | Rust | database, disk and blocking network named | — | none |
 | .NET | database, network and disk named, blocking and async | memory (bytes allocated) | [.NET](sdk/dotnet.md) |
 | Java | database and disk named; HTTP timed per app (the stock agent's off-CPU data names it) | async `HttpClient` calls named, memory (bytes allocated) | [Java](sdk/java.md) |
-| Python | database, network and disk named, blocking and asyncio | named `asyncpg`, `psycopg`, `aiohttp`, `httpx` calls, memory (live bytes) | [Python](sdk/python.md) |
+| Python | database, network and disk named, blocking and asyncio | named `asyncpg`, `psycopg`, `aiohttp`, `httpx` and gRPC (`grpcio`) calls, memory (live bytes) | [Python](sdk/python.md) |
 | Ruby | database, network and disk named | memory (live bytes); `pg` and `Net::HTTP` from the SDK too | [Ruby](sdk/ruby.md) |
-| Node.js | disk named; database and network timed per app and port, not per function | **database (`pg`) and HTTP (`fetch`, `http`, `https`) calls named**, memory (live bytes) | [Node.js](sdk/node.md) |
+| Node.js | disk named; database and network timed per app and port, not per function | **database (`pg`), HTTP (`fetch`, `http`, `https`) and gRPC (`@grpc/grpc-js`) calls named**, memory (live bytes) | [Node.js](sdk/node.md) |
 | Bun | disk counted; database and network per app | database and HTTP calls named (no memory) | [Bun](sdk/node.md#bun) |
 
-In short: **Node.js and Bun apps need the SDK** to see which function waits on the database or another service. Other languages need it only for memory, or for the async calls listed.
+In short: **Node.js and Bun apps need the SDK** to see which function waits on the database or another service. **gRPC clients in Python and Node.js need it too**: the collector does not time HTTP/2 connections, because one connection carries many calls at once; Go gRPC clients are timed without an SDK. Other languages need it only for memory, or for the async calls listed.
 
 The cost, measured with the same load with the SDK off and on: within ±2.3% of requests served for Node.js, Bun, Ruby, Java and .NET (.NET also used 55 MiB more memory); Python lost 19% to 28% in a worst case built to allocate a lot (async hooks alone, without memory: 5%). The full table: [sdk/README.md](sdk/README.md#cost-measured-in-the-lab).
 

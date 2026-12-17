@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **gRPC:** Go gRPC clients are timed per unary call under the function that made it (`prioby_net`, kernel 6.6+, no code change). Python (`grpcio`) and Node.js (`@grpc/grpc-js`) SDKs time gRPC unary client calls (`prioby_async`, `kind="grpc"`).
+- **HTTP/2:** cleartext HTTP/2 connections are no longer timed as rounds; one round was not one call there, and quiet connections showed waits that did not exist.
+- **Server sockets** are found by their listening port, so a server on a port inside the ephemeral range (gRPC's 50051) is no longer timed as a client.
+- **.NET single-file and self-contained apps** get .NET function names.
+- **StackExchange.Redis** (.NET): Redis waits show under the method that made the call, not under the library's writer thread (kernel 5.16+).
+- Tested on Google's Online Boutique ([NOTES](docs/project/NOTES.md#online-boutique-2026-12-17)).
+
 ## v1.0.0 — 2026-12-17
 
 - **The Prioby page** (`ui/`, image `prioby-ui`, http://localhost:7171 with the Compose file): apps with their database, network and disk waits; one app's functions with calls and time per call, and per function its calls and time per call over time, callers, callees, file and lines; Explore: any profile type, label filters, a chart split by a label, and a flame graph with zoom and search; compare two builds with the gate of `compare.mjs` and a flame graph of the change; SDK data; each host's collector status and checks ([docs/ui.md](docs/ui.md)). Reads Parca's query API; Parca is not changed. You no longer need Parca's own page: the docs, the Compose file and the manifests do not link to it, and `PARCA_LINK` is gone.

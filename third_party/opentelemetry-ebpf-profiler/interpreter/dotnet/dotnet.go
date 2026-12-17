@@ -100,6 +100,7 @@ package dotnet // import "go.opentelemetry.io/ebpf-profiler/interpreter/dotnet"
 // - support for loaded IL code without backing PE DLL: Reflection.Emit, Assembly.Load(byte[])
 
 import (
+	"bytes"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -107,6 +108,7 @@ import (
 
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
 	"go.opentelemetry.io/ebpf-profiler/interpreter"
+	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 	"go.opentelemetry.io/ebpf-profiler/support"
 )
 
@@ -128,6 +130,9 @@ const (
 var (
 	// regex for the core language runtime
 	dotnetRegex = regexp.MustCompile(`/(\d+)\.(\d+).(\d+)/libcoreclr.so$`)
+
+	// the runtime's own version string, e.g. "@(#)Version 10.0.1526.53008 @Commit: ..."
+	sccsVersion = regexp.MustCompile(`@\(#\)Version (\d+)\.(\d+)\.(\d+)`)
 
 	// compiler check to make sure the needed interfaces are satisfied
 	_ interpreter.Data     = &dotnetData{}
@@ -157,7 +162,16 @@ func loader(_ interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interprete
 	// it requires loading the RODATA and doing a string search.
 	matches := dotnetRegex.FindStringSubmatch(info.FileName())
 	if matches == nil {
-		return nil, nil
+		// prioby: self-contained apps (libcoreclr.so next to the app) and single-file apps (the runtime
+		// linked into the app) have no version directory. The runtime exports g_dacTable either way,
+		// and has its version string (in .data in 10.0.1). Only the major version is used below.
+		ef, err := info.GetELF()
+		if err != nil {
+			return nil, nil
+		}
+		if matches = selfContainedVersion(ef); matches == nil {
+			return nil, nil
+		}
 	}
 	major, _ := strconv.ParseUint(matches[1], 10, 32)
 	minor, _ := strconv.ParseUint(matches[2], 10, 32)
@@ -196,4 +210,28 @@ func loader(_ interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interprete
 		cdacDescAddr: cdac,
 	}
 	return d, nil
+}
+
+// selfContainedVersion returns the version (as dotnetRegex submatches) of a CoreCLR runtime
+// that is not in a versioned directory, or nil if the file holds no runtime.
+func selfContainedVersion(ef *pfelf.File) []string {
+	if _, err := ef.LookupSymbolAddress("g_dacTable"); err != nil {
+		return nil
+	}
+	for _, name := range []string{".data", ".rodata"} {
+		sec := ef.Section(name)
+		if sec == nil {
+			continue
+		}
+		data, err := sec.Data(64 << 20)
+		if err != nil {
+			continue
+		}
+		if i := bytes.Index(data, []byte("@(#)Version ")); i >= 0 {
+			if m := sccsVersion.FindSubmatch(data[i:min(len(data), i+64)]); m != nil {
+				return []string{string(m[0]), string(m[1]), string(m[2]), string(m[3])}
+			}
+		}
+	}
+	return nil
 }

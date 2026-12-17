@@ -4,7 +4,9 @@
 package dotnet // import "go.opentelemetry.io/ebpf-profiler/interpreter/dotnet"
 
 import (
+	"debug/elf"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -209,6 +211,9 @@ type dotnetInstance struct {
 	mappings []dotnetMapping
 
 	ranges map[libpf.Address]dotnetRangeSection
+
+	// prioby: per (file, offset), whether a mapping holds an assembly bundled in a single-file app
+	bundledPE map[bundleKey]bool
 
 	// moduleToPEInfo maps Module* to it's peInfo. Since a dotnet instance will have
 	// limited number of PE files mapped in, this is a map instead of a LRU.
@@ -735,12 +740,18 @@ func (i *dotnetInstance) SynchronizeMappings(ebpf interpreter.EbpfHandler,
 		if m.IsAnonymous() {
 			continue
 		}
+		// prioby: a single-file app maps each assembly in its bundle read-only from the app's own
+		// file, flat, at the assembly's offset: base is that offset, 0 for a .dll file.
+		base := uint64(0)
 		if !strings.HasSuffix(m.Path, ".dll") {
-			continue
+			if m.FileOffset == 0 || m.Flags&(elf.PF_X|elf.PF_W) != 0 || !i.isBundledPE(pr, m) {
+				continue
+			}
+			base = m.FileOffset
 		}
 
 		// Does this extend the previous mapping
-		if prevKey == m.GetOnDiskFileIdentifier() && m.Vaddr < prevMaxVA {
+		if base == 0 && prevKey == m.GetOnDiskFileIdentifier() && m.Vaddr < prevMaxVA {
 			last := &dotnetMappings[len(dotnetMappings)-1]
 			last.end = m.Vaddr + m.Length
 			// Sections of an image-loaded PE arrive as separate RawMappings; the
@@ -759,10 +770,13 @@ func (i *dotnetInstance) SynchronizeMappings(ebpf interpreter.EbpfHandler,
 			continue
 		}
 		prevKey = m.GetOnDiskFileIdentifier()
+		if base != 0 {
+			prevKey = util.OnDiskFileIdentifier{} // one mapping per bundled assembly: never extended
+		}
 		stringsResolved = false
 
 		// Inspect the PE
-		info := globalPeCache.Get(pr, m)
+		info := globalPeCache.Get(pr, m, base)
 		if info.err != nil {
 			return info.err
 		}
@@ -780,7 +794,9 @@ func (i *dotnetInstance) SynchronizeMappings(ebpf interpreter.EbpfHandler,
 			end:   m.Vaddr + m.Length,
 			info:  info,
 		})
-		stringsHeapAddr := resolveStringsHeapAddr(info, m)
+		rel := *m
+		rel.FileOffset -= base // offsets in peInfo count from the PE's first byte
+		stringsHeapAddr := resolveStringsHeapAddr(info, &rel)
 		if stringsHeapAddr != 0 {
 			stringsResolved = true
 			i.stringsHeapAddrByPE[info.hash] = stringsHeapEntry{
@@ -981,4 +997,33 @@ func (i *dotnetInstance) Symbolize(ef libpf.EbpfFrame, frames *libpf.Frames, _ l
 
 	sfCounter.ReportSuccess()
 	return nil
+}
+
+// bundleKey identifies one offset in one file.
+type bundleKey struct {
+	file   util.OnDiskFileIdentifier
+	offset uint64
+}
+
+// isBundledPE reports whether the mapping starts with a PE header ("MZ"): an assembly in the
+// bundle of a single-file app. Each (file, offset) is read once per process.
+func (i *dotnetInstance) isBundledPE(pr process.Process, m *process.RawMapping) bool {
+	k := bundleKey{m.GetOnDiskFileIdentifier(), m.FileOffset}
+	if ok, done := i.bundledPE[k]; done {
+		return ok
+	}
+	if i.bundledPE == nil {
+		i.bundledPE = map[bundleKey]bool{}
+	}
+	ok := false
+	if f, err := pr.OpenMappingFile(m); err == nil {
+		if r, isReader := f.(io.ReaderAt); isReader {
+			var mz [2]byte
+			_, err = r.ReadAt(mz[:], int64(m.FileOffset))
+			ok = err == nil && mz == [2]byte{'M', 'Z'}
+		}
+		f.Close()
+	}
+	i.bundledPE[k] = ok
+	return ok
 }

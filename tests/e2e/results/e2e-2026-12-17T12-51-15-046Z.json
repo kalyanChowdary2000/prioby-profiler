@@ -1,0 +1,250 @@
+{
+  "started": "2026-12-17T12:51:15.046Z",
+  "minutes": 7.3,
+  "host": {
+    "kernel": "7.0.14-linuxkit",
+    "arch": "arm64",
+    "docker": "29.9.2"
+  },
+  "summary": {
+    "pass": 15,
+    "fail": 0,
+    "skipped": 0,
+    "not run": 0
+  },
+  "results": [
+    {
+      "id": "S1",
+      "title": "Install: the try-it stack (Parca, agent, collector, UI) starts and turns healthy",
+      "status": "pass",
+      "detail": {
+        "services": [
+          "parca",
+          "parca-agent",
+          "prioby",
+          "ui"
+        ],
+        "parcaTypes": 8
+      }
+    },
+    {
+      "id": "S2",
+      "title": "Host checks: prioby -check passes on this host and sees Parca and the containers",
+      "status": "pass",
+      "detail": {
+        "fails": 0,
+        "warnings": []
+      }
+    },
+    {
+      "id": "S3",
+      "title": "Demo shop 1.0 and the Node.js app with the SDK run under load; the UI lists them",
+      "status": "pass",
+      "detail": {
+        "nodes": [
+          "e2e-node"
+        ],
+        "firstSeen": {
+          "netCalls": 4,
+          "fsyncCalls": 3
+        }
+      }
+    },
+    {
+      "id": "S4",
+      "title": "Database and network waits: named per function, time per call matches the app's own timing",
+      "status": "pass",
+      "detail": {
+        "main.listProducts": {
+          "prioby": 31.18,
+          "app": 31.27,
+          "calls": 1257,
+          "appCalls": 1258
+        },
+        "dports": [
+          "5432",
+          "8080"
+        ]
+      }
+    },
+    {
+      "id": "S5",
+      "title": "Disk flushes: every fsync counted, named, timed",
+      "status": "pass",
+      "detail": {
+        "fsyncs": 1257,
+        "appCalls": 1257,
+        "msPerFsync": 1.85,
+        "appMsPerCall": 1.91
+      }
+    },
+    {
+      "id": "S6",
+      "title": "Labels: container, version and node on the collector's and the agent's data",
+      "status": "pass",
+      "detail": {
+        "prioby_fsync": [
+          {
+            "container": "demo-shop",
+            "node": "e2e-node",
+            "version": "1.0"
+          }
+        ],
+        "parca_agent": [
+          {
+            "container": "demo-shop",
+            "node": "e2e-node",
+            "version": "1.0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "S7",
+      "title": "CPU per function from the stock agent; calls counted exactly with -calls",
+      "status": "pass",
+      "detail": {
+        "calls": 1254,
+        "appCalls": 1257,
+        "cpuMsPerCall": 20.4,
+        "appMsPerCall": 21.22,
+        "share": 0.888
+      }
+    },
+    {
+      "id": "S8",
+      "title": "SDK data: async database and HTTP waits per function, and memory, from the Node.js app",
+      "status": "pass",
+      "detail": {
+        "listProducts": {
+          "prioby": 31.71,
+          "app": 31.77,
+          "calls": 1496,
+          "appCalls": 1496
+        },
+        "getShippingQuote": {
+          "prioby": 61.86,
+          "app": 62.01,
+          "calls": 1496,
+          "appCalls": 1496
+        },
+        "memory": [
+          "inuse_space"
+        ]
+      }
+    },
+    {
+      "id": "S9",
+      "title": "Compare two builds in the UI: the gate names the function that got slower; an unchanged database call stays within 20%",
+      "status": "pass",
+      "detail": {
+        "regressions": [
+          "main.scoreOrders: CPU 20.40 → 39.07 ms per call"
+        ],
+        "scoreOrdersCpuUsPerCall": [
+          20398,
+          39075
+        ],
+        "listProductsMs": [
+          31.18,
+          31.82
+        ]
+      }
+    },
+    {
+      "id": "S10",
+      "title": "Compare in CI: compare.mjs gives the UI's numbers and exits 1 on the regression",
+      "status": "pass",
+      "detail": {
+        "exit": 1,
+        "rows": 13,
+        "regressions": 1
+      }
+    },
+    {
+      "id": "S11",
+      "title": "Hosts: the collector's status and checks, and Parca's last data per host",
+      "status": "pass",
+      "detail": {
+        "version": "dev",
+        "seriesWritten": 245,
+        "checks": [
+          "ok kernel 7.0.14-linuxkit",
+          "ok BTF (/sys/kernel/btf/vmlinux)",
+          "ok tracefs",
+          "ok host PID namespace",
+          "ok CAP_BPF",
+          "ok CAP_PERFMON",
+          "ok CAP_CHECKPOINT_RESTORE",
+          "ok CAP_SYS_PTRACE",
+          "ok CAP_SYSLOG",
+          "ok CAP_SYS_RESOURCE",
+          "ok architecture arm64",
+          "ok uprobe_multi (for -calls)"
+        ]
+      }
+    },
+    {
+      "id": "S12",
+      "title": "Call paths and history: the flame graph, one function's callers, callees and calls over time, any profile type",
+      "status": "pass",
+      "detail": {
+        "path": [
+          "net/http.(*ServeMux).ServeHTTP",
+          "net/http.HandlerFunc.ServeHTTP",
+          "main.main.func4",
+          "main.listProducts"
+        ],
+        "calls": 1258,
+        "msPerCall": 31.18,
+        "callers": [
+          "main.main.func4"
+        ],
+        "slices": 20,
+        "slicedCalls": 1258
+      }
+    },
+    {
+      "id": "S13",
+      "title": "The UI in a browser: every page renders its data; flame graphs, the function panel and the build diff work",
+      "status": "pass",
+      "detail": {
+        "pages": {
+          "apps": 999,
+          "app": 1137,
+          "compare": 2257,
+          "sdk": 1195,
+          "hosts": 487,
+          "explore": 3015
+        },
+        "clicks": {
+          "compare: diff flame graph": true,
+          "explore: flame graph": true,
+          "explore: panel of the clicked function": true,
+          "app: function panel": true,
+          "app: flame graph opens": true
+        },
+        "screenshots": "not saved (--shots)"
+      }
+    },
+    {
+      "id": "S14",
+      "title": "Parca outage: the collector keeps its windows, resends them, and drops none",
+      "status": "pass",
+      "detail": {
+        "pendingDuring": 4,
+        "writeErrors": 4,
+        "dropped": 0,
+        "fsyncsFromTheOutageWindow": 257
+      }
+    },
+    {
+      "id": "S15",
+      "title": "Remove: both stacks go away and nothing else on the host is touched",
+      "status": "pass",
+      "detail": {
+        "untouched": 0
+      }
+    }
+  ]
+}

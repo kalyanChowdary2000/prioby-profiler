@@ -1,11 +1,12 @@
 'use strict'
 // Prioby SDK for Node (docs/sdk/spec.md).
 // Load with `node --require @prioby/sdk app.js`, or `bun --preload @prioby/sdk app.ts` (no memory under Bun). Does nothing unless PRIOBY_SDK_ENABLED=1.
-// Reports prioby_async: for each async DB (pg) or HTTP (fetch, http/https.request) call, the stack of the function that
-// STARTED it and the time until it completed, sent to Parca's WriteRaw like the collector does.
+// Reports prioby_async: for each async DB (pg), HTTP (fetch, http/https.request) or unary gRPC (@grpc/grpc-js) call, the
+// stack of the function that STARTED it and the time until it completed, sent to Parca's WriteRaw like the collector does.
 // Also reports prioby_memory: live heap bytes by allocation stack, from V8's sampling heap profiler (in-process inspector).
 // Never stops the app: every failure of the SDK is caught and logged (at most once a minute).
-// shortcut: hooks pg, fetch and http/https only (no mysql2, ioredis, mongodb); no call counts yet (spec §6).
+// shortcut: hooks pg, fetch, http/https and grpc-js unary calls only (no mysql2, ioredis, mongodb, gRPC streams); no call
+// counts yet (spec §6).
 const VERSION = '0.1.0'
 if (process.env.PRIOBY_SDK_ENABLED === '1') {
   try { start() } catch (e) { console.error(`prioby: not started: ${e?.message}`) }
@@ -79,6 +80,25 @@ function start() {
     for (const C of [pg.Pool, pg.Client]) if (C?.prototype?.query) C.prototype.query = wrap('db', C.prototype.query)
     hooks.push('pg')
   } catch { /* app does not use pg */ }
+  try {
+    // Generated clients call a copy of Client.prototype.makeUnaryRequest taken when grpc-js loaded, so the unary
+    // methods of each client class are wrapped where the classes are made (make-client: plain, writable exports).
+    const mc = require(require.resolve('@grpc/grpc-js/build/src/make-client', { paths: [process.cwd()] }))
+    const timed = (Ctor) => {
+      for (const [name, d] of Object.entries(Ctor?.service || {})) {
+        if (d.requestStream || d.responseStream) continue
+        for (const n of new Set([name, d.originalName])) { // the reply comes to the callback, the last argument
+          if (n && typeof Ctor.prototype[n] === 'function') Ctor.prototype[n] = wrap('grpc', Ctor.prototype[n])
+        }
+      }
+      return Ctor
+    }
+    const walk = (o) => { for (const v of Object.values(o || {})) typeof v === 'function' ? timed(v) : v && typeof v === 'object' && !v.format && walk(v); return o }
+    const make = mc.makeClientConstructor, load = mc.loadPackageDefinition
+    mc.makeClientConstructor = function (...a) { return timed(make.apply(this, a)) }
+    mc.loadPackageDefinition = function (...a) { return walk(load.apply(this, a)) }
+    hooks.push('@grpc/grpc-js')
+  } catch { /* app does not use grpc-js */ }
   if (origFetch) { globalThis.fetch = wrap('http', origFetch); hooks.push('fetch') } // undici: does not go through http.request
   for (const name of ['http', 'https']) {
     try {

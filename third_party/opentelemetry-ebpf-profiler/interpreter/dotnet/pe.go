@@ -1369,11 +1369,14 @@ func (pc *peCache) init() error {
 	return nil
 }
 
-func (pc *peCache) Get(pr process.Process, mapping *process.RawMapping) *peInfo {
+// base is the PE's offset in the mapped file: 0 for a .dll, the bundle offset for an assembly in a
+// single-file app (prioby). Errors are cached per file, so only for base 0: one bad assembly in a
+// bundle must not hide the others.
+func (pc *peCache) Get(pr process.Process, mapping *process.RawMapping, base uint64) *peInfo {
 	odk := mapping.GetOnDiskFileIdentifier()
 	lastModified := pr.GetMappingFileLastModified(mapping)
 
-	if e, ok := pc.peInfoErrCache.Get(odk); ok && e.lastModified == lastModified {
+	if e, ok := pc.peInfoErrCache.Get(odk); ok && base == 0 && e.lastModified == lastModified {
 		pc.peInfoErrCacheHit.Add(1)
 		return &peInfo{err: e.err}
 	}
@@ -1386,11 +1389,15 @@ func (pc *peCache) Get(pr process.Process, mapping *process.RawMapping) *peInfo 
 		return &peInfo{err: err}
 	}
 	defer f.Close()
-	file, ok := f.(io.ReaderAt)
+	ra, ok := f.(io.ReaderAt)
 	if !ok {
 		err = errors.New("mapping file does not support io.ReaderAt")
 		pc.peInfoErrCache.Add(odk, peErrEntry{err, lastModified})
 		return &peInfo{err: err}
+	}
+	file := ra
+	if base != 0 {
+		file = io.NewSectionReader(ra, int64(base), 1<<62)
 	}
 
 	// Hash the first 4 KiB of the file to derive a content-stable key.
@@ -1401,7 +1408,9 @@ func (pc *peCache) Get(pr process.Process, mapping *process.RawMapping) *peInfo 
 	var hdr [4096]byte
 	n, err := file.ReadAt(hdr[:], 0)
 	if err != nil && !errors.Is(err, io.EOF) {
-		pc.peInfoErrCache.Add(odk, peErrEntry{err, lastModified})
+		if base == 0 {
+			pc.peInfoErrCache.Add(odk, peErrEntry{err, lastModified})
+		}
 		return &peInfo{err: err}
 	}
 	key := peHashFromHeader(hdr[:n])
@@ -1415,7 +1424,9 @@ func (pc *peCache) Get(pr process.Process, mapping *process.RawMapping) *peInfo 
 	info := &peInfo{hash: key}
 	info.err = info.parse(file)
 	if info.err != nil {
-		pc.peInfoErrCache.Add(odk, peErrEntry{info.err, lastModified})
+		if base == 0 {
+			pc.peInfoErrCache.Add(odk, peErrEntry{info.err, lastModified})
+		}
 		return info
 	}
 
@@ -1423,9 +1434,14 @@ func (pc *peCache) Get(pr process.Process, mapping *process.RawMapping) *peInfo 
 	if err != nil {
 		return &peInfo{err: err}
 	}
+	name := path.Base(mapping.Path)
+	if base != 0 { // one ID and name per bundled assembly, not the app file's
+		fileID = libpf.NewFileID(fileID.Hi(), fileID.Lo()^base)
+		name = info.simpleName.String() + ".dll"
+	}
 	mf := libpf.NewFrameMappingFile(libpf.FrameMappingFileData{
 		FileID:     fileID,
-		FileName:   libpf.Intern(path.Base(mapping.Path)),
+		FileName:   libpf.Intern(name),
 		GnuBuildID: info.guid,
 	})
 	info.mapping = libpf.NewFrameMapping(libpf.FrameMappingData{File: mf})

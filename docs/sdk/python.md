@@ -49,11 +49,13 @@ prioby: sdk 0.1.0 on, sending to http://parca:7070; hooks: asyncpg, psycopg, aio
 | `psycopg` 3, async | `AsyncConnection.connect`, `AsyncConnection.execute`; `AsyncCursor.execute`, `executemany` | `db` | 3.3.10 |
 | `aiohttp` | `ClientSession._request` (until the headers), `ClientResponse.read` (the body) | `http` | 3.14.5 |
 | `httpx`, async | `AsyncClient.send` (used by `get`, `post`, `request`; includes reading the body) | `http` | 0.29.0 |
+| `grpcio` | `grpc.insecure_channel`, `grpc.secure_channel`: the channel gets an interceptor that times each unary call until its reply (blocking, `with_call` and `future`) | `grpc` | 1.86.0 (Online Boutique recommendation service, Python 3.14) |
 
 - The stack is taken when the call starts, so it holds the coroutine that awaited the call.
 - A call made inside another hooked call (`AsyncConnection.execute` calls `AsyncCursor.execute`) is counted once.
 - The SDK imports these libraries at start when they are installed; one that is missing is skipped. A version whose methods changed is skipped with `prioby: … not hooked: …`; the app runs on.
 - Blocking clients (`psycopg` sync, `requests`, `urllib`, `httpx.Client`) are not hooked: the waiting thread is in the calling function, so the collector names them.
+- gRPC is hooked although its calls block: `grpcio` sends from its own threads, and the collector does not time HTTP/2 connections (one connection carries many calls at once). Channels made before the SDK starts, `grpc.aio` and streaming calls are not timed.
 - Fork: in a forked child (gunicorn, Celery prefork, `os.fork`) the SDK starts its own upload thread, so the child's data is sent with the child's `pid`.
 
 ## Memory

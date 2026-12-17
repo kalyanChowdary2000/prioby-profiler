@@ -33,14 +33,17 @@ Measured in this repository's lab: one test app per language with known slow fun
 
 | Language | Database wait | Network wait | Disk (fsync) | Async waits | Memory |
 |---|---|---|---|---|---|
-| Go | named | app only | named | — | Go's own pprof endpoint (stock Parca scrape) |
+| Go | named | app only; gRPC calls named (kernel 6.6+) | named | — | Go's own pprof endpoint (stock Parca scrape) |
 | Rust | named (blocking and async) | named (blocking); app only (async) | named | — | the app's pprof endpoint, if it has one |
 | Java | named | app only by Prioby; named by the stock agent's off-CPU data | named | Java SDK: HTTP | Java SDK |
 | .NET | named (blocking and async) | named | named | not needed | .NET SDK |
-| Python | named (blocking and asyncio) | named | named | named without the SDK in the lab (asyncio); the SDK adds asyncpg, psycopg, aiohttp, httpx | Python SDK |
+| .NET, self-contained or single-file | named by Prioby (its profiler finds the runtime inside the app); the stock agent's CPU shows addresses | the same | the same | not needed | .NET SDK |
+| Python | named (blocking and asyncio) | named; gRPC (`grpcio`) only with the SDK | named | named without the SDK in the lab (asyncio); the SDK adds asyncpg, psycopg, aiohttp, httpx, grpcio | Python SDK |
 | Ruby | named | named | named | Ruby SDK | Ruby SDK |
-| Node.js | app only | app only | named | Node SDK (pg, fetch, http/https) | Node SDK |
+| Node.js | app only | app only | named | Node SDK (pg, fetch, http/https, grpc-js) | Node SDK |
 | Bun | app only | app only | counts only | Node SDK under Bun | none |
+
+Client libraries that send from their own thread hide the caller: the wait shows under the library's writer thread. Prioby follows the hand-off for **StackExchange.Redis** (.NET; its socket threads are named `DefaultSocketMa`, kernel 5.16+): the Redis wait shows under the method that made the call, above a `[handed off to another thread]` frame. Other libraries with a writer thread (Lettuce, Netty) are not followed.
 
 CPU by function comes from the stock Parca agent in every language. Call counts (`-calls`) work for compiled code only: Go, Rust, C, C++, and only for functions the compiler did not inline. The SDKs: [docs/sdk/](sdk/README.md).
 

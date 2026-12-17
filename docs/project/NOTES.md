@@ -67,7 +67,7 @@ Paths: S = parca/, A = parca-agent/, P = opentelemetry-ebpf-profiler/.
 
 ## Phase 3: DB / network wait probe design (as built: collector/bpf/net.bpf.c)
 
-- **Hooks:** kprobe `tcp_sendmsg`, kprobe + kretprobe `tcp_recvmsg`, kprobe `tcp_close`. They are kprobes, not fentry, because a tail call into `kprobe__external` needs the same program type (kprobe).
+- **Hooks:** kprobe `tcp_sendmsg`, kprobe + kretprobe `tcp_recvmsg`, kprobe `tcp_close`, kprobe `futex_wake_mark` (hand-off threads, below). They are kprobes, not fentry, because a tail call into `kprobe__external` needs the same program type (kprobe).
 - **Round logic (ported from rawebpf/probes.bt):**
   - The first send after a reply starts a round.
   - The last reply bytes before the next send end it.
@@ -77,7 +77,8 @@ Paths: S = parca/, A = parca-agent/, P = opentelemetry-ebpf-profiler/.
   - `rounds`: LRU hash, socket pointer → round, 65,536 entries. An evicted round is lost, never wrong.
   - `rsk`: LRU, thread → socket, 16,384 entries.
   - Ring buffer: 4 MiB. When it is full, the round is lost and shows in the "unjoined" counter.
-- **Client sockets only:** the local port must be in the ephemeral range, read from `/proc/sys/net/ipv4/ip_local_port_range`. This is a shortcut: it misses clients bound to a fixed port.
+- **Client sockets only:** a socket whose local port is a listening port in its network namespace is a server's and is skipped. The `listeners` map (netns inode, port) is filled from `/proc/<pid>/net/tcp` and `tcp6`, one pid per namespace, at start and every 10 s; a kprobe on `inet_csk_listen_start` adds new listeners at once. Before 2026-12-17 the test was "local port in the ephemeral range", which timed gRPC servers on 50051 as clients. Shortcut: a closed listener stays in the map until LRU eviction.
+- **HTTP/2:** the first send on a connection, and the first send after a reply, is checked for the client preface or HTTP/2 frame headers (RFC 9113 §4.1 rules: length, reserved bit, stream id per type). Such a connection is marked and never timed. Go gRPC clients are timed per call instead (`grpc.go`, see "Online Boutique (2026-12-17)").
 - **Stack:** at the start of each round, the probe writes the round ID into `ext_probe_value` and tail-calls the trampoline. The profiler unwinds the **send-side** stack and names the runtime frames (Java, .NET, Python, Node, Ruby, Go from gopclntab). Native frames (Rust) go to the server as address + GNU build ID.
 - **Duration:** the ring buffer carries `{round ID, send-to-last-reply ns, pid, dport}` when the round closes. The collector joins it to the stack by round ID (`join.go`, unit-tested). Either side can arrive first; unmatched halves expire after 30 s.
 - **Sent to Parca** (WriteRaw, every 10 s):
@@ -716,3 +717,53 @@ Numbers of the last run (the app's own `/stats` in brackets): `main.listProducts
 ## Results page replaced by the README comparison (2026-12-17, plan D32)
 
 `lab/tools-by-language.html` was removed with `lab/tool-matrix/build-table.mjs` and five screenshots of it (`*-light.png`, referenced nowhere). The README section "Compared with other tools" holds its comparison, taken cell by cell from the page's last build (2026-12-16 13:32 UTC); the raw eBPF columns are left out. Stock Parca 18 of 40, Pyroscope 20, Coroot 8 (the page's own totals); Prioby 35 of 40 counted as its install: database, network and disk from the collector run `fw-2026-12-16T11-08-52-829Z.json` and the SDK runs, CPU and Go/Rust memory and Rust async network from the stock agent (the 2026-12-14 Parca results and the same-run stock Parca). Not found by Prioby: Ruby and Bun CPU, Bun memory and disk function; partly: Go network (app only).
+
+## Online Boutique (2026-12-17)
+
+Google's microservices-demo (main `bf5eb82`, built for arm64), 50 Locust users, OpenTelemetry spans as the reference. IMPLEMENTATION.md Step 24, plan D33.
+
+**Run 1, before the fixes:**
+- Total network wait per destination roughly matched the client spans (most within 0–30%). Load generator → frontend: 138.0 s against Locust's 143.9 s.
+- gRPC had 1.5–3× more rounds than calls, so time per call was wrong.
+- gRPC's port 50051 is inside the ephemeral range 32768–60999, so server sockets were timed as clients: payment 945 ms per round, shipping 253 ms.
+- Quiet HTTP/2 connections showed false waits: checkout → email 668 ms per round against 13.6 ms in the spans; recommendation → productcatalog 68.6 ms against 2.8 ms. Likely cause, not confirmed: an HTTP/2 control frame from the client opened a round that took in the idle gap.
+- No function names for gRPC waits. Go writes from grpc's `loopyWriter`; the Python, Node and .NET stacks ended in libc; the single-file .NET cart showed addresses. Stock Parca's off-CPU data named 0.14 s of about 109 s of frontend waits.
+
+**Fixes:**
+- Server sockets: the listener map above replaces the ephemeral-range test.
+- HTTP/2: recognised from its frames and not timed as rounds.
+- Go gRPC: `grpc.bpf.c` and `grpc.go`. One `uprobe_multi` link per executable on `google.golang.org/grpc.(*ClientConn).Invoke`: an entry address plus every `RET` in the function. The call is keyed by the goroutine (g register: R28 on arm64, R14 on amd64). The stack comes from `bpf_get_stack` with frame pointers, plus the caller from LR (arm64) or `[sp]` (amd64), because the walk skips it at function entry. The collector names the frames from `.gopclntab` with `debug/gosym`. A `uprobe_multi` program cannot tail-call the profiler's kprobe unwinder (the prog array checks `expected_attach_type`), so this does not go through the profiler. Shortcuts: unary calls only; executables not built as PIE; kernel 6.6+.
+- Python (`grpcio`) and Node (`@grpc/grpc-js`) SDKs time each unary client call (`prioby_async`, `kind="grpc"`). grpc-js copies `Client.prototype.makeUnaryRequest` at load, so the Node SDK wraps the constructors that `make-client` returns.
+- .NET single-file apps (in the vendored profiler): the runtime is found by the `g_dacTable` symbol and the `@(#)Version` string in `.data`; the bundled assemblies, mapped read-only from the app file at an offset with an `MZ` header, are read as PE files at that offset.
+
+**Run 2, after the fixes** (11:26:00 to the end of the load, the part the lab Parca still held). Other containers on the machine were busy: Locust averaged 158 ms against 45 ms in run 1. Calls and mean time, Prioby against the client spans:
+
+| Caller → call | Prioby | Spans |
+|---|---|---|
+| frontend `GetProduct` | 14,219, 2.17 ms | 14,396, 2.10 ms |
+| frontend `Convert` | 6,664, 5.96 ms | 6,729, 5.89 ms |
+| frontend `GetSupportedCurrencies` | 2,606, 12.86 ms | 2,637, 12.81 ms |
+| frontend `GetCart` | 2,502, 10.46 ms | 2,532, 10.40 ms |
+| frontend `ListRecommendations` | 2,245, 38.66 ms | 2,275, 38.30 ms |
+| frontend `GetAds` | 1,805, 13.30 ms | 1,825, 13.26 ms |
+| frontend `PlaceOrder` | 104, 177.26 ms | 105, 176.66 ms |
+| checkout `SendOrderConfirmation` | 104, 47.49 ms | 105, 47.19 ms |
+| checkout `Charge` | 104, 40.29 ms | 105, 39.94 ms |
+| checkout `GetCart` | 104, 16.19 ms | 105, 15.34 ms |
+| recommendation `ListProducts` (Python SDK) | 2,244, 16.51 ms | 2,275, 16.82 ms |
+
+- Every Go call is under its generated stub, e.g. `(*emailServiceClient).SendOrderConfirmation`, and the function above it.
+- Counts are about 1% under the spans; the Parca window edges were not aligned to the second.
+- Server sockets: shipping shows no waits; payment shows 4 rounds.
+- Recommendation: 23 TCP rounds left, the SDK's own uploads to Parca. The SDK also times the OpenTelemetry exporter's gRPC calls (2,291 in all).
+- Load generator → frontend (HTTP/1.1): 3,202 rounds at 104.79 ms against Locust's 3,172 requests.
+
+**Run 3, .NET cart, 2 minutes of load:** in one 70 s flush the collector logged 18,540 .NET frames, none unnamed (before the fix: 9,659 of 10,402 unnamed). The cart's 1,629 Redis rounds sat under `Pipelines.Sockets.Unofficial.SocketConnection.<DoSendAsync>` → `System.Net.Sockets.Socket.SendAsync`: StackExchange.Redis 2.7.27 writes from its own threads (comm `DefaultSocketMa`), so the cart method that asked was not on the stack.
+
+**Hand-off threads.** The cart is trimmed and single-file with `DOTNET_EnableDiagnostics=0`, so no in-process hook (startup hook, EventPipe) can load. bpftrace over 20 s of load: 283 of 284 sends of the `DefaultSocketMa` threads came 16–1,000 µs after a futex wake from the same process, and for 289 of 291 the last waker was a `.NET TP Worker` (the cart's request). `net.bpf.c` now hooks `futex_wake_mark` (kernel 5.16+; it has the waker as `current` and the wakee as `q->task`). When the wakee's comm is in the collector's hand-off list and the waker is another thread of the same process (not itself a hand-off thread), the waker's stack is unwound through the trampoline with an id marked by bit 47. The next round of that thread within 2 ms carries the id; the collector puts the waker's user frames above a `[handed off to another thread]` frame. Not a generic rule: a Python thread woken by a GIL hand-off, or a Go thread woken by another M, would be charged to an unrelated stack. So the list is fixed: `DefaultSocketMa` only.
+
+**Run 4, 2 minutes of load with hand-off threads:** 1,480 rounds charged to the waking thread, 0 without its stack (collector log). Of the cart's 1,692 Redis rounds, 1,687 had the caller's stack: `RedisCartStore.GetCartAsync` 1,296 (spans: `GetCart` 1,436), `CartService.AddItem` 163 with 2 rounds each (spans: 174), `CartService.EmptyCart` 48 (spans: 49), 0.18–0.26 ms per round. The windows differ at the edges: Prioby writes every 10 s, the spans are cut to the second.
+
+**Still open:** gRPC streams; gRPC over TLS (timed as rounds); Go PIE executables; pipelined Redis; writer threads of other client libraries (Lettuce, Netty: woken through an eventfd, not a futex).
+
+**End-to-end test:** S13 failed at first: the compare page showed "net is not defined". The page's loop over wait kinds had been changed to add gRPC, and the diff flame graph's list still used the old names. Fixed; the UI's node tests do not run the page, only the browser scenario does.

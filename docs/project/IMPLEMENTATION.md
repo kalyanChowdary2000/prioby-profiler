@@ -255,6 +255,11 @@ One step per language, in this order: Node (P13), Python (P14), Ruby (P15), Java
 - **Done (2026-12-17):** in `ui/`: Explore (any profile type, label filters with suggested values, split by a label, chart, flame graph with zoom, search and a table), a panel per function (calls and time per call over 20 slices of the range, callers, callees, file and lines), lazy flame graphs on the app page, a diff flame graph on Compare, drag-to-zoom on every chart; new API `types`, `labels`, `values`, `chart`, `flame`, `function`, and `from`/`to` ranges. `compare.mjs` gained `parseProfile`, `flameTree`, `neighbours`. Every link to Parca's page and `PARCA_LINK` removed; `docs/find-in-parca.md` folded into `docs/ui.md`; `docs/how-to-use.md` written. e2e: 15 scenarios (new S12 call paths and history; S13 clicks through the page).
 - **Open:** the same as Step 22 (a real Kubernetes cluster; the image is not published).
 
+### Step 24 — gRPC and HTTP/2 on Online Boutique (plan D33)
+
+- **Done (2026-12-17):** `net.bpf.c` skips server sockets by a listener map (netns, port) instead of the ephemeral range, and skips cleartext HTTP/2 connections; `grpc.bpf.c` + `grpc.go` time Go gRPC unary calls at `ClientConn.Invoke` (`uprobe_multi`, kernel 6.6+); Python and Node SDKs hook gRPC unary clients (`kind="grpc"`); the vendored profiler names .NET single-file apps; a send by a StackExchange.Redis writer thread is charged to the thread that woke it (`futex_wake_mark`). Tested on Online Boutique ([NOTES](NOTES.md#online-boutique-2026-12-17)).
+- **Open:** gRPC streams, gRPC over TLS, Go PIE executables, pipelined Redis.
+
 ### If decided: P5 Bun names (not estimated), Go / Rust SDKs (B9)
 
 P5 follows the plan.md prompt and builds on `third_party/` from Step 3; estimate after its design step. Go and Rust SDKs would follow the Steps 11–16 pattern.

@@ -78,7 +78,7 @@ How this list was made: seven reviewers read the repository (collector and insta
 |---|---|---|
 | Network waits per function in **Java, Go, Node, Bun, real async Rust** | 🟠 | App-level totals only. Java is named by the stock agent's off-CPU data (Parca 83%); Go HTTP has no layer at all (D23). Mostly a documentation and decision item now |
 | Other I/O kinds | 🟠 | Unix-socket databases (Postgres/MySQL/Redis on a socket path), UDP/DNS, TCP connect time, inbound request time, locks. Disk read/write beyond fsync (Coroot shows bytes and time per stack) |
-| Multiplexed connections | 🟠 | HTTP/2, gRPC, pipelined Redis: overlapping requests may merge into one round charged to the first sender. Untested |
+| Multiplexed connections | 🟠 | Cleartext HTTP/2 is no longer timed as rounds; Go gRPC unary calls are timed per call (kernel 6.6+), Python and Node by the SDK (Online Boutique, NOTES). StackExchange.Redis's writer thread is followed to the caller. Open: gRPC streams, gRPC over TLS, Go PIE executables, pipelined Redis (3,947 rounds for 4,090 commands), writer threads of other libraries |
 | Real frameworks | 🟠 | The lab apps are bare servers. Spring, Django/FastAPI, Rails, Express, ORMs and pools are untested; deep framework stacks may crowd the top-N lists |
 | Async file APIs on worker threads | 🟠 | Only synchronous fsync was tested |
 | Runtime versions | 🟠 | One version per runtime, all glibc Debian images; no Alpine/musl, no older LTS. Ruby names verified on Ruby 3.3 arm64 only |

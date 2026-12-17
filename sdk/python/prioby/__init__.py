@@ -4,12 +4,13 @@ Load with `python -m prioby app.py` (or `python -m prioby -m uvicorn ...`), or `
 Does nothing unless PRIOBY_SDK_ENABLED=1. Never stops the app: every failure of the SDK is caught and logged.
 Reports to Parca's WriteRaw, like the collector:
 - prioby_async: for each asyncpg, psycopg (async) query or aiohttp, httpx (async) request, the stack of the coroutine
-  that STARTED it and the time until it completed.
+  that STARTED it and the time until it completed; for each unary gRPC call (grpcio), the stack of the caller and the
+  time until the reply (the gRPC library sends from its own thread, so the collector cannot name the caller).
 - prioby_memory: live bytes by allocation stack, from tracemalloc (standard library), traced for TRACE_S of every
   flush interval: tracemalloc records every allocation (10-17x slower allocation-heavy code, NOTES "P14"), so it runs
   duty-cycled. Value: bytes of objects allocated in that window and still alive at its end.
-shortcut: hooks asyncpg, psycopg async, aiohttp and httpx async only (sync clients: the collector names those); no
-call counts yet.
+shortcut: hooks asyncpg, psycopg async, aiohttp, httpx async and grpcio unary calls on channels made after start
+(not grpc.aio, not streams); sync clients: the collector names those; no call counts yet.
 """
 import base64
 import contextvars
@@ -102,9 +103,34 @@ def _hook_httpx():
     httpx.AsyncClient.send = _wrap("http", httpx.AsyncClient.send)  # get/post/request call send; reads the body too
 
 
+def _hook_grpc():
+    import grpc
+
+    class Timer(grpc.UnaryUnaryClientInterceptor):
+        def intercept_unary_unary(self, continuation, details, request):
+            try:
+                frames = None if _inside.get() else _stack(sys._getframe(1))
+            except Exception as e:
+                frames = None
+                _warn(f"stack: {e}")
+            if frames is None:
+                return continuation(details, request)
+            t0 = time.perf_counter_ns()
+            call = continuation(details, request)  # a blocking call is done here; .future() is done later
+            call.add_done_callback(lambda _: _add("grpc", frames, t0))
+            return call
+
+    timer = Timer()
+    for name in ("insecure_channel", "secure_channel"):
+        def channel(*args, _make=getattr(grpc, name), **kwargs):
+            return grpc.intercept_channel(_make(*args, **kwargs), timer)
+        setattr(grpc, name, channel)
+
+
 def _hook():
     hooked = []
-    for name, fn in (("asyncpg", _hook_asyncpg), ("psycopg", _hook_psycopg), ("aiohttp", _hook_aiohttp), ("httpx", _hook_httpx)):
+    for name, fn in (("asyncpg", _hook_asyncpg), ("psycopg", _hook_psycopg), ("aiohttp", _hook_aiohttp), ("httpx", _hook_httpx),
+                     ("grpc", _hook_grpc)):
         try:
             fn()
             hooked.append(name)

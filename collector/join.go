@@ -12,19 +12,62 @@ type half struct {
 	frames []frame
 	hasStk bool
 	dur    uint64
+	wid    uint64 // stack id of the thread that woke a hand-off thread before this round; 0 if none
 	dport  uint16
 	hasDur bool
 	at     time.Time
 }
 
-// joiner pairs the two halves of each round by round id.
+// wakerBit marks the stack id of a thread that woke a hand-off thread (net.bpf.c WAKER_BIT).
+const wakerBit = 1 << 47
+
+// handedOff is the marker frame between a waker's stack and the hand-off thread's.
+const handedOff = "[handed off to another thread]"
+
+type stackAt struct {
+	frames []frame
+	at     time.Time
+}
+
+// joiner pairs the two halves of each round by round id, and keeps wakers' stacks by id.
 type joiner struct {
 	mu      sync.Mutex
 	pending map[uint64]*half
+	wakers  map[uint64]stackAt
 	dropped uint64 // halves that never found their partner
 }
 
-func newJoiner() *joiner { return &joiner{pending: map[uint64]*half{}} }
+func newJoiner() *joiner { return &joiner{pending: map[uint64]*half{}, wakers: map[uint64]stackAt{}} }
+
+// addWaker records a waker's stack; a round that names it takes it in withWaker.
+func (j *joiner) addWaker(id uint64, frames []frame, now time.Time) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.wakers[id] = stackAt{frames, now}
+}
+
+// withWaker returns the round's stack under its waker's: the waker's user frames (leaf first:
+// they sit above the marker, nearer the root), so the function that queued the request is on
+// the path. ok is false when the round names a waker whose stack did not arrive.
+func (j *joiner) withWaker(h half) (fs []frame, ok bool) {
+	if h.wid == 0 {
+		return h.frames, true
+	}
+	j.mu.Lock()
+	w, found := j.wakers[h.wid]
+	delete(j.wakers, h.wid)
+	j.mu.Unlock()
+	if !found {
+		return h.frames, false
+	}
+	fs = append(append(make([]frame, 0, len(h.frames)+1+len(w.frames)), h.frames...), frame{Fn: handedOff})
+	for _, f := range w.frames {
+		if !f.Kernel { // the futex wake itself
+			fs = append(fs, f)
+		}
+	}
+	return fs, true
+}
 
 // addStack records the stack side; it returns the completed round if the duration
 // already arrived.
@@ -42,15 +85,15 @@ func (j *joiner) addStack(id uint64, key seriesKey, frames []frame, now time.Tim
 
 // addDur records the duration side; it returns the completed round if the stack
 // already arrived.
-func (j *joiner) addDur(id, dur uint64, dport uint16, now time.Time) (half, bool) {
+func (j *joiner) addDur(id, dur, wid uint64, dport uint16, now time.Time) (half, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if h, ok := j.pending[id]; ok && h.hasStk {
 		delete(j.pending, id)
-		h.dur, h.dport, h.hasDur = dur, dport, true
+		h.dur, h.wid, h.dport, h.hasDur = dur, wid, dport, true
 		return *h, true
 	}
-	j.pending[id] = &half{dur: dur, dport: dport, hasDur: true, at: now}
+	j.pending[id] = &half{dur: dur, wid: wid, dport: dport, hasDur: true, at: now}
 	return half{}, false
 }
 
@@ -60,10 +103,16 @@ func (j *joiner) unjoined() uint64 {
 	return j.dropped
 }
 
-// expire forgets halves older than ttl (a lost trace, or a round still open).
+// expire forgets halves older than ttl (a lost trace, or a round still open), and wakers'
+// stacks no round took (a wake with no send after it; not a drop).
 func (j *joiner) expire(now time.Time, ttl time.Duration) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	for id, w := range j.wakers {
+		if now.Sub(w.at) > ttl {
+			delete(j.wakers, id)
+		}
+	}
 	for id, h := range j.pending {
 		if now.Sub(h.at) > ttl {
 			delete(j.pending, id)

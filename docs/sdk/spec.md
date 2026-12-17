@@ -65,7 +65,7 @@ All new types use `prioby_*` (plan §0). Sample types follow the collector: a va
 | `pid` | process id |
 | `container_id` | from `/proc/self/cgroup`, same parsing as the collector; empty outside containers |
 | `version` | `PRIOBY_VERSION` if set; the clean source for comparing builds (plan §5.4) |
-| `kind` | `prioby_async` only: `db` or `http` (from the hooked client library) |
+| `kind` | `prioby_async` only: `db`, `http` or `grpc` (from the hooked client library) |
 | `service` | `PRIOBY_SERVICE` if set |
 | `sdk_version` | the SDK's own version (0.1.0) |
 

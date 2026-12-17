@@ -39,13 +39,14 @@ prioby: sdk 0.1.0 on, sending to http://parca:7070; hooks: pg, fetch, http, http
 | `pg` | `Pool.prototype.query`, `Client.prototype.query` (the app's own copy, found from the working folder) | `db` | pg 8.23.1 |
 | global `fetch` (undici) | `fetch` | `http` | Node 20, 24 |
 | `node:http`, `node:https` | `request`, `get` (also `import { request } from "node:http"`) | `http` | axios 1.22.0 and node-fetch 3.3.2: caller named; plain `http.get`: caller named |
+| `@grpc/grpc-js` | the unary methods of clients made by `loadPackageDefinition` and `makeClientConstructor` (`makeGenericClientConstructor`); time until the callback | `grpc` | 1.14.7: caller named |
 
 - The stack is taken when the call starts, so it holds the function that made the call even though that function returns before the wait.
 - `http`/`https`: the time runs until the response has been read to the end. A response the app never reads is not counted.
 - `got` (16.3.2 tested): its requests are counted, but under got's own functions (`flush`, `_makeRequest`), not the app function: got starts the request later, from its own queue.
 - A call made inside another hooked call (fetch inside a library that uses `http`) is counted once.
 - Uploads run one at a time and do not keep a finished program running, except for an upload already under way: if the server does not answer, a program that ends waits up to 10 s for it.
-- Not hooked: `mysql2`, `ioredis`, `mongodb`, Prisma, `undici.request` used directly.
+- Not hooked: `mysql2`, `ioredis`, `mongodb`, Prisma, `undici.request` used directly, gRPC streams.
 
 ## Memory
 
