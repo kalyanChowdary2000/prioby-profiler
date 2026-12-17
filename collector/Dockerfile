@@ -5,7 +5,7 @@
 # builder's own arch and cross-compiles (no emulation): bpf2go makes both arches' eBPF objects,
 # tests run natively, then go build for TARGETARCH.
 # Base images pinned by digest (Dependabot updates them: .github/dependabot.yml).
-FROM --platform=$BUILDPLATFORM golang:1.26@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f AS build
+FROM --platform=$BUILDPLATFORM golang:1.27@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
 ARG TARGETARCH
 ARG VERSION=dev
 RUN apt-get update && apt-get install -y --no-install-recommends clang llvm libbpf-dev && rm -rf /var/lib/apt/lists/*
