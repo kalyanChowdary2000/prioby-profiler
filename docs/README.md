@@ -1,0 +1,28 @@
+# Prioby documentation
+
+**Start here**
+
+1. [Is my system supported?](support.md): hosts, kernels, platforms, and what you get per language
+2. [Quick start in 5 minutes](quickstart.md): Prioby, a Parca server and a demo shop with known slow functions
+3. [Find your slow function in Parca](find-in-parca.md): which profile type, which filter, how to read it
+
+**Install**
+
+- [Install with Docker](install.md): one command, settings, flags, install without Compose
+- [Install on Kubernetes](kubernetes.md)
+- [Add Prioby to a Parca you already run](existing-parca.md)
+- [Upgrade and remove](upgrade.md)
+
+**Use**
+
+- [Understanding the numbers](numbers.md): profile types, exact vs sampled, what a call is, memory
+- [Compare two deploys](compare.md): before and after per function, and a CI/CD gate
+- [SDKs](sdk/README.md): async waits and memory for Node.js, Bun, Python, Ruby, Java, .NET
+- [Troubleshooting](troubleshooting.md)
+
+**Background**
+
+- [Security](../SECURITY.md): what the collector can access and what it sends
+- [How the collector works](architecture.html) (download and open in a browser; GitHub shows its source)
+- [Measured results](../lab/tools-by-language.html) and the evidence behind them ([NOTES](NOTES.md))
+- [What is still open before release](release-readiness.md)

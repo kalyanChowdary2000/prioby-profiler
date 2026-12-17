@@ -2,14 +2,19 @@
 
 ## v1.0.0 — not released yet
 
-- Opt-in SDKs (L3) for Node and Bun, Python, Ruby, Java and .NET (`sdk/`, [docs/sdk/](docs/sdk/README.md)): the function behind async DB and HTTP calls (`prioby_async`) and memory by stack (`prioby_memory`). Off unless `PRIOBY_SDK_ENABLED=1`. Not published to package registries yet.
+- Opt-in SDKs for Node and Bun, Python, Ruby, Java and .NET (`sdk/`, [docs/sdk/](docs/sdk/README.md)): the function behind async DB and HTTP calls (`prioby_async`) and memory by stack (`prioby_memory`). Off unless `PRIOBY_SDK_ENABLED=1`. Not published to package registries yet.
 - Lab judge scores the SDKs; results page has an SDK table with the cost per language.
 - One-command install (`deploy/compose.yml`): the stock agent, already set up, plus the collector, with an optional Parca server to try it on one machine.
 - `-calls`: counts calls of named native functions (`prioby_calls`, kernel ≥ 6.6). `collector/scripts/compare.mjs`: two time windows of one app, per function (CPU, waits per call, CPU per call). Agent labels `container_id` and `version`.
+- Collector: `-check` host report, and the same checks at start with a clear `FAIL` line; `node`, `container`, `version` labels (Kubernetes: `namespace`, `pod`) from the Docker socket or the Kubernetes API (`-meta`); failed writes kept and resent (5 minutes); `-metrics`; exit 1 when the tracer stops; flag validation; `PRIOBY_TOKEN` bearer token; CA certificates, licenses and OCI labels in the image.
+- Kubernetes manifests (`deploy/kubernetes/`), demo app (`deploy/demo/`), try-it server on 127.0.0.1.
+- compare: by version (`--a version=…`), no npm install, SDK data, `--match`, `--fail-over` CI gate.
+- SDKs: never stop the app; one startup line; fork-safe (gunicorn, Puma); `PRIOBY_TOKEN`, `PRIOBY_SERVICE`; `sdk_version` label; version 0.1.0; Node `http`/`https`, Python `psycopg` async and `httpx`; `python -m prioby -m <module>`.
+- Guides: support, quick start, Parca walk-through, numbers, compare, Kubernetes, existing Parca, troubleshooting, upgrade ([docs/](docs/README.md)). CI and release workflows.
 
 ## v0.1.0 — not released yet
 
-First release: the eBPF collector (L1) next to stock Parca.
+First release: the eBPF collector next to stock Parca.
 
 - `prioby` collector: names the function behind database and network waits (`fireweave_net`, timed per outgoing TCP round, per destination port) and disk waits (`fireweave_fsync`, exact fsync counts), using the OTel eBPF profiler's unwinders for Java, .NET, Python, Node, Ruby, Go, Rust and C.
 - Ruby 3.3 on arm64 named (patched profiler in `third_party/`, `during_gc` offset).

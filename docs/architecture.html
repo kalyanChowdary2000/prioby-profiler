@@ -65,7 +65,7 @@
 
 <header class="hero">
   <h1>prioby: workflow architecture</h1>
-  <p class="lead">prioby (earlier name fwcollector) is our companion collector for stock Parca. It runs on each host, next to the unchanged Parca agent. It adds eBPF probes for database calls, network calls and disk writes (fsync). It uses the profiler library of Parca to find function names. It sends the data to the unchanged Parca server. The apps need no settings.</p>
+  <p class="lead">prioby is our companion collector for stock Parca. It runs on each host, next to the unchanged Parca agent. It adds eBPF probes for database calls, network calls and disk writes (fsync). It uses the profiler library of Parca to find function names. It sends the data to the unchanged Parca server. The apps need no settings.</p>
   <div class="chips">
     <span class="chip"><b>0</b> Parca code changes</span>
     <span class="chip">Parca server <b>v0.30.1</b></span>
@@ -346,8 +346,11 @@
 <tr><td>Tracer and unwinder</td><td><span class="tag lib">library</span></td><td>Process tracking, stack unwinding, runtime frame names.</td><td>Parca fork of the OTel eBPF profiler, e145e0e5 (<code>go.mod</code> replace)</td></tr>
 <tr><td>Tracer settings</td><td><span class="tag fw">ours</span></td><td>No CPU sampling (the stock agent does CPU). Ruby: <code>SkipNativeResume</code>, so that a C method on top of the stack does not lose the Ruby frames.</td><td><code>main.go</code></td></tr>
 <tr><td>Reporter, joiner, agg</td><td><span class="tag fw">ours</span></td><td>Receive named stacks, join with durations, count frames per type, sum per series.</td><td><code>main.go</code>, <code>join.go</code>, <code>profile.go</code>, <code>stats.go</code></td></tr>
-<tr><td>Writer</td><td><span class="tag fw">ours</span></td><td>pprof + labels to the server's WriteRaw API; <code>-ping</code> writes one small profile for the health check.</td><td><code>writer.go</code></td></tr>
-<tr><td>Start-up check</td><td><span class="tag fw">ours</span></td><td>Stops the process if CHECKPOINT_RESTORE (or SYS_ADMIN) is missing. Without it, runtime names are silently missing.</td><td><code>main.go</code> (<code>hasCap</code>)</td></tr>
+<tr><td>Call counter</td><td><span class="tag fw">ours</span></td><td><code>-calls</code>: one <code>uprobe_multi</code> link per executable that has the named functions; counts per process in a per-CPU map; written as <code>prioby_calls</code>.</td><td><code>collector/bpf/calls.bpf.c</code>, <code>calls.go</code></td></tr>
+<tr><td>Container labels</td><td><span class="tag fw">ours</span></td><td>Adds <code>node</code>, <code>container</code>, <code>version</code> (Kubernetes: <code>namespace</code>, <code>pod</code>) from the Docker socket or the Kubernetes API, the same names the agent's relabel rules give.</td><td><code>meta.go</code></td></tr>
+<tr><td>Writer and sender</td><td><span class="tag fw">ours</span></td><td>pprof + labels to the server's WriteRaw API, with an optional bearer token; failed windows are kept (up to 30) and sent in order once the server is back; <code>-ping</code> writes one small profile for the health check.</td><td><code>writer.go</code></td></tr>
+<tr><td>Start-up check</td><td><span class="tag fw">ours</span></td><td>Kernel, BTF, tracefs, host PIDs, capabilities, <code>uprobe_multi</code>; stops the process with a clear line if a required one is missing. <code>-check</code> prints the full report.</td><td><code>check.go</code></td></tr>
+<tr><td>Operator metrics</td><td><span class="tag fw">ours</span></td><td><code>-metrics :9464</code>: traces, unjoined rounds, series written, write errors, dropped windows.</td><td><code>metrics.go</code></td></tr>
 <tr><td>CPU and off-CPU profiles, debug info upload</td><td><span class="tag pa">stock agent</span></td><td>Processor problems; waits when off-CPU recording is enabled.</td><td>parca-agent v0.52.1</td></tr>
 <tr><td>Storage, symbolizer, UI, scraper</td><td><span class="tag sv">stock server</span></td><td>Accepts both senders, names native frames at query time, pulls pprof endpoints.</td><td>Parca v0.30.1</td></tr>
 </tbody></table></div>
@@ -358,15 +361,16 @@
 <tbody>
 <tr><td><code>fireweave_net</code></td><td><code>net_wait/nanoseconds</code>, <code>calls/count</code></td><td><code>comm</code>, <code>pid</code>, <code>container_id</code>, <code>dport</code></td><td>Time from the first send to the last reply bytes, for each round</td></tr>
 <tr><td><code>fireweave_fsync</code></td><td><code>fsync_wait/nanoseconds</code>, <code>calls/count</code></td><td><code>comm</code>, <code>pid</code>, <code>container_id</code></td><td>Time of each fsync call</td></tr>
+<tr><td><code>prioby_calls</code></td><td><code>calls/count</code></td><td><code>comm</code>, <code>pid</code>, <code>container_id</code></td><td>Calls of each function named in <code>-calls</code></td></tr>
 <tr><td><code>fireweave_ping</code></td><td><code>wait/nanoseconds</code>, <code>calls/count</code></td><td><code>comm</code>, <code>pid</code></td><td>One sample from the health check every 5 minutes</td></tr>
 </tbody></table></div>
-<p class="sec" style="margin-top:10px">The <code>dport</code> label gives the target service (5432 database, 8080 shipping). Thus, also when the function is not known (Node.js, Bun), the app, the target and the total time are known.</p>
+<p class="sec" style="margin-top:10px">Every series also carries <code>node</code>, and with container labels on <code>container</code> and <code>version</code> (Kubernetes: <code>namespace</code>, <code>pod</code>). The <code>dport</code> label gives the target service (5432 database, 8080 shipping). Thus, also when the function is not known (Node.js, Bun), the app, the target and the total time are known.</p>
 
 <h2 id="ops">5. Build, deploy and operate</h2>
 <ol class="steps">
   <li><b>Build (in Docker).</b> <code>go generate</code> compiles our eBPF C with clang (bpf2go, arm64). Then <code>go test</code> and a static build. The profiler fork comes from the Go module proxy; <code>go.sum</code> checks its hash.</li>
   <li><b>Deploy.</b> <code>docker compose -f deploy/compose.lab.yml up -d --build</code>. Host PID and cgroup namespaces, <code>/sys/kernel/debug</code>, cgroup files read-only. Capabilities: BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE. No <code>--privileged</code>.</li>
-  <li><b>Start.</b> Capability check → load tracer → sched monitor → attach the fsync and network probes → start the map monitors. If a step fails, the process stops and compose restarts it.</li>
+  <li><b>Start.</b> Host checks (<code>-check</code>) → load tracer → sched monitor → attach the fsync and network probes → start the map monitors. If a step fails, or the tracer stops later, the process exits with code 1 and compose restarts it.</li>
   <li><b>Health.</b> Every 5 minutes the health check writes <code>fireweave_ping</code>. This proves that the write path to the server works.</li>
   <li><b>Logs.</b> Every 10 s: <code>flushed N series; traces=… unjoined=…</code>. Every 60 s: frames for each type, for example <code>jvm=24488/0</code> (total / unnamed). A runtime that goes to 0 or to all unnamed has a broken unwinder.</li>
   <li><b>Rollback.</b> <code>docker compose -f deploy/compose.lab.yml down</code>. The stock agent and the server continue without change.</li>

@@ -109,29 +109,13 @@ Each call costs one trap into the kernel. In the lab, counting a 9 ms Go functio
 
 ## Compare two builds (optional)
 
-`collector/scripts/compare.mjs` compares one app across two time windows, for example before and after a deploy. For each function it prints CPU time, share of the app's CPU, and for database, network and disk waits: calls, wait time and time per call. It reads the Parca query API only. Run it by hand from a checkout, after `npm ci` in `lab/`.
-
-It needs two labels the stock agent adds when its config has these relabel rules (`--config-path`; see `lab/parca/parca-agent.yaml`):
-
-```yaml
-relabel_configs:
-  - source_labels: [__meta_docker_container_name]
-    target_label: container
-  - source_labels: [__meta_docker_container_id]   # joins agent profiles to prioby's (container_id)
-    target_label: container_id
-  - source_labels: [__meta_docker_container_label_org_opencontainers_image_version]
-    target_label: version                          # the app's build
-```
-
-`version` comes from the app container's `org.opencontainers.image.version` label. Set it in your image or with `docker run --label`. An image that does not set it inherits its base image's value (e.g. `24.04`). Restart the agent after changing its config.
+`collector/scripts/compare.mjs` compares one app's two builds per function (CPU, waits, time per call), and can fail a CI/CD step when a function got slower. It needs Node 18 or newer and nothing else. Label your builds with `org.opencontainers.image.version`, then:
 
 ```sh
-node collector/scripts/compare.mjs --container <name> \
-  --a 2026-12-16T14:46:30Z/2026-12-16T14:47:55Z --b 2026-12-16T14:50:00Z/2026-12-16T14:51:25Z \
-  --fn score_orders,list_products
+node collector/scripts/compare.mjs --container shop --a version=1.4.1 --b version=1.4.2 --since 6h --match 'shop'
 ```
 
-`--fn` takes exact function names as Parca shows them; without it the script lists the top 15 functions. Name functions that the compiler inlined with `--fn`: Parca's top table does not list them. The markdown and JSON go to `results/` (`--out` to change). prioby writes a profile every 10 s, stamped with the start of those 10 s: leave at least 10 s without the load you compare between the two windows, or one window counts the other's calls.
+Guide: [compare.md](compare.md).
 
 ## Remove (without Compose)
 

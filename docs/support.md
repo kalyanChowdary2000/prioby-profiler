@@ -1,0 +1,49 @@
+# Is my system supported?
+
+Run the check on the server first. It prints one line per requirement, `ok`, `warn` or `FAIL`, and exits 1 if something required is missing:
+
+```sh
+docker compose -f deploy/compose.yml exec prioby /prioby -check -server http://parca:7070
+```
+
+Without Compose: `docker run --rm --pid host --cgroupns host --cap-add BPF --cap-add PERFMON --cap-add SYS_PTRACE --cap-add SYS_RESOURCE --cap-add SYSLOG --cap-add CHECKPOINT_RESTORE -v /sys/kernel/debug:/sys/kernel/debug prioby -check -server http://<parca>:7070`. prioby runs the same checks when it starts and stops with a clear line if one fails.
+
+## Host
+
+| | Needed | Tested |
+|---|---|---|
+| OS | Linux | Linux 7.0 (Docker Desktop's VM on a Mac) |
+| Kernel | 5.10 or newer, with BTF (`ls /sys/kernel/btf/vmlinux` lists a file) | 7.0 |
+| Call counting (`-calls`) | 6.6 or newer (`uprobe_multi`); on older kernels prioby runs without it | 7.0 |
+| CPU | arm64 or x86_64 | arm64. x86_64 builds but has not been run on a real host yet |
+| Container runtime | Docker with Compose, or Kubernetes | Docker. Kubernetes: manifests and labels tested in kind; the probes not yet on a real node ([kubernetes.md](kubernetes.md)) |
+| Parca | server v0.30.1 and parca-agent v0.52.1 | those versions only |
+
+Not supported:
+
+- nodes whose PIDs are not the kernel's own: kind, k3d, minikube with the Docker driver, Docker in Docker. The eBPF profiler under both Prioby and the stock Parca agent fails to load there (tested in kind);
+- platforms that forbid host PIDs or added capabilities: GKE Autopilot, AWS Fargate, Cloud Run;
+- macOS and Windows hosts directly. Docker Desktop works, because containers run in its Linux VM; WSL2 is untested.
+
+Untested, may work: managed node systems (Container-Optimized OS, Bottlerocket, Talos, Flatcar), AppArmor/SELinux-enforcing hosts, rootless Docker, Podman.
+
+## What you get per language
+
+Measured in this repository's lab: one test app per language with known slow functions, scored against each app's own timings ([results page](../lab/tools-by-language.html)). "Named" means the wait shows under your function in Parca. "App only" means the wait is timed and counted per app and destination port, but not tied to a function.
+
+| Language | Database wait | Network wait | Disk (fsync) | Async waits | Memory |
+|---|---|---|---|---|---|
+| Go | named | app only | named | — | Go's own pprof endpoint (stock Parca scrape) |
+| Rust | named (blocking and async) | named (blocking); app only (async) | named | — | the app's pprof endpoint, if it has one |
+| Java | named | app only by Prioby; named by the stock agent's off-CPU data | named | Java SDK: HTTP | Java SDK |
+| .NET | named (blocking and async) | named | named | not needed | .NET SDK |
+| Python | named (blocking and asyncio) | named | named | named without the SDK in the lab (asyncio); the SDK adds asyncpg, psycopg, aiohttp, httpx | Python SDK |
+| Ruby | named | named | named | Ruby SDK | Ruby SDK |
+| Node.js | app only | app only | named | Node SDK (pg, fetch, http/https) | Node SDK |
+| Bun | app only | app only | counts only | Node SDK under Bun | none |
+
+CPU by function comes from the stock Parca agent in every language. Call counts (`-calls`) work for compiled code only: Go, Rust, C, C++, and only for functions the compiler did not inline. The SDKs: [docs/sdk/](sdk/README.md).
+
+## Names of compiled code
+
+Go is named from its own tables, even when stripped. Rust, C and C++ are named by the Parca server from the binary's symbols or debug info, which the stock agent uploads: a binary built without symbols, or a host with no route to the Parca server, shows addresses instead of names.

@@ -1,0 +1,51 @@
+# A small shop app with known slow spots, for the quick start (docs/quickstart.md). Not for production.
+#   docker compose -f deploy/demo/compose.yml up -d --build
+#   docker compose -f deploy/demo/compose.yml down
+# The app (lab/tool-matrix/apps/go) has, per request type:
+#   GET /db    listProducts:     a database query that waits 30 ms (pg_sleep)
+#   GET /net   getShippingQuote: a call to a shipping service that answers after 60 ms
+#   POST /disk saveReceiptSync:  a file write + fsync
+#   GET /cpu   scoreOrders:      about 10 ms of CPU
+# "load" sends these requests without a pause; GET http://localhost:9180/stats shows the app's own timings.
+name: prioby-demo
+
+services:
+  db:
+    image: postgres:16
+    environment: { POSTGRES_PASSWORD: shop, POSTGRES_DB: shop }
+    volumes: ["../../lab/tool-matrix/base/init.sql:/docker-entrypoint-initdb.d/init.sql:ro"]
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "postgres"], interval: 2s, retries: 30 }
+    networks: { demo: { aliases: [tm-db] } } # the app's built-in addresses
+
+  shipping:
+    image: node:24-slim
+    command: ["node", "/srv/shipping.mjs"]
+    volumes: ["../../lab/tool-matrix/base:/srv:ro"]
+    networks: { demo: { aliases: [tm-shipping] } }
+
+  shop:
+    build: ../../lab/tool-matrix/apps/go
+    container_name: demo-shop # the name to filter on in Parca: container="demo-shop"
+    environment: { PYROSCOPE: "off" }
+    labels: { org.opencontainers.image.version: "1.0" } # becomes the version label in Parca
+    ports: ["127.0.0.1:9180:8080"]
+    depends_on: { db: { condition: service_healthy } }
+    networks: [demo]
+
+  load:
+    image: curlimages/curl:8.11.1
+    depends_on: [shop]
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        sleep 5
+        while true; do
+          curl -s -o /dev/null http://shop:8080/db
+          curl -s -o /dev/null http://shop:8080/net
+          curl -s -o /dev/null -X POST http://shop:8080/disk
+          curl -s -o /dev/null http://shop:8080/cpu
+        done
+    networks: [demo]
+
+networks:
+  demo: {}
