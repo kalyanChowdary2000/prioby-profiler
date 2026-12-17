@@ -1,10 +1,11 @@
 {
-  "name": "@prioby/sdk",
+  "name": "prioby",
   "version": "0.1.0",
-  "private": true,
   "description": "Prioby SDK for Node: names the function that started an async DB or HTTP call (prioby_async) and live memory, sent to Parca. See docs/sdk/node.md.",
   "main": "index.cjs",
   "files": ["index.cjs", "LICENSE"],
   "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "git+https://github.com/kalyanChowdary2000/prioby-profiler.git", "directory": "sdk/node" },
+  "homepage": "https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/docs/sdk/node.md",
   "engines": { "node": ">=20" }
 }

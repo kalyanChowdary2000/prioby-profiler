@@ -1,8 +1,8 @@
 # Push a tag vX.Y.Z: builds and pushes the multi-arch collector and UI images to ghcr.io (with SBOM and provenance),
-# signs it with cosign (keyless, GitHub OIDC), and creates the GitHub release from that version's CHANGELOG.md section.
-#   git tag v0.1.0 && git push origin v0.1.0
+# publishes the SDKs to their registries (jobs at the end), signs the images with cosign (keyless, GitHub OIDC), and creates the GitHub release from that version's CHANGELOG.md section.
+#   git tag v1.0.0 && git push origin v1.0.0
 # Verify an image:
-#   cosign verify ghcr.io/kalyanchowdary2000/prioby:v0.1.0 \
+#   cosign verify ghcr.io/kalyanchowdary2000/prioby:v1.0.0 \
 #     --certificate-identity-regexp '^https://github.com/kalyanChowdary2000/prioby-profiler/' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 name: Release
@@ -98,19 +98,160 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
 
-  # SDK publishing is off: npm, PyPI, RubyGems, Maven Central and NuGet need the owner's accounts and
-  # the package names decided first (docs/project/release-readiness.md B5). Outline for when they exist:
-  #
-  # sdks:
-  #   needs: image
-  #   runs-on: ubuntu-24.04
-  #   permissions:
-  #     contents: read
-  #     id-token: write # npm provenance and PyPI trusted publishing need no long-lived token
-  #   steps:
-  #     - checkout, then set the version from the tag in each package file (all are 0.0.0 today)
-  #     - npm:      setup-node with registry-url; cd sdk/node && npm publish --provenance --access public
-  #     - PyPI:     cd sdk/python && python -m build; pypa/gh-action-pypi-publish (trusted publisher set up on PyPI)
-  #     - RubyGems: cd sdk/ruby && gem build prioby.gemspec && gem push prioby-*.gem (rubygems/release-gem, trusted publishing)
-  #     - Maven:    sh sdk/java/build.sh, then sign and upload build/prioby.jar with a POM to Maven Central (secret: GPG key + token)
-  #     - NuGet:    sh sdk/dotnet/build.sh, dotnet pack, dotnet nuget push (secret: NUGET_API_KEY or NuGet trusted publishing)
+  # The SDKs, one job per registry, each at the version in its own package file (0.1.0; the image tag does not
+  # set it). A version already on a registry is skipped, so a later image tag does not fail these jobs. A job whose
+  # registry is not set up yet fails alone: set it up, then "Re-run failed jobs" on the release run.
+  # One-time setup by the owner (workflow file: release.yml, repository kalyanChowdary2000/prioby-profiler):
+  #   npm:       first publish needs a granular token in secret NPM_TOKEN (npm trusted publishing is set on an existing
+  #              package); then add the trusted publisher on npmjs.com and delete the secret.
+  #   PyPI:      a "pending publisher" for project prioby (pypi.org, Account settings > Publishing).
+  #   RubyGems:  a pending trusted publisher for gem prioby; its account ID in repository variable RUBYGEMS_OWNER.
+  #   NuGet:     a trusted publishing policy on nuget.org for this repository; the nuget.org user name in variable NUGET_USER.
+  #   Maven:     namespace io.github.kalyanchowdary2000 on central.sonatype.com (verified by signing in with GitHub);
+  #              secrets CENTRAL_USER and CENTRAL_PASS (a Central Portal user token), MAVEN_GPG_KEY (armored private key,
+  #              its public key on keys.openpgp.org) and MAVEN_GPG_PASSPHRASE.
+  npm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # trusted publishing and provenance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: node sdk/node/index.cjs
+      - name: npm publish
+        working-directory: sdk/node
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          npm install -g npm@11.7.0 # trusted publishing needs npm >= 11.5.1
+          v=$(node -p 'require("./package.json").version')
+          if npm view "prioby@$v" version >/dev/null 2>&1; then echo "prioby $v is already on npm"; exit 0; fi
+          npm publish --provenance --access public
+
+  pypi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # trusted publishing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Self-check and build
+        working-directory: sdk/python
+        run: python -m prioby && python -m pip install -q build && python -m build
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: sdk/python/dist
+          skip-existing: true
+
+  rubygems:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # trusted publishing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: "3.3"
+      - run: ruby sdk/ruby/lib/prioby.rb
+      - uses: rubygems/configure-rubygems-credentials@c6ca7f4bac0e29c9bde8eeae0a0a986b27efa05f # v2.2.0
+        with:
+          owner: ${{ vars.RUBYGEMS_OWNER }} # only for the first push through a pending trusted publisher
+      - name: gem push
+        working-directory: sdk/ruby
+        run: |
+          v=$(ruby -e 'puts Gem::Specification.load("prioby.gemspec").version')
+          if curl -sf "https://rubygems.org/api/v2/rubygems/prioby/versions/$v.json" >/dev/null; then echo "prioby $v is already on RubyGems"; exit 0; fi
+          gem build prioby.gemspec && gem push "prioby-$v.gem"
+
+  nuget:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # trusted publishing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh sdk/dotnet/build.sh
+      - id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - name: dotnet pack and push
+        env:
+          KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          docker run --rm -e KEY -v "$PWD/sdk/dotnet:/w" -w /w mcr.microsoft.com/dotnet/sdk:10.0 sh -c '
+            dotnet pack Prioby.csproj -c Release -o /tmp/pkg --nologo -v q &&
+            dotnet nuget push "/tmp/pkg/*.nupkg" --api-key "$KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate'
+
+  maven:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh sdk/java/build.sh
+      # The Central Portal bundle: jar, sources, javadoc and POM, each signed and with md5/sha1 (the runner's JDK 17 and gpg).
+      - name: Upload to Maven Central
+        env:
+          CENTRAL_USER: ${{ secrets.CENTRAL_USER }}
+          CENTRAL_PASS: ${{ secrets.CENTRAL_PASS }}
+          GPG_KEY: ${{ secrets.MAVEN_GPG_KEY }}
+          GPG_PASS: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: |
+          set -eu
+          [ -n "$CENTRAL_USER" ] && [ -n "$GPG_KEY" ] || { echo "::error::Maven Central secrets are not set (see the setup comment in release.yml)"; exit 1; }
+          v=$(sed -n 's/.*String VERSION = "\(.*\)".*/\1/p' sdk/java/src/prioby/Agent.java)
+          path=io/github/kalyanchowdary2000/prioby/$v
+          if curl -sfI "https://repo1.maven.org/maven2/$path/prioby-$v.pom" >/dev/null; then echo "prioby $v is already on Maven Central"; exit 0; fi
+          d=$RUNNER_TEMP/bundle/$path && mkdir -p "$d"
+          cp sdk/java/build/prioby.jar "$d/prioby-$v.jar"
+          jar --create --file "$d/prioby-$v-sources.jar" -C sdk/java/src .
+          javadoc -quiet -Xdoclint:none -d "$RUNNER_TEMP/javadoc" -sourcepath sdk/java/src prioby
+          jar --create --file "$d/prioby-$v-javadoc.jar" -C "$RUNNER_TEMP/javadoc" .
+          cat > "$d/prioby-$v.pom" <<POM
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>io.github.kalyanchowdary2000</groupId>
+            <artifactId>prioby</artifactId>
+            <version>$v</version>
+            <name>prioby</name>
+            <description>Prioby SDK for Java: HttpClient waits and allocations from in-process JFR, sent to Parca. Load with -javaagent.</description>
+            <url>https://github.com/kalyanChowdary2000/prioby-profiler</url>
+            <licenses><license><name>Apache-2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0</url></license></licenses>
+            <developers><developer><id>kalyanChowdary2000</id><url>https://github.com/kalyanChowdary2000</url></developer></developers>
+            <scm><url>https://github.com/kalyanChowdary2000/prioby-profiler</url><connection>scm:git:https://github.com/kalyanChowdary2000/prioby-profiler.git</connection></scm>
+          </project>
+          POM
+          printf '%s\n' "$GPG_KEY" | gpg --batch --import
+          for f in "$d"/*; do
+            gpg --batch --pinentry-mode loopback --passphrase "$GPG_PASS" --armor --detach-sign "$f"
+            md5sum "$f" | cut -d' ' -f1 > "$f.md5"
+            sha1sum "$f" | cut -d' ' -f1 > "$f.sha1"
+          done
+          (cd "$RUNNER_TEMP/bundle" && zip -qr "$RUNNER_TEMP/bundle.zip" .)
+          curl -sS --fail-with-body -X POST -H "Authorization: Bearer $(printf '%s:%s' "$CENTRAL_USER" "$CENTRAL_PASS" | base64 -w0)" \
+            -F "bundle=@$RUNNER_TEMP/bundle.zip" "https://central.sonatype.com/api/v1/publisher/upload?publishingType=AUTOMATIC&name=prioby-$v"

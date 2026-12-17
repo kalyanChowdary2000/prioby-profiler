@@ -1,11 +1,15 @@
 [project]
-name = "prioby"  # placeholder: name and registry are decided in P20 (docs/sdk/spec.md §2)
+name = "prioby"
 version = "0.1.0"
 description = "Prioby SDK for Python: names the coroutine behind asyncpg, psycopg, aiohttp and httpx waits and live memory, sent to Parca"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"  # co_qualname
 dependencies = []
+
+[project.urls]
+Source = "https://github.com/kalyanChowdary2000/prioby-profiler"
+Documentation = "https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/docs/sdk/python.md"
 
 [project.scripts]
 prioby-run = "prioby.__main__:main"  # same as python -m prioby

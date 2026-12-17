@@ -1,13 +1,13 @@
 # Changelog
 
-## v1.0.0 — not released yet
+## v1.0.0 — 2026-12-17
 
 - **The Prioby page** (`ui/`, image `prioby-ui`, http://localhost:7171 with the Compose file): apps with their database, network and disk waits; one app's functions with calls and time per call, and per function its calls and time per call over time, callers, callees, file and lines; Explore: any profile type, label filters, a chart split by a label, and a flame graph with zoom and search; compare two builds with the gate of `compare.mjs` and a flame graph of the change; SDK data; each host's collector status and checks ([docs/ui.md](docs/ui.md)). Reads Parca's query API; Parca is not changed. You no longer need Parca's own page: the docs, the Compose file and the manifests do not link to it, and `PARCA_LINK` is gone.
 - Collector `-metrics` also serves `/status` (JSON: version, node, start-up checks, write counters) for the page.
 - **Renamed profile types:** `fireweave_net` → `prioby_net`, `fireweave_fsync` → `prioby_fsync`, `fireweave_ping` → `prioby_ping`. Data written before keeps the old names ([upgrade](docs/upgrade.md)).
 - Moved: `compare.mjs` to `tools/compare/`; plan, implementation log, NOTES and release readiness to `docs/project/`; the SDK spec to `docs/sdk/spec.md`.
 - End-to-end test on one Docker host, 15 scenarios ([tests/e2e/](tests/e2e/README.md)); link check and UI tests in CI.
-- Opt-in SDKs for Node and Bun, Python, Ruby, Java and .NET (`sdk/`, [docs/sdk/](docs/sdk/README.md)): the function behind async DB and HTTP calls (`prioby_async`) and memory by stack (`prioby_memory`). Off unless `PRIOBY_SDK_ENABLED=1`. Not published to package registries yet.
+- Opt-in SDKs for Node and Bun, Python, Ruby, Java and .NET (`sdk/`, [docs/sdk/](docs/sdk/README.md)): the function behind async DB and HTTP calls (`prioby_async`) and memory by stack (`prioby_memory`). Off unless `PRIOBY_SDK_ENABLED=1`. Version 0.1.0, named `prioby` on npm, PyPI and RubyGems, `Prioby` on NuGet, `io.github.kalyanchowdary2000:prioby` on Maven Central.
 - Lab judge scores the SDKs; results page has an SDK table with the cost per language.
 - One-command install (`deploy/compose.yml`): the stock agent, already set up, plus the collector, with an optional Parca server to try it on one machine.
 - `-calls`: counts calls of named native functions (`prioby_calls`, kernel ≥ 6.6). `tools/compare/compare.mjs`: two time windows of one app, per function (CPU, waits per call, CPU per call). Agent labels `container_id` and `version`.
@@ -17,7 +17,7 @@
 - SDKs: never stop the app; one startup line; fork-safe (gunicorn, Puma); `PRIOBY_TOKEN`, `PRIOBY_SERVICE`; `sdk_version` label; version 0.1.0; Node `http`/`https`, Python `psycopg` async and `httpx`; `python -m prioby -m <module>`.
 - Guides: how to use Prioby (Docker, Kubernetes, plain hosts, SDKs, CI), support, quick start, the Prioby page, numbers, compare, Kubernetes, existing Parca, troubleshooting, upgrade ([docs/](docs/README.md)). CI and release workflows.
 
-## v0.1.0 — not released yet
+## v0.1.0 — not released (its content shipped in v1.0.0)
 
 First release: the eBPF collector next to stock Parca.
 

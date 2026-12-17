@@ -4,7 +4,11 @@
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <PackageId>Prioby</PackageId><!-- placeholder: name and registry are decided in P20 -->
+    <PackageId>Prioby</PackageId>
+    <Description>Prioby SDK for .NET: allocation stacks (prioby_memory) from an in-process EventPipe session, sent to Parca. Load with DOTNET_STARTUP_HOOKS.</Description>
+    <Authors>Prioby</Authors>
+    <RepositoryUrl>https://github.com/kalyanChowdary2000/prioby-profiler</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/docs/sdk/dotnet.md</PackageProjectUrl>
     <Version>0.1.0</Version><!-- also Sdk.Version -->
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
   </PropertyGroup>

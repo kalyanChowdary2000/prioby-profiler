@@ -13,7 +13,7 @@ The collector names waits from the kernel. Two things are not visible from the k
 
 Go and Rust have no SDK: their memory comes from their own pprof endpoints, which Parca scrapes.
 
-**Status:** version 0.1.0, not published to any registry yet (package names are placeholders until the owner decides them). Install from this repository. No SDK has a runtime dependency except .NET (two MIT libraries from Microsoft, listed in `sdk/dotnet/THIRD-PARTY-NOTICES.txt`). Each SDK folder has the Apache-2.0 `LICENSE`.
+**Status:** version 0.1.0, named `prioby` on npm, PyPI and RubyGems, `Prioby` on NuGet and `io.github.kalyanchowdary2000:prioby` on Maven Central. The release workflow publishes them; until a registry shows the package, install from this repository. No SDK has a runtime dependency except .NET (two MIT libraries from Microsoft, listed in `sdk/dotnet/THIRD-PARTY-NOTICES.txt`). Each SDK folder has the Apache-2.0 `LICENSE`.
 
 ## Is it on?
 
