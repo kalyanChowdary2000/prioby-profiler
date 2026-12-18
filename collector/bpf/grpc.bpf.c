@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0
-// Go client calls, one uprobe_multi link per executable, at the entry and at each RET instruction of:
-//   kind 0: google.golang.org/grpc.(*ClientConn).Invoke (unary gRPC calls),
-//   kind 1: google.golang.org/grpc.(*clientStream).RecvMsg (one wait for the next message of a stream),
-//   kind 2: net/http.(*Transport).roundTrip (an HTTP request, until the response headers).
-// The cookie is kind << 1 | (1 at a RET). A call is keyed by process and goroutine (the g register), so it
-// is matched although the goroutine may wait and resume on another thread.
-// The stack is taken at the RET, where the frame pointer and return address are the caller's again, as at
-// the entry. It is the kernel's frame-pointer walk (Go keeps frame pointers): the profiler's unwinder cannot
-// be tail-called from a uprobe_multi program (the kernel requires one attach type per program array).
+// Go calls and waits timed per goroutine, one uprobe_multi link per executable. The kinds (grpc.go goFuncs):
+//   0: google.golang.org/grpc.(*ClientConn).Invoke (unary gRPC calls),
+//   1: google.golang.org/grpc.(*clientStream).RecvMsg (one wait for the next message of a stream),
+//   2: net/http.(*Transport).roundTrip (an HTTP request, until the response headers),
+//   3: sync.Mutex and RWMutex waits (the runtime_Semacquire*Mutex* functions the sync package calls to sleep),
+//   4: channel waits: from a call to runtime.gopark inside chansend, chanrecv or selectgo to its return,
+//   5: GC stop-the-world pauses: stopTheWorldWithSema (reason GC) to the return of startTheWorldWithSema.
+// The cookie is kind << 2 | role: ROLE_ENTRY and ROLE_RET (a function's first instruction and each RET), or
+// ROLE_PARK and ROLE_RESUME (a call to gopark and the instruction after it, where the goroutine resumes).
+// A wait is keyed by process, goroutine (the g register) and kind, so it is matched although the goroutine
+// may resume on another thread, and kinds may nest (a mutex wait inside an HTTP request).
+// At a RET the stack is taken where the frame pointer and return address are the caller's again, as at the
+// entry; at a resume, inside the function's own frame. It is the kernel's frame-pointer walk (Go keeps frame
+// pointers): the profiler's unwinder cannot be tail-called from a uprobe_multi program (the kernel requires
+// one attach type per program array).
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
@@ -19,10 +25,19 @@ char LICENSE[] SEC("license") = "GPL";
 #define KIND_INVOKE 0
 #define KIND_RECV 1
 #define KIND_HTTP 2
+#define KIND_GC 5
+#define ROLE_ENTRY 0
+#define ROLE_RET 1
+#define ROLE_PARK 2
+#define ROLE_RESUME 3
+// runtime.stwReason (Go 1.21+): stwGCMarkTerm, stwGCSweepTerm
+#define STW_GC_MARK_TERM 1
+#define STW_GC_SWEEP_TERM 2
 
 struct call_key {
-  __u64 g;
-  __u64 pid; // Go heaps start at the same address in every process: g alone collides
+  __u64 g; // 0 for KIND_GC: one pause at a time per process, begun and ended on system stacks
+  __u32 pid; // Go heaps start at the same address in every process: g alone collides
+  __u32 kind;
 };
 
 struct call_start {
@@ -93,26 +108,36 @@ int go_call(struct pt_regs *ctx)
   __u64 pid_tgid = bpf_get_current_pid_tgid();
   if ((__u32)(pid_tgid >> 32) == self_pid)
     return 0;
-  struct call_key k = {.pid = pid_tgid >> 32};
+  __u64 cookie = bpf_get_attach_cookie(ctx);
+  __u32 kind = cookie >> 2, role = cookie & 3;
+  struct call_key k = {.pid = pid_tgid >> 32, .kind = kind};
 #if defined(__TARGET_ARCH_arm64)
   k.g = ((const struct user_pt_regs *)ctx)->regs[28];
-  __u64 arg1 = ((const struct user_pt_regs *)ctx)->regs[1]; // Go's register ABI: 2nd argument (R1)
+  __u64 arg0 = ((const struct user_pt_regs *)ctx)->regs[0]; // Go's register ABI: 1st argument (R0)
+  __u64 arg1 = ((const struct user_pt_regs *)ctx)->regs[1]; // 2nd argument (R1)
 #else
   k.g = ctx->r14;
-  __u64 arg1 = ctx->bx; // Go's register ABI: 2nd argument (RBX)
+  __u64 arg0 = ctx->ax; // Go's register ABI: 1st argument (RAX)
+  __u64 arg1 = ctx->bx; // 2nd argument (RBX)
 #endif
-  __u64 now    = bpf_ktime_get_ns();
-  __u64 cookie = bpf_get_attach_cookie(ctx);
-  __u32 kind   = cookie >> 1;
+  if (kind == KIND_GC) {
+    k.g = 0;
+    // stopTheWorldWithSema(reason stwReason): other reasons (ReadMemStats, goroutine profiles) are not GC
+    if (role == ROLE_ENTRY && (__u8)arg0 != STW_GC_MARK_TERM && (__u8)arg0 != STW_GC_SWEEP_TERM)
+      return 0;
+  }
+  __u64 now = bpf_ktime_get_ns();
   struct call_start *s = bpf_map_lookup_elem(&calls, &k);
 
-  if (!(cookie & 1)) { // entry
-    if (s) {
-      // Entered again within 1 ms on the same goroutine: the stack grew (morestack) and the function restarted,
-      // same call. An older entry is a call that never returned (a panic): replaced.
-      if (s->kind == kind && now - s->ns < 1000000)
-        return 0;
-      if (s->kind == KIND_INVOKE && kind == KIND_RECV) // the unary call's own RecvMsg: timed as the call
+  if (role == ROLE_ENTRY || role == ROLE_PARK) {
+    // Entered again within 1 ms on the same goroutine: the stack grew (morestack) and the function restarted,
+    // same call. An older entry is a call that never returned (a panic): replaced.
+    if (s && now - s->ns < 1000000)
+      return 0;
+    if (kind == KIND_RECV) { // the unary call's own RecvMsg: timed as the call
+      struct call_key ik = k;
+      ik.kind = KIND_INVOKE;
+      if (bpf_map_lookup_elem(&calls, &ik))
         return 0;
     }
     struct call_start v = {.ns = now, .arg = arg1, .kind = kind};
@@ -120,7 +145,7 @@ int go_call(struct pt_regs *ctx)
     return 0;
   }
 
-  if (!s || s->kind != kind) // a RET: the call is over
+  if (!s) // a RET or a resume: the call or wait is over
     return 0;
   __u64 began = s->ns, req = s->arg;
   bpf_map_delete_elem(&calls, &k);
@@ -133,7 +158,20 @@ int go_call(struct pt_regs *ctx)
   c->kind     = kind;
   c->host_len = 0;
   __builtin_memset(c->scheme, 0, sizeof(c->scheme)); // shorter schemes than the last call's
-  // The frame-pointer walk gives the probed function and then the caller's caller: the caller is only in the
+  if (kind == KIND_GC) { // no stack: a pause stops every goroutine
+    c->n = 0;
+    bpf_ringbuf_output(&events, c, __builtin_offsetof(struct call, ip), 0);
+    return 0;
+  }
+  if (role == ROLE_RESUME) { // inside the function's frame: the walk has every frame
+    long b = bpf_get_stack(ctx, c->ip, sizeof(c->ip) - sizeof(c->ip[0]), BPF_F_USER_STACK);
+    if (b < (long)sizeof(__u64))
+      return 0;
+    c->n = b / sizeof(__u64);
+    bpf_ringbuf_output(&events, c, __builtin_offsetof(struct call, ip) + (c->n & (MAX_FRAMES - 1)) * sizeof(c->ip[0]), 0);
+    return 0;
+  }
+  // At a RET the frame-pointer walk gives the probed function and then the caller's caller: the caller is only in the
   // return address (LR on arm64, the top of the stack on amd64), so it is put in by hand.
   long b = bpf_get_stack(ctx, &c->ip[1], sizeof(c->ip) - sizeof(c->ip[0]), BPF_F_USER_STACK);
   if (b < (long)sizeof(__u64))

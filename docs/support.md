@@ -15,6 +15,7 @@ Without Compose: `docker run --rm --pid host --cgroupns host --cap-add BPF --cap
 | OS | Linux | Linux 7.0 (Docker Desktop's VM on a Mac) |
 | Kernel | 5.10 or newer, with BTF (`ls /sys/kernel/btf/vmlinux` lists a file) | 7.0 |
 | Call counting (`-calls`) | 6.6 or newer (`uprobe_multi`); on older kernels prioby runs without it | 7.0 |
+| Go waits per goroutine: `sync.Mutex`/`RWMutex` (`-lock`), channels (`-chan`), GC pauses (`-gc`) | 6.6 or newer (`uprobe_multi`), as Go client calls; on older kernels prioby logs a line and runs without them. GC pauses need Go 1.21+ | 7.0, Go 1.26, arm64 |
 | Connect and DNS timing (`-net`) | kprobes on `tcp_v4_connect`, `tcp_v6_connect`, `tcp_set_state`, `udp_sendmsg`, `udpv6_sendmsg`, `udp_recvmsg`, `udpv6_recvmsg`, `sk_common_release` (all in 5.10). If one cannot attach, prioby logs it and runs without that kind | 7.0 |
 | Lock waits, file reads and writes, run-queue delay (`-lock`, `-fileio`, `-runq`) | 5.10 or newer. `futex_waitv` and leaving out waits that StackExchange.Redis's writer thread ends need 5.16 (without them prioby logs a line and runs on); `readv`/`writev` are timed where the kernel kept `vfs_readv`/`vfs_writev` as functions | 7.0 only |
 | CPU | arm64 or x86_64 | arm64. x86_64 builds but has not been run on a real host yet |
@@ -59,7 +60,17 @@ TCP rounds carry no `proto` label. Functions the compiler inlined, gRPC over a c
 
 Network waits also cover TCP connects, DNS lookups and calls that get no reply, each marked by a label ([numbers](numbers.md#kinds-and-failed-calls)). Go's DNS shows under its resolver goroutine (`net.dnsPacketRoundTrip`), not the function that dialled. A process's first network calls after it starts, or after it loads a library (glibc loads its DNS code on the first lookup), can be missed while the profiler reads its code: 197 of 200 lookups were timed in a long-running process, about 1 in 10 in a process that lived a few milliseconds.
 
-Lock waits, file reads and writes and run-queue delay (`-lock`, `-fileio`, `-runq`, off by default: [overhead](numbers.md#overhead)) are timed in the kernel for every language, and named like `fsync`. Measured: Go file reads named (98% of the time, every call), Ruby `Mutex` waits named (97%), run-queue time 94% of the kernel's own count. Go's `sync.Mutex` and channel waits are not seen (Go parks the goroutine, not the thread), and Python lock waits kept native frames only in our test ([numbers](numbers.md#what-a-call-is)). Java, .NET, Rust, C and Node.js were not tested for these three.
+Lock waits, file reads and writes and run-queue delay (`-lock`, `-fileio`, `-runq`, off by default: [overhead](numbers.md#overhead)) are timed in the kernel for every language, and named like `fsync`. Measured: Go file reads named (98% of the time, every call), Ruby `Mutex` waits named (97%), Python `threading.Lock` named on glibc images, run-queue time 94% of the kernel's own count. Python on Alpine (musl) keeps native frames only: musl has no unwind tables. The futex waits of Go's idle runtime threads are dropped (they were 87% of all lock time on the demo host). Java, .NET, Rust, C and Node.js were not tested for these three, and their idle thread pools still count as lock waits ([numbers](numbers.md#what-a-call-is)).
+
+**Go waits, per goroutine** (kernel 6.6+, the same probes and Go versions as the client calls above). Go parks a goroutine, not its thread, so its waits make no futex wait; Prioby times them in the Go runtime instead, under the waiting goroutine's stack:
+
+| Flag | Profile type | Label | One wait is | Measured (Go 1.26 test program) |
+|---|---|---|---|---|
+| `-lock` | `prioby_lock` | `lock="go-mutex"` (futex waits: `lock="futex"`) | a goroutine asleep in `sync.Mutex.Lock`, `RWMutex.Lock` or `RWMutex.RLock` | 99.8% of the program's own time, every wait |
+| `-chan` (off by default) | `prioby_chan` | | a goroutine blocked in a channel send, receive or `select` | 99.96 to 100% per function |
+| `-gc` (off by default) | `prioby_gc` | | one GC stop-the-world pause of the process (two per GC cycle), frame `[GC stop-the-world]` | every pause; +13 to 16% over `GODEBUG=gctrace=1` at 40 to 70 GCs a second (about 5 to 10 µs per pause) |
+
+`prioby_chan` holds idle time too: workers waiting for jobs, tickers and `select` loops wait whenever there is nothing to do, and that usually dominates ([numbers](numbers.md#what-a-call-is)). `sync.WaitGroup`, `sync.Cond` and `time.Sleep` are not timed.
 
 CPU by function comes from the stock Parca agent in every language. Call counts (`-calls`) work for compiled code only: Go, Rust, C, C++, and only for functions the compiler did not inline. The SDKs: [docs/sdk/](sdk/README.md).
 
