@@ -11,7 +11,7 @@ The eBPF collector (L1) names the function behind a wait when the waiting thread
 
 An SDK is an opt-in library, loaded with one line, that reports exactly these three things. Nothing else.
 
-**Must not duplicate the eBPF-only signals** (plan §3.3): fsync timing and counts, wait cause from the kernel stack, DB/network time per port (`prioby_net`), CPU names for native code. An SDK never times a socket or a disk write itself.
+**Must not duplicate the eBPF-only signals** (plan §3.3): fsync timing and counts, wait cause from the kernel stack, DB/network time per port (`prioby_net`), CPU names for native code. An SDK never times a socket or a disk write itself. (The Java SDK's JDBC timing reads JFR's own `jdk.SocketRead` events, kept only when a `java.sql.Statement` `execute*` method is on the stack: the runtime times the read, the SDK attributes it to the query's caller.)
 
 ## 2. Activation
 
@@ -29,7 +29,7 @@ An SDK is an opt-in library, loaded with one line, that reports exactly these th
 
 Package names are placeholders; names and registries are decided in P20.
 
-- Configuration (environment only): `PRIOBY_SERVER` (Parca base URL, default `http://parca:7070`), `PRIOBY_FLUSH` (seconds, default 10), `PRIOBY_VERSION` (the app's build version, see §5), `PRIOBY_SERVICE` (the `service` label), `PRIOBY_TOKEN` (sent as `Authorization: Bearer <token>`).
+- Configuration (environment only): `PRIOBY_SERVER` (Parca base URL, default `http://parca:7070`), `PRIOBY_FLUSH` (seconds, default 10), `PRIOBY_VERSION` (the app's build version, see §5), `PRIOBY_SERVICE` (the `service` label), `PRIOBY_TOKEN` (sent as `Authorization: Bearer <token>`), `PRIOBY_COUNT` (function names to count, §6).
 - **Never stops the app.** Every failure of the SDK (start, a hook on an unexpected library version, stack capture, upload) is caught and logged to stderr; the app keeps running. Uploads time out after 10 s and are not retried; a finished program waits at most 10 s for the last one.
 - **One startup line** on stderr, naming the server, the hooks that attached and whether memory is on, e.g. `prioby: sdk 0.1.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https; memory: on`.
 - **Forking servers** (gunicorn, Puma cluster): each child process starts its own upload thread (Python `os.register_at_fork`, Ruby `Process._fork`).
@@ -54,7 +54,7 @@ All new types use `prioby_*` (plan §0). Sample types follow the collector: a va
 |---|---|---|---|
 | `prioby_async` | `async_wait/nanoseconds`, `calls/count` | the **initiating** function's stack, captured when the async call starts | time from start of the call to its completion |
 | `prioby_memory` | per runtime: `alloc_space/bytes` and/or `inuse_space/bytes` | allocation stack | bytes |
-| `prioby_calls` | `calls/count` | the function's stack | number of calls (only for functions the user lists, §6) |
+| `prioby_calls` | `calls/count`; from an SDK also `call_time/nanoseconds` | the function's stack (the function is the leaf) | number of calls (only for functions the user lists, §6); the SDK's `call_time` is the time from the call to its return, or to its promise or coroutine finishing |
 
 ## 5. Labels
 
@@ -66,10 +66,11 @@ All new types use `prioby_*` (plan §0). Sample types follow the collector: a va
 | `container_id` | from `/proc/self/cgroup`, same parsing as the collector; empty outside containers |
 | `version` | `PRIOBY_VERSION` if set; the clean source for comparing builds (plan §5.4) |
 | `kind` | `prioby_async` only: `db`, `http` or `grpc` (from the hooked client library) |
+| `operation` | `prioby_async` `kind="db"` only, where the SDK sees the statement (Node, Python): `SELECT orders` (SQL: the statement's first word in capitals, and the table after `FROM`, `INTO` or `UPDATE`, quotes removed, at most 80 characters), `GET` (Redis command), `orders.find` (MongoDB collection and command). Never values or parameters. Bounded: the first 50 different values in a process get their own label, every later one is `other`. Missing when the statement is not text (a prepared-statement object, a connect) |
 | `service` | `PRIOBY_SERVICE` if set |
 | `sdk_version` | the SDK's own version (0.1.0) |
 
-No user-supplied free-form labels in v1 (cardinality).
+No user-supplied free-form labels in v1 (cardinality). `operation` is derived, not free-form, and capped at 51 values per process (50 and `other`).
 
 ## 6. What each SDK hooks
 
@@ -85,8 +86,10 @@ No user-supplied free-form labels in v1 (cardinality).
 | Java | JFR `jdk.ObjectAllocationSample` | `alloc_space` (delta) | allocation rate, not live bytes |
 | .NET | EventPipe GC `AllocationTick` via TraceEvent `TraceLog` | `alloc_space` (delta) | needs two MIT dependencies; no line numbers |
 
-- **What async each SDK hooks, as built:** Node/Bun `pg`, `fetch`; Python `asyncpg`, `aiohttp`; Ruby `pg`, `Net::HTTP`; Java `HttpClient.send` (from JFR `jdk.ThreadPark`, no wrapping); .NET none (the collector names .NET async waits).
-- **Call counts:** opt-in list of function names (`PRIOBY_COUNT=fn1,fn2`); counted by wrapping those functions. Off by default. **Not built (2026-12-16):** wrapping a function by name needs a way into the module that defines it, which the lab apps do not give (functions private to a Node ES module or to the running `__main__` module), and Java and .NET would need bytecode changes. Open for the owner: drop from v1.0, or design it per runtime.
+- **What async each SDK hooks, as built:** Node/Bun `pg`, `mysql2`, `ioredis`, `mongodb`, `fetch`, `http`/`https`, `@grpc/grpc-js` unary; Python `asyncpg`, `psycopg` (async), `aiohttp`, `httpx` (async), `grpcio` unary; Ruby `pg`, `Net::HTTP`; Java `HttpClient.send` (from JFR `jdk.ThreadPark`) and JDBC `Statement.execute*` (from JFR `jdk.SocketRead`), no wrapping; .NET none (the collector names .NET async waits).
+- **Call counts:** opt-in list of function names (`PRIOBY_COUNT=fn1,fn2`), off by default; `prioby_calls` with `calls/count` and `call_time/nanoseconds`, one sample per stack of the counted function (§4). Built in Node and Python (2026-12-18); Ruby, Java and .NET not (Java and .NET would need bytecode changes). How each finds a function by name without the module exporting it:
+  - **Node:** each of the app's own files (not `node_modules`), CommonJS and ES modules, gets `NAME = timed(NAME)` put at the start of line 1 when it declares `function NAME(` at the start of a line. Declared functions exist before a file's first line runs, so every caller and every route registered with the function gets the timed one. Arrow functions in `const`, methods and nested functions are not reached. Not under Bun.
+  - **Python (3.12+):** `sys.monitoring` reports the start of every function once and is switched off for each function whose `co_qualname` (`Repo.save`) or `co_name` (`save`) is not listed; `__main__` and private functions are reached. Python 3.11: not available.
 
 ## 7. Build or reuse (B12)
 
@@ -100,7 +103,7 @@ Evidence, checked 2026-12-16 on the lab apps:
 | Memory, .NET | EventPipe allocation events | MIT (runtime) | Convert → pprof |
 | Memory, Ruby | `ObjectSpace` allocation tracing | Ruby | Convert → pprof |
 | Async attribution | none found that reports the initiating function's stack | — | **Build** |
-| Call counts | none | — | **Build** |
+| Call counts | none | — | **Built** in Node and Python (§6) |
 | Transport | Pyroscope SDKs push to Pyroscope's own ingest API, which Parca does not have (§3) | — | **Build** (small: §3) |
 
 **Proposed B12 decision:** build the SDKs; reuse only each runtime's heap profiler for memory. Record as a decision in plan §7 after review. The SDKs were built this way; `@datadog/pprof` was not needed (Node's own `node:inspector` heap sampling was enough).

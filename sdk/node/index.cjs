@@ -1,13 +1,15 @@
 'use strict'
 // Prioby SDK for Node (docs/sdk/spec.md).
 // Load with `node --require @prioby/sdk app.js`, or `bun --preload @prioby/sdk app.ts` (no memory under Bun). Does nothing unless PRIOBY_SDK_ENABLED=1.
-// Reports prioby_async: for each async DB (pg), HTTP (fetch, http/https.request) or unary gRPC (@grpc/grpc-js) call, the
-// stack of the function that STARTED it and the time until it completed, sent to Parca's WriteRaw like the collector does.
-// Also reports prioby_memory: live heap bytes by allocation stack, from V8's sampling heap profiler (in-process inspector).
+// Reports prioby_async: for each async DB (pg, mysql2, ioredis, mongodb), HTTP (fetch, http/https.request) or unary gRPC
+// (@grpc/grpc-js) call, the stack of the function that STARTED it and the time until it completed, sent to Parca's WriteRaw
+// like the collector does. DB calls also carry a bounded `operation` label ("SELECT orders", "GET", "orders.find").
+// Also reports prioby_memory: live heap bytes by allocation stack, from V8's sampling heap profiler (in-process inspector),
+// and, with PRIOBY_COUNT, prioby_calls: calls and time of the app functions named there.
 // Never stops the app: every failure of the SDK is caught and logged (at most once a minute).
-// shortcut: hooks pg, fetch, http/https and grpc-js unary calls only (no mysql2, ioredis, mongodb, gRPC streams); no call
-// counts yet (spec §6).
+// shortcut: no gRPC streams, Prisma or undici.request; PRIOBY_COUNT reaches top-level function declarations only.
 const VERSION = '0.1.0'
+const OPS_MAX = 50 // operation labels per process (cardinality)
 if (process.env.PRIOBY_SDK_ENABLED === '1') {
   try { start() } catch (e) { console.error(`prioby: not started: ${e?.message}`) }
 }
@@ -21,7 +23,8 @@ function start() {
   if (process.env.PRIOBY_TOKEN) headers.authorization = `Bearer ${process.env.PRIOBY_TOKEN}`
   const inside = new AsyncLocalStorage() // set while a recorded call runs: its inner calls are not recorded again
   const origFetch = globalThis.fetch
-  let agg = new Map() // kind \0 stack key -> { kind, frames, ns, n }
+  let agg = new Map() // kind \0 operation \0 stack key -> { kind, op, frames, ns, n }
+  const ops = new Set() // operation labels used so far: the first OPS_MAX get their own, later ones are "other" (cardinality)
   let since = Date.now()
   let uploading = false // one upload at a time: an upload in flight keeps Node running, so they must not chain
 
@@ -37,26 +40,37 @@ function start() {
     } catch (e) { warn(`stack: ${e?.message}`); return null } finally { Error.prepareStackTrace = prep; Error.stackTraceLimit = limit }
   }
 
-  function add(kind, frames, t0) {
+  function add(kind, frames, t0, op = '') {
     try {
       const ns = Number(process.hrtime.bigint() - t0)
-      const key = kind + '\0' + frames.map((f) => `${f.fn}|${f.file}|${f.line}`).join('\n')
-      const e = agg.get(key) || agg.set(key, { kind, frames, ns: 0, n: 0 }).get(key)
+      const key = kind + '\0' + op + '\0' + frames.map((f) => `${f.fn}|${f.file}|${f.line}`).join('\n')
+      const e = agg.get(key) || agg.set(key, { kind, op, frames, ns: 0, n: 0 }).get(key)
       e.ns += ns
       e.n++
     } catch (e) { warn(`record: ${e?.message}`) }
   }
 
-  function wrap(kind, fn) {
+  function operation(opOf, args) {
+    try {
+      const op = opOf(args)
+      return !op ? '' : ops.has(op) || (ops.size < OPS_MAX && ops.add(op)) ? op : 'other'
+    } catch (e) { warn(`operation: ${e?.message}`); return '' }
+  }
+
+  function wrap(kind, fn, opOf) {
     return function prioby(...args) {
       const frames = inside.getStore() ? null : capture()
       if (!frames) return fn.apply(this, args)
+      const op = opOf ? operation(opOf, args) : ''
       const t0 = process.hrtime.bigint()
+      const done = () => add(kind, frames, t0, op)
       const cb = typeof args.at(-1) === 'function' ? args.length - 1 : -1
-      if (cb >= 0) { const orig = args[cb]; args[cb] = function (...a) { add(kind, frames, t0); return orig.apply(this, a) } }
+      // the app's callback runs outside the recorded call, so the calls it makes are recorded too
+      if (cb >= 0) { const orig = args[cb]; args[cb] = function (...a) { done(); return inside.run(false, () => orig.apply(this, a)) } }
       let r
-      try { r = inside.run(true, () => fn.apply(this, args)) } catch (e) { add(kind, frames, t0); throw e }
-      if (cb < 0 && r && typeof r.then === 'function') r.then(() => add(kind, frames, t0), () => add(kind, frames, t0))
+      try { r = inside.run(true, () => fn.apply(this, args)) } catch (e) { done(); throw e }
+      // an emitter (mysql2 or pg query without a callback) ends with 'end'; mysql2's has a then() that throws
+      if (cb < 0 && r) typeof r.once === 'function' ? r.once('end', done) : typeof r.then === 'function' && r.then(done, done)
       return r
     }
   }
@@ -77,9 +91,41 @@ function start() {
   const hooks = []
   try {
     const pg = require(require.resolve('pg', { paths: [process.cwd()] })) // the app's own copy, shared with its ESM import
-    for (const C of [pg.Pool, pg.Client]) if (C?.prototype?.query) C.prototype.query = wrap('db', C.prototype.query)
+    for (const C of [pg.Pool, pg.Client]) if (C?.prototype?.query) C.prototype.query = wrap('db', C.prototype.query, sqlOf)
     hooks.push('pg')
   } catch { /* app does not use pg */ }
+  try {
+    // callback API; mysql2/promise calls these with a callback too. A pool's own call on its connection runs inside the
+    // pool's recorded call and is not counted again.
+    const my = require(require.resolve('mysql2', { paths: [process.cwd()] }))
+    for (const C of [my.Connection, my.Pool]) for (const m of ['query', 'execute']) if (C?.prototype?.[m]) C.prototype[m] = wrap('db', C.prototype[m], sqlOf)
+    hooks.push('mysql2')
+  } catch { /* app does not use mysql2 */ }
+  try {
+    const R = require(require.resolve('ioredis', { paths: [process.cwd()] }))
+    const sent = new WeakSet() // a command sent again (offline queue at connect, cluster redirect) is timed once, from its first send
+    for (const C of [R, R.Cluster]) {
+      const send = C?.prototype?.sendCommand
+      if (!send) continue
+      const timed = wrap('db', send, (a) => String(a[0]?.name || '').toUpperCase())
+      C.prototype.sendCommand = function (command, ...rest) {
+        if (!command || typeof command !== 'object' || sent.has(command)) return send.call(this, command, ...rest)
+        sent.add(command)
+        return timed.call(this, command, ...rest)
+      }
+    }
+    hooks.push('ioredis')
+  } catch { /* app does not use ioredis */ }
+  try {
+    // every Collection, Db and cursor call goes through executeOperation, read from the module object at each call
+    const eo = require(require('node:path').join(require.resolve('mongodb', { paths: [process.cwd()] }), '../operations/execute_operation.js'))
+    eo.executeOperation = wrap('db', eo.executeOperation, ([, o]) => {
+      const n = o.commandName || o.constructor.name.replace(/Operation$/, '').replace(/^./, (c) => c.toLowerCase())
+      const c = o.ns?.collection
+      return c && c !== '$cmd' ? `${c}.${n}` : n
+    })
+    hooks.push('mongodb')
+  } catch { /* app does not use mongodb */ }
   try {
     // Generated clients call a copy of Client.prototype.makeUnaryRequest taken when grpc-js loaded, so the unary
     // methods of each client class are wrapped where the classes are made (make-client: plain, writable exports).
@@ -109,6 +155,53 @@ function start() {
     } catch (e) { warn(`${name}: ${e?.message}`) }
   }
   try { require('node:module').syncBuiltinESMExports() } catch { /* Bun: ESM imports read the same objects */ } // `import { request } from 'node:http'`
+
+  // PRIOBY_COUNT=fn1,fn2: calls and time of the app's own functions with these names (spec §6). Each of the app's files
+  // (not node_modules) gets, for a declaration `function NAME(` at the start of a line, `NAME = timed(NAME)` put in
+  // front of its first line: declared functions exist before a file's first line runs, so every caller, and every
+  // route registered with the function, gets the timed one. Same line numbers: the text goes on line 1.
+  const countNames = (process.env.PRIOBY_COUNT || '').split(',').map((s) => s.trim()).filter((s) => /^[A-Za-z_$][\w$]*$/.test(s))
+  if (countNames.length && process.versions.bun) console.error('prioby: PRIOBY_COUNT is not available under Bun') // Bun loads files without these hooks
+  else if (countNames.length) {
+    try {
+      globalThis[Symbol.for('prioby.count')] = (fn, name, file, line) => counted(fn, { fn: name, file, line })
+      const M = require('node:module')
+      const compile = M.prototype._compile // CommonJS
+      M.prototype._compile = function (content, filename, ...rest) {
+        try { if (!filename.includes('node_modules')) content = countSrc(content, filename, countNames) } catch (e) { warn(`count: ${e?.message}`) }
+        return compile.call(this, content, filename, ...rest)
+      }
+      const esm = (url, src) => url.startsWith('file:') && !url.includes('/node_modules/') ? countSrc(typeof src === 'string' ? src : new TextDecoder().decode(src), url, countNames) : src
+      if (M.registerHooks) { // ES modules, in this thread (Node >= 22.15)
+        M.registerHooks({ load(url, ctx, next) { const r = next(url, ctx); return r.format === 'module' ? { ...r, source: esm(url, r.source) } : r } })
+      } else { // Node 20, 22.0-22.14: hooks run in a loader thread, so it gets its own copy of countSrc
+        M.register('data:text/javascript,' + encodeURIComponent(`let names; export function initialize(d) { names = d }
+          ${countSrc}
+          export async function load(url, ctx, next) { const r = await next(url, ctx)
+            if (r.format !== 'module' || !url.startsWith('file:') || url.includes('/node_modules/')) return r
+            return { ...r, source: countSrc(typeof r.source === 'string' ? r.source : new TextDecoder().decode(r.source), url, names) } }`), { data: countNames })
+      }
+      hooks.push(`count ${countNames.join(' ')}`)
+    } catch (e) { warn(`count: ${e?.message}`) }
+  }
+
+  function counted(fn, self) {
+    const call = (that, args, nt) => nt ? Reflect.construct(fn, args, nt) : fn.apply(that, args)
+    const w = function (...args) {
+      const frames = capture()
+      if (!frames) return call(this, args, new.target)
+      frames.unshift(self) // the stack is the caller's: the counted function is its leaf
+      const t0 = process.hrtime.bigint()
+      let r
+      try { r = call(this, args, new.target) } catch (e) { add('call', frames, t0); throw e }
+      // a new promise, not a handler on the app's: a rejection the app does not handle stays unhandled
+      if (r && typeof r.then === 'function') return r.then((v) => { add('call', frames, t0); return v }, (e) => { add('call', frames, t0); throw e })
+      add('call', frames, t0)
+      return r
+    }
+    Object.defineProperties(w, { length: { value: fn.length }, name: { value: fn.name } }) // Express reads length (error handlers)
+    return w
+  }
 
   const comm = read('/proc/self/comm').trim() || 'node'
   // cgroup v2 with a private namespace hides the id in /proc/self/cgroup; Docker's /etc/hostname mount still names it
@@ -159,10 +252,11 @@ function start() {
     try {
       const data = agg, start = since
       agg = new Map(); since = Date.now()
-      const byKind = {}
-      for (const e of data.values()) (byKind[e.kind] ||= []).push({ frames: e.frames, values: [Math.round(e.ns), e.n] })
-      const out = Object.entries(byKind).map(([kind, cells]) =>
-        series('prioby_async', { kind }, { types: [['async_wait', 'nanoseconds'], ['calls', 'count']], period: ['calls', 'count'], cells, startMs: start, durMs: Date.now() - start }))
+      const groups = {} // one series per kind and operation
+      for (const e of data.values()) (groups[e.kind + '\0' + e.op] ||= { kind: e.kind, op: e.op, cells: [] }).cells.push({ frames: e.frames, values: [Math.round(e.ns), e.n] })
+      const out = Object.values(groups).map(({ kind, op, cells }) => kind === 'call'
+        ? series('prioby_calls', {}, { types: [['call_time', 'nanoseconds'], ['calls', 'count']], period: ['calls', 'count'], cells, startMs: start, durMs: Date.now() - start })
+        : series('prioby_async', op ? { kind, operation: op } : { kind }, { types: [['async_wait', 'nanoseconds'], ['calls', 'count']], period: ['calls', 'count'], cells, startMs: start, durMs: Date.now() - start }))
       const mem = heapCells()
       // duration 0: Parca stores it as a snapshot (gauge), not a delta (upstream/parca pkg/parcacol/querier.go)
       if (mem.length) out.push(series('prioby_memory', {}, { types: [['inuse_space', 'bytes']], period: ['space', 'bytes'], cells: mem, startMs: Date.now(), durMs: 0 }))
@@ -171,6 +265,30 @@ function start() {
       if (!r.ok) warn(`writeraw: ${r.status} ${(await r.text()).slice(0, 200)}`)
     } catch (e) { warn(`writeraw: ${e?.message}`) } finally { uploading = false } // drop the batch; never block the app
   }
+}
+
+function sqlOf(args) { return sqlOp(args[0]) }
+
+// "SELECT orders": the statement's first word and the table after FROM, INTO or UPDATE. No values: no data leaves.
+function sqlOp(q) {
+  const s = typeof q === 'string' ? q : q?.text ?? q?.sql // pg { text }, mysql2 { sql } or its Query
+  const m = typeof s === 'string' && /^(?:\s|--[^\n]*\n?|\/\*[\s\S]*?\*\/)*([A-Za-z]+)/.exec(s)
+  if (!m) return ''
+  const verb = m[1].toUpperCase(), rest = s.slice(m[0].length), name = '([\\w$."`[\\]]+)'
+  const re = { SELECT: `\\bFROM\\s+${name}`, DELETE: `\\bFROM\\s+${name}`, INSERT: `\\bINTO\\s+${name}`, REPLACE: `\\bINTO\\s+${name}`, UPDATE: `^\\s*(?:ONLY\\s+)?${name}` }[verb]
+  const t = re && new RegExp(re, 'i').exec(rest)
+  return (t ? `${verb} ${t[1].replace(/["`[\]]/g, '')}` : verb).slice(0, 80)
+}
+
+// PRIOBY_COUNT: the text put on line 1 of a file that declares a listed function at the start of a line. Self-contained:
+// the loader thread gets a copy. 'use strict' and #! stay first.
+function countSrc(src, file, names) {
+  let pre = ''
+  for (const n of names) {
+    const m = new RegExp(`^(?:export\\s+(?:default\\s+)?)?(?:async\\s+)?function\\s*\\*?\\s*${n.replace(/\$/g, '\\$')}\\s*\\(`, 'm').exec(src)
+    if (m) pre += `try{if(typeof ${n}==="function")${n}=globalThis[Symbol.for("prioby.count")](${n},${JSON.stringify(n)},${JSON.stringify(file)},${src.slice(0, m.index).split('\n').length})}catch{}`
+  }
+  return pre ? src.replace(/^(#!.*\n)?((?:\s|\/\/.*|\/\*[\s\S]*?\*\/)*(['"])use strict\3;?)?/, (h) => `${h};${pre}`) : src
 }
 
 function read(p) { try { return require('node:fs').readFileSync(p, 'utf8') } catch { return '' } }
@@ -241,5 +359,113 @@ if (require.main === module) { // self-check: node sdk/node/index.cjs
   assert.ok(r.status === 0 && r.stdout.includes('app ok'), `app stopped: ${r.status} ${r.stderr}`)
   assert.match(r.stderr, /^prioby: sdk 0\.1\.0 on, sending to http:\/\/127\.0\.0\.1:1; hooks: fetch, http, https; memory: on$/m)
   assert.match(r.stderr, /prioby: writeraw: /)
+
+  // hooks, operation labels and PRIOBY_COUNT, against fakes shaped like mysql2 3.27, ioredis 6.2 and mongodb 7.10 and a
+  // local server that takes the uploads
+  assert.strictEqual(sqlOp('/* x */ select a from "public"."orders" where id = $1'), 'SELECT public.orders')
+  assert.strictEqual(sqlOp({ text: 'INSERT INTO items(a) VALUES ($1)' }), 'INSERT items')
+  assert.strictEqual(sqlOp('  UPDATE `carts` SET n = 1'), 'UPDATE carts')
+  assert.strictEqual(sqlOp('BEGIN'), 'BEGIN')
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'prioby-check-'))
+  const files = {
+    'node_modules/mysql2/index.js': `const E = require('node:events')
+      class Connection { query(sql, values, cb) {
+        if (typeof values === 'function') cb = values
+        if (!cb) { const e = new E(); e.then = () => { throw new Error('mysql2: not a promise') }; setTimeout(() => e.emit('end'), 5); return e }
+        setTimeout(() => cb(null, [1]), 5) } }
+      Connection.prototype.execute = Connection.prototype.query
+      class Pool { query(sql, values, cb) { setImmediate(() => new Connection().query(sql, values, cb)) } }
+      Pool.prototype.execute = Pool.prototype.query
+      module.exports = { Connection, Pool }`,
+    'node_modules/mysql2/package.json': '{"main": "index.js", "exports": {".": "./index.js", "./promise": "./promise.js"}}',
+    'node_modules/mysql2/promise.js': `const core = require('./index.js')
+      exports.createConnection = async () => { const c = new core.Connection(); return { query: (s, v) => new Promise((ok, no) => c.query(s, v, (e, r) => e ? no(e) : ok([r]))) } }`,
+    'node_modules/ioredis/index.js': `class Command { constructor(name) { this.name = name; this.promise = new Promise((ok) => { this.resolve = ok }) } }
+      class Redis { // commands sent before the connection is up wait in a queue and are sent again from the connect event
+        constructor() { this.queue = []; setTimeout(() => { this.up = true; for (const c of this.queue) this.sendCommand(c) }, 20) }
+        sendCommand(c) { if (!this.up) this.queue.push(c); else setTimeout(() => c.resolve('OK'), 3); return c.promise }
+        get(k) { return this.sendCommand(new Command('get')) } }
+      module.exports = Redis`,
+    'node_modules/mongodb/package.json': '{"main": "lib/index.js"}',
+    'node_modules/mongodb/lib/operations/execute_operation.js': `exports.executeOperation = async (client, op) => { await new Promise((ok) => setTimeout(ok, 3)); return [] }`,
+    'node_modules/mongodb/lib/index.js': `const eo = require('./operations/execute_operation.js')
+      class FindOperation { constructor(c) { this.ns = { db: 'shop', collection: c } } get commandName() { return 'find' } }
+      class InsertOneOperation { constructor(c) { this.ns = { db: 'shop', collection: c } } }
+      class Collection { constructor(n) { this.n = n }
+        find() { return (0, eo.executeOperation)(null, new FindOperation(this.n)) }
+        async insertOne() { return (0, eo.executeOperation)(null, new InsertOneOperation(this.n)) } }
+      exports.Collection = Collection`,
+    'lib.cjs': `// header
+      'use strict'
+      function priced(n) { return n * 2 }
+      async function slowTotal(n) { await new Promise((ok) => setTimeout(ok, 20)); return n }
+      function onError(err, req, res, next) {}
+      const strict = (function () { return this })() === undefined
+      module.exports = { priced, slowTotal, onError, strict }`,
+    'app.mjs': `import lib from './lib.cjs'
+      import mysql from 'mysql2'
+      import mysqlp from 'mysql2/promise'
+      import Redis from 'ioredis'
+      import { Collection } from 'mongodb'
+      export function shipQuote() { return 1 }
+      if (lib.onError.length !== 4 || !lib.strict) throw new Error('count changed the function')
+      const conn = new mysql.Connection(), pool = new mysql.Pool()
+      function cbOrders() { return new Promise((ok) => conn.query('SELECT * FROM orders WHERE id = ?', [1], () => conn.query('UPDATE orders SET n = 1', ok))) }
+      await cbOrders()
+      await new Promise((ok) => pool.query('INSERT INTO items VALUES (1)', ok)) // the pool's own conn.query is not counted again
+      await new Promise((ok) => conn.query('DELETE FROM carts').once('end', ok)) // no callback: an emitter
+      async function promiseOrders() { const [rows] = await (await mysqlp.createConnection()).query('select 1', []); return rows }
+      await promiseOrders()
+      const redis = new Redis()
+      async function cartRedis() { await Promise.all([redis.get('a'), redis.get('b')]) } // queued, sent again at connect
+      await cartRedis()
+      const orders = new Collection('orders')
+      async function mongoOrders() { await orders.find(); await orders.insertOne({}) }
+      await mongoOrders()
+      lib.priced(1); lib.priced(2); lib.priced(3); await lib.slowTotal(1); shipQuote(); shipQuote()
+      for (let i = 0; i < 60; i++) await new Promise((ok) => conn.query('SELECT * FROM t' + i, ok)) // more than 50 operations`,
+  }
+  for (const [f, src] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir2, f)), { recursive: true }); fs.writeFileSync(path.join(dir2, f), src.replace(/^\s+/gm, '')) }
+  const runner = `const got = []
+    const srv = require('node:http').createServer((q, s) => { let b = ''; q.on('data', (c) => { b += c }); q.on('end', () => { got.push(...JSON.parse(b).series); s.end() }) })
+    srv.listen(0, async () => {
+      process.env.PRIOBY_SERVER = 'http://127.0.0.1:' + srv.address().port
+      require(${JSON.stringify(__filename)})
+      await import('./app.mjs')
+      setTimeout(() => { console.log(JSON.stringify(got)); srv.close() }, 1200)
+    })`
+  const r2 = require('node:child_process').spawnSync(process.execPath, ['-e', runner], { cwd: dir2, encoding: 'utf8',
+    env: { ...process.env, PRIOBY_SDK_ENABLED: '1', PRIOBY_FLUSH: '0.3', PRIOBY_COUNT: 'priced,slowTotal,onError,shipQuote,nothere' } })
+  fs.rmSync(dir2, { recursive: true })
+  assert.ok(r2.status === 0, `app stopped: ${r2.status} ${r2.stderr}`)
+  assert.match(r2.stderr, /hooks: mysql2, ioredis, mongodb, fetch, http, https, count priced slowTotal onError shipQuote nothere;/)
+  const pb = (b) => { // protobuf fields: [number, varint or bytes]
+    let i = 0; const f = []
+    const v = () => { let n = 0, m = 1, x; do { x = b[i++]; n += (x & 127) * m; m *= 128 } while (x & 128); return n }
+    while (i < b.length) { const k = v(), n = v(); f.push([Math.floor(k / 8), k % 8 === 2 ? b.subarray(i, (i += n)) : n]) }
+    return f
+  }
+  const varints = (b) => { const o = []; for (let i = 0; i < b.length;) { let n = 0, m = 1, x; do { x = b[i++]; n += (x & 127) * m; m *= 128 } while (x & 128); o.push(n) } return o }
+  const got = {} // "name kind operation" -> { strings, value, calls }, summed over uploads
+  for (const s of JSON.parse(r2.stdout)) {
+    const l = Object.fromEntries(s.labels.labels.map((x) => [x.name, x.value]))
+    const f = pb(require('node:zlib').gunzipSync(Buffer.from(s.samples[0].rawProfile, 'base64')))
+    const g = got[`${l.__name__} ${l.kind || ''} ${l.operation || ''}`.trim()] ||= { strings: new Set(), value: 0, calls: 0 }
+    for (const [n, b] of f) if (n === 6) g.strings.add(Buffer.from(b).toString())
+    for (const [n, b] of f) if (n === 2) { const [value, calls] = varints(pb(b).find(([k]) => k === 2)[1]); g.value += value; g.calls += calls }
+  }
+  const has = (k, fn, calls) => { assert.ok(got[k]?.strings.has(fn), `${k}: no ${fn} in ${[...(got[k]?.strings || [])]}`); if (calls) assert.strictEqual(got[k].calls, calls, k) }
+  has('prioby_async db SELECT orders', 'cbOrders', 1)
+  has('prioby_async db UPDATE orders', '<anonymous>', 1) // made in the app's callback
+  has('prioby_async db INSERT items', '<anonymous>', 1)
+  has('prioby_async db DELETE carts', '<anonymous>', 1)
+  has('prioby_async db SELECT', 'promiseOrders', 1)
+  has('prioby_async db GET', 'cartRedis', 2)
+  has('prioby_async db orders.find', 'mongoOrders', 1)
+  has('prioby_async db orders.insertOne', 'mongoOrders', 1)
+  const opLabels = Object.keys(got).filter((k) => k.startsWith('prioby_async db '))
+  assert.ok(opLabels.length === OPS_MAX + 1 && got['prioby_async db other'], `operations: ${opLabels.length}`)
+  for (const fn of ['priced', 'slowTotal', 'shipQuote']) has('prioby_calls', fn)
+  assert.ok(got.prioby_calls.calls === 6 && got.prioby_calls.value >= 20e6, `prioby_calls: ${got.prioby_calls.calls} calls, ${got.prioby_calls.value} ns`)
   console.log('self-check ok')
 }
