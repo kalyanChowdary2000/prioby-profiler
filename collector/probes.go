@@ -8,8 +8,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cilium/ebpf"
@@ -130,18 +132,6 @@ func netProbe(onDur func(id uint64, e netEvent)) *extProbe {
 		if err := ref.InsertInto(o.Progs, 0); err != nil {
 			return cl, err
 		}
-		// Servers listening now, before the first send is seen; then every 10 s for ports bound inside
-		// listen() (listen_enter sees port 0) and in case listen_enter cannot attach.
-		if err := scanListeners(o.Listeners); err != nil {
-			return cl, fmt.Errorf("listening ports: %w", err)
-		}
-		go func() {
-			for range time.Tick(10 * time.Second) {
-				if scanListeners(o.Listeners) != nil {
-					return // map closed: probe unloaded
-				}
-			}
-		}()
 		for _, n := range handoffThreads {
 			var c [16]byte
 			copy(c[:15], n)
@@ -154,10 +144,14 @@ func netProbe(onDur func(id uint64, e netEvent)) *extProbe {
 		} else {
 			cl = append(cl, l)
 		}
-		if l, err := link.Kprobe("inet_csk_listen_start", o.ListenEnter, nil); err != nil {
+		l, err := link.Kprobe("inet_csk_listen_start", o.ListenEnter, nil)
+		if err != nil {
 			logf("net: listen probe: %v (servers started later are found within 10 s)", err)
 		} else {
 			cl = append(cl, l)
+		}
+		if err := listeners.add(o.Listeners, err == nil); err != nil {
+			return cl, fmt.Errorf("listening ports: %w", err)
 		}
 		for _, a := range []struct {
 			sym string
@@ -206,34 +200,113 @@ func netProbe(onDur func(id uint64, e netEvent)) *extProbe {
 			return cl, err
 		}
 		cl = append(cl, rd)
-		go func() {
-			for {
-				rec, err := rd.Read()
-				if err != nil {
-					if !errors.Is(err, ringbuf.ErrClosed) {
-						logf("ringbuf: %v", err)
-					}
-					return
-				}
-				b := rec.RawSample // struct event: id u64, dur u64, pid u32, dport u16, kind u16, wid u64, start u64
-				if len(b) < 40 {
-					continue
-				}
-				onDur(binary.LittleEndian.Uint64(b[0:]), netEvent{
-					dur: binary.LittleEndian.Uint64(b[8:]), wid: binary.LittleEndian.Uint64(b[24:]),
-					dport: binary.LittleEndian.Uint16(b[20:]), kind: binary.LittleEndian.Uint16(b[22:]),
-					start: times.KTime(binary.LittleEndian.Uint64(b[32:])).UnixNano(),
-				})
+		go readRing(rd, 50*time.Millisecond, "net ringbuf", func(b []byte) {
+			if len(b) < 40 { // struct event: id u64, dur u64, pid u32, dport u16, kind u16, wid u64, start u64
+				return
 			}
-		}()
+			onDur(binary.LittleEndian.Uint64(b[0:]), netEvent{
+				dur: binary.LittleEndian.Uint64(b[8:]), wid: binary.LittleEndian.Uint64(b[24:]),
+				dport: binary.LittleEndian.Uint16(b[20:]), kind: binary.LittleEndian.Uint16(b[22:]),
+				start: times.KTime(binary.LittleEndian.Uint64(b[32:])).UnixNano(),
+			})
+		})
 		return cl, nil
 	}
 	return p
 }
 
-// scanListeners puts every listening TCP port into the probe's map, per network namespace: the
-// /proc/<pid>/net files of one process in each namespace.
-func scanListeners(m *ebpf.Map) error {
+// readRing hands each record of rd to f (which must not keep it) until rd is closed. It reads what
+// is there, then sleeps for pause: the kernel wakes the reader (an irq_work on the app's CPU) only
+// for the first record after the reader caught up, so most records skip that.
+func readRing(rd *ringbuf.Reader, pause time.Duration, what string, f func([]byte)) {
+	// A deadline in the past: never block, ReadInto says os.ErrDeadlineExceeded once empty. (Not
+	// AvailableBytes: it reads the ring without the lock, and Close unmaps it.)
+	rd.SetDeadline(time.Unix(1, 0))
+	var rec ringbuf.Record
+	for {
+		err := rd.ReadInto(&rec)
+		switch {
+		case err == nil:
+			f(rec.RawSample)
+		case errors.Is(err, os.ErrDeadlineExceeded):
+			time.Sleep(pause)
+		default:
+			if !errors.Is(err, ringbuf.ErrClosed) {
+				logf("%s: %v", what, err)
+			}
+			return
+		}
+	}
+}
+
+// listeners: one /proc scan of the listening ports feeds the listeners map of each probe that has
+// one (net, in). listen_enter adds a server at once unless its port is bound inside listen() (it
+// sees port 0), so the scan repeats every minute while it is attached, every 10 s if it is not.
+var listeners listenScan
+
+type listenScan struct {
+	mu    sync.Mutex
+	once  sync.Once
+	sinks []listenSink
+}
+
+type listenSink struct {
+	put    func(netLkey) error
+	kprobe bool // inet_csk_listen_start attached
+}
+
+// add fills m with the ports listening now, then from every scan until m is closed.
+func (s *listenScan) add(m *ebpf.Map, kprobe bool) error {
+	k := listenSink{func(k netLkey) error { return m.Put(k, uint8(1)) }, kprobe}
+	if err := k.fill(listening()); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.sinks = append(s.sinks, k)
+	s.mu.Unlock()
+	s.once.Do(func() {
+		go func() {
+			for {
+				time.Sleep(s.every())
+				s.feed(listening())
+			}
+		}()
+	})
+	return nil
+}
+
+func (k listenSink) fill(keys []netLkey) error {
+	for _, key := range keys {
+		if err := k.put(key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// every: the time to the next scan.
+func (s *listenScan) every() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, k := range s.sinks {
+		if !k.kprobe {
+			return 10 * time.Second
+		}
+	}
+	return time.Minute
+}
+
+// feed puts keys into every map and forgets the maps that fail (closed: probe unloaded).
+func (s *listenScan) feed(keys []netLkey) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sinks = slices.DeleteFunc(s.sinks, func(k listenSink) bool { return k.fill(keys) != nil })
+}
+
+// listening returns every listening TCP port, per network namespace: the /proc/<pid>/net files of
+// one process in each namespace.
+func listening() []netLkey {
+	var out []netLkey
 	done := map[uint32]bool{}
 	dirs, _ := filepath.Glob("/proc/[0-9]*")
 	for _, d := range dirs {
@@ -249,13 +322,11 @@ func scanListeners(m *ebpf.Map) error {
 		for _, f := range []string{"/net/tcp", "/net/tcp6"} {
 			b, _ := os.ReadFile(d + f)
 			for _, port := range listenPorts(string(b)) {
-				if err := m.Put(netLkey{Netns: uint32(ns), Port: port}, uint8(1)); err != nil {
-					return err
-				}
+				out = append(out, netLkey{Netns: uint32(ns), Port: port})
 			}
 		}
 	}
-	return nil
+	return out
 }
 
 // listenPorts returns the local ports of the sockets in LISTEN state (0A) in a /proc/net/tcp file.

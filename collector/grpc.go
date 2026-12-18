@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
@@ -341,11 +342,12 @@ type grpcProbe struct {
 	mu     sync.Mutex
 	links  map[string]link.Link // by fileID
 	exes   map[string]*goExe    // by fileID; nil: searched, nothing to probe
+	seen   map[string]time.Time // by fileID: the last scan that found a process running it
 	procs  map[uint32]grpcProc
 }
 
 func newGrpcProbe(fns []goProbeFn, onCall func(seriesKey, []frame, uint64)) (*grpcProbe, error) {
-	g := &grpcProbe{fns: fns, onCall: onCall, links: map[string]link.Link{}, exes: map[string]*goExe{}, procs: map[uint32]grpcProc{}}
+	g := &grpcProbe{fns: fns, onCall: onCall, links: map[string]link.Link{}, exes: map[string]*goExe{}, seen: map[string]time.Time{}, procs: map[uint32]grpcProc{}}
 	spec, err := loadGrpc()
 	if err != nil {
 		return nil, err
@@ -360,7 +362,8 @@ func newGrpcProbe(fns []goProbeFn, onCall func(seriesKey, []frame, uint64)) (*gr
 		g.objs.Close()
 		return nil, err
 	}
-	go g.read()
+	// 20 ms, not 50: up to 26k calls/s of up to 1.1 KB fill 0.6 MB of the 4 MiB ring meanwhile.
+	go readRing(g.rd, 20*time.Millisecond, "grpc: ringbuf", g.read)
 	return g, nil
 }
 
@@ -374,32 +377,23 @@ func (g *grpcProbe) Close() error {
 	return errors.Join(append(errs, g.objs.Close())...)
 }
 
-func (g *grpcProbe) read() {
-	for {
-		rec, err := g.rd.Read()
-		if err != nil {
-			if !errors.Is(err, ringbuf.ErrClosed) {
-				logf("grpc: ringbuf: %v", err)
-			}
-			return
-		}
-		var c grpcCall
-		raw := make([]byte, binary.Size(c)) // the record ends after the frames in use
-		copy(raw, rec.RawSample)
-		if binary.Read(bytes.NewReader(raw), binary.LittleEndian, &c) != nil {
-			continue
-		}
-		p, ok := g.proc(c.Pid)
-		if !ok || (c.N == 0 && c.Kind != kindGC) {
-			continue
-		}
-		k := p.key
-		k.Proto = kindNames[min(int(c.Kind), len(kindNames)-1)]
-		if c.Kind == kindHTTP {
-			k.DPort = httpPort(string(bytes.TrimRight(c.Scheme[:], "\x00")), string(c.Host[:min(int(c.HostLen), len(c.Host))]))
-		}
-		g.onCall(k, p.exe.frames(c.Ip[:min(int(c.N), len(c.Ip))], p.bias), c.Dur)
+func (g *grpcProbe) read(rec []byte) {
+	var c grpcCall
+	raw := make([]byte, binary.Size(c)) // the record ends after the frames in use
+	copy(raw, rec)
+	if binary.Read(bytes.NewReader(raw), binary.LittleEndian, &c) != nil {
+		return
 	}
+	p, ok := g.proc(c.Pid)
+	if !ok || (c.N == 0 && c.Kind != kindGC) {
+		return
+	}
+	k := p.key
+	k.Proto = kindNames[min(int(c.Kind), len(kindNames)-1)]
+	if c.Kind == kindHTTP {
+		k.DPort = httpPort(string(bytes.TrimRight(c.Scheme[:], "\x00")), string(c.Host[:min(int(c.HostLen), len(c.Host))]))
+	}
+	g.onCall(k, p.exe.frames(c.Ip[:min(int(c.N), len(c.Ip))], p.bias), c.Dur)
 }
 
 // proc returns the executable and labels of a process, cached until it exits.
@@ -440,10 +434,10 @@ func (g *grpcProbe) timesHTTP(pid uint32) bool {
 }
 
 // scan attaches to executables not searched yet and forgets processes that exited and files no
-// process runs any more (as callCounter.scan does).
+// process has run for 10 minutes: a restarted process finds its file still read and probed.
 func (g *grpcProbe) scan() {
-	self := strconv.Itoa(os.Getpid())
-	live, pids, todo := map[string]bool{}, map[uint32]bool{}, map[string]string{}
+	self, now := strconv.Itoa(os.Getpid()), time.Now()
+	pids, todo := map[uint32]bool{}, map[string]string{}
 	dirs, _ := filepath.Glob("/proc/[0-9]*")
 	g.mu.Lock()
 	for _, d := range dirs {
@@ -453,7 +447,7 @@ func (g *grpcProbe) scan() {
 			continue
 		}
 		n, _ := strconv.Atoi(ps)
-		live[id], pids[uint32(n)] = true, true
+		g.seen[id], pids[uint32(n)] = now, true
 		if _, done := g.exes[id]; !done {
 			todo[id] = d + "/exe"
 		}
@@ -472,15 +466,14 @@ func (g *grpcProbe) scan() {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for id, l := range g.links {
-		if !live[id] {
-			_ = l.Close()
+	for id, t := range g.seen {
+		if now.Sub(t) > 10*time.Minute {
+			if l := g.links[id]; l != nil {
+				_ = l.Close()
+			}
 			delete(g.links, id)
-		}
-	}
-	for id := range g.exes {
-		if !live[id] {
 			delete(g.exes, id) // search it again if a process runs it later
+			delete(g.seen, id)
 		}
 	}
 	for pid := range g.procs {

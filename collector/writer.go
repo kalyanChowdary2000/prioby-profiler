@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -30,9 +31,14 @@ func writeRaw(ctx context.Context, server, token string, ss []series) error {
 	body := struct {
 		Series []rawSeries `json:"series"`
 	}{}
+	zw := gzip.NewWriter(nil) // one for every series: each new one allocates about 1 MB
 	for _, s := range ss {
 		var buf bytes.Buffer
-		if err := s.prof.Write(&buf); err != nil { // gzip-compressed pprof
+		zw.Reset(&buf)
+		if err := s.prof.WriteUncompressed(zw); err != nil { // gzip-compressed pprof, as prof.Write
+			return err
+		}
+		if err := zw.Close(); err != nil {
 			return err
 		}
 		ls := make([]label, 0, len(s.labels))

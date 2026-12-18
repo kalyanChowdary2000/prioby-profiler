@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestListenPorts(t *testing.T) {
@@ -18,6 +19,26 @@ func TestListenPorts(t *testing.T) {
    2: 0000000000000000FFFF00000100007F:1F90 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 3 1 0 100 0 0 10 0`
 	if got, want := listenPorts(text), []uint16{50051, 8080}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("listenPorts = %v, want %v (the established 50051 is not a listener)", got, want)
+	}
+}
+
+// TestListenScan: one scan feeds every map, a closed map is forgotten, and the scan slows to once a
+// minute only while every probe has the listen kprobe.
+func TestListenScan(t *testing.T) {
+	var got []netLkey
+	ok := listenSink{put: func(k netLkey) error { got = append(got, k); return nil }, kprobe: true}
+	closed := listenSink{put: func(netLkey) error { return os.ErrClosed }}
+	s := listenScan{sinks: []listenSink{ok, closed}}
+	if s.every() != 10*time.Second {
+		t.Fatalf("every = %v, want 10s while a probe lacks the listen kprobe", s.every())
+	}
+	keys := []netLkey{{Netns: 1, Port: 80}, {Netns: 2, Port: 80}}
+	s.feed(keys)
+	if !reflect.DeepEqual(got, keys) || len(s.sinks) != 1 {
+		t.Fatalf("got %v, %d maps; want %v, the closed map forgotten", got, len(s.sinks), keys)
+	}
+	if s.every() != time.Minute {
+		t.Fatalf("every = %v, want 1m", s.every())
 	}
 }
 

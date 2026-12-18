@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -51,20 +50,14 @@ func newInProbe(onReq func(id uint64, e netEvent)) *inProbe {
 		if err := ref.InsertInto(o.Progs, 0); err != nil {
 			return cl, err
 		}
-		if err := scanListeners(o.Listeners); err != nil {
-			return cl, fmt.Errorf("listening ports: %w", err)
-		}
-		go func() {
-			for range time.Tick(10 * time.Second) {
-				if scanListeners(o.Listeners) != nil {
-					return // map closed: probe unloaded
-				}
-			}
-		}()
-		if l, err := link.Kprobe("inet_csk_listen_start", o.ListenEnter, nil); err != nil {
+		l, err := link.Kprobe("inet_csk_listen_start", o.ListenEnter, nil)
+		if err != nil {
 			logf("in: listen probe: %v (servers started later are found within 10 s)", err)
 		} else {
 			cl = append(cl, l)
+		}
+		if err := listeners.add(o.Listeners, err == nil); err != nil {
+			return cl, fmt.Errorf("listening ports: %w", err)
 		}
 		// Server threads wait for the next request inside tcp_recvmsg: room for 4,096 at once (waits.go).
 		ret, err := link.Kretprobe("tcp_recvmsg", o.RecvExit, &link.KprobeOptions{RetprobeMaxActive: 4096, TraceFSPrefix: tracefsGroup})
@@ -88,21 +81,12 @@ func newInProbe(onReq func(id uint64, e netEvent)) *inProbe {
 		}
 		cl = append(cl, rd)
 		p.reqs = o.Reqs
-		go func() {
-			for {
-				rec, err := rd.Read()
-				if err != nil {
-					if !errors.Is(err, ringbuf.ErrClosed) {
-						logf("in ringbuf: %v", err)
-					}
-					return
-				}
-				var e inHttpReq
-				if binary.Read(bytes.NewReader(rec.RawSample), binary.LittleEndian, &e) == nil {
-					p.onReq(e.Id, reqEvent(e))
-				}
+		go readRing(rd, 50*time.Millisecond, "in ringbuf", func(b []byte) {
+			var e inHttpReq
+			if binary.Read(bytes.NewReader(b), binary.LittleEndian, &e) == nil {
+				p.onReq(e.Id, reqEvent(e))
 			}
-		}()
+		})
 		return cl, nil
 	}
 	return p
