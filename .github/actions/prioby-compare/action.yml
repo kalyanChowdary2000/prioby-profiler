@@ -1,0 +1,101 @@
+# Compare two builds of one app in Parca with tools/compare/compare.mjs --fail-over, post the result as a pull request
+# comment (one per app, updated on every run), and fail when a function got slower. Guide: docs/compare.md, step 5.
+name: Prioby compare
+description: Compare two builds of one app per function in Parca, comment on the pull request, fail when a function got slower.
+inputs:
+  parca:
+    description: Parca server URL, reachable from the runner (e.g. http://parca.internal:7070)
+    required: true
+  container:
+    description: the app's container label (a regular expression matches replicas)
+    required: true
+  a:
+    description: "the build before: version=<v>, or a time window <from>/<to>"
+    required: true
+  b:
+    description: "the build after: version=<v>, or a time window <from>/<to>"
+    required: true
+  since:
+    description: how far back version= sides look (30m, 6h, 2d)
+    default: 2h
+  match:
+    description: show only functions matching this regular expression (your package or module); empty for all
+    default: ""
+  fail-over:
+    description: fail when a function's time per call, or its share of the app's CPU, rose by more than this percentage
+    default: "25"
+  parca-token:
+    description: bearer token for a proxy in front of Parca (PRIOBY_TOKEN)
+    default: ""
+  comment:
+    description: post or update a pull request comment ("true" or "false"); needs permissions pull-requests write
+    default: "true"
+  github-token:
+    description: token for the comment
+    default: ${{ github.token }}
+outputs:
+  report:
+    description: path of the Markdown report (empty when the comparison could not run)
+    value: ${{ steps.compare.outputs.report }}
+  result:
+    description: "pass, slower (a function rose past fail-over) or error (no data for a side, bad inputs)"
+    value: ${{ steps.compare.outputs.result }}
+runs:
+  using: composite
+  steps:
+    - id: compare
+      shell: bash
+      env: # inputs go through the environment, never into the script text
+        PARCA: ${{ inputs.parca }}
+        CONTAINER: ${{ inputs.container }}
+        SIDE_A: ${{ inputs.a }}
+        SIDE_B: ${{ inputs.b }}
+        SINCE: ${{ inputs.since }}
+        MATCH: ${{ inputs.match }}
+        FAIL_OVER: ${{ inputs.fail-over }}
+        PRIOBY_TOKEN: ${{ inputs.parca-token }}
+      run: |
+        out="$RUNNER_TEMP/prioby-compare"
+        args=(--parca "$PARCA" --container "$CONTAINER" --a "$SIDE_A" --b "$SIDE_B" --since "$SINCE" --fail-over "$FAIL_OVER" --out "$out")
+        [ -n "$MATCH" ] && args+=(--match "$MATCH")
+        set +e
+        node "$GITHUB_ACTION_PATH/../../../tools/compare/compare.mjs" "${args[@]}" 2> "$out.err"
+        code=$?
+        set -e
+        report=$(ls -t "$out"/*.md 2>/dev/null | head -1 || true)
+        [ "$code" = 2 ] && report=""
+        case $code in 0) result=pass ;; 1) result=slower ;; *) result=error ;; esac
+        echo "report=$report" >> "$GITHUB_OUTPUT"
+        echo "result=$result" >> "$GITHUB_OUTPUT"
+        echo "code=$code" >> "$GITHUB_OUTPUT"
+        if [ -n "$report" ]; then cat "$report" >> "$GITHUB_STEP_SUMMARY"; else cat "$out.err" >&2; fi
+
+    - if: inputs.comment == 'true' && github.event.pull_request.number
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR: ${{ github.event.pull_request.number }}
+        CONTAINER: ${{ inputs.container }}
+        REPORT: ${{ steps.compare.outputs.report }}
+        RESULT: ${{ steps.compare.outputs.result }}
+      run: |
+        marker="<!-- prioby-compare: $CONTAINER -->"
+        body="$RUNNER_TEMP/prioby-compare-comment.md"
+        {
+          echo "$marker"
+          case $RESULT in
+            pass) echo "**Prioby:** no function of \`$CONTAINER\` got slower." ;;
+            slower) echo "**Prioby:** a function of \`$CONTAINER\` got slower. See the gate at the end." ;;
+            *) echo "**Prioby:** the comparison of \`$CONTAINER\` could not run:"; echo; echo '```'; cat "$RUNNER_TEMP/prioby-compare.err"; echo '```' ;;
+          esac
+          if [ -n "$REPORT" ]; then echo; echo "<details><summary>Per function</summary>"; echo; cat "$REPORT"; echo "</details>"; fi
+        } > "$body"
+        id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | head -1)
+        if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@$body" > /dev/null
+        else gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F "body=@$body" > /dev/null; fi
+
+    - if: steps.compare.outputs.code != '0'
+      shell: bash
+      env:
+        CODE: ${{ steps.compare.outputs.code }}
+      run: exit "$CODE"

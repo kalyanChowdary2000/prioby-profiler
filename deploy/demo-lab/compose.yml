@@ -3,6 +3,8 @@
 #   open http://localhost:9190, press a button, then "Open demo-store in Prioby"
 #   docker compose -f deploy/demo-lab/compose.yml down
 # Runs on a host where Prioby already runs (deploy/compose.yml): Prioby sees every container on the host.
+# The store also serves Go's own profiles (pprof) on :6060, not published; for Parca to scrape them:
+#   docker network connect prioby_default demo-store, and the scrape job in deploy/parca.yaml (docs/install.md)
 name: prioby-demo-lab
 
 services:

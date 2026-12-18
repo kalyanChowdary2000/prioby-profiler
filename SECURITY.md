@@ -33,7 +33,7 @@ Profiles only, to the Parca server given by `-server`, over HTTP or HTTPS: `POST
 
 With `-metrics`, the collector answers `GET /metrics` and `GET /status` on that port: counters, its version, the node name and the start-up checks, without a login. No profile data and no token. The Compose file and the Kubernetes manifest do not publish the port outside the container or cluster network.
 
-The Prioby page (`ui/`) reads Parca's query API and the collectors' `/status`; it writes nothing. It has no login, like Parca's HTTP API, and anyone who can open it can read every profile in Parca through it. The Compose file binds it to 127.0.0.1; on Kubernetes reach it with `kubectl port-forward`, or put an authenticating proxy in front of it. Its container runs as a non-root user.
+The Prioby page (`ui/`) reads Parca's query API and the collectors' `/status`; it writes nothing. Without `UI_USER`/`UI_PASSWORD` or `UI_TOKEN` it has no login, like Parca's HTTP API, and anyone who can open it can read every profile in Parca through it; it logs that at start. The Compose file binds it to 127.0.0.1; on Kubernetes reach it with `kubectl port-forward`, set a login ([docs/ui.md](docs/ui.md#login)), or put an authenticating proxy in front of it. Its basic auth is plain text without TLS: put HTTPS in front when it leaves a private network. Its container runs as a non-root user.
 
 ## Reporting a vulnerability
 

@@ -130,7 +130,21 @@ The page finds collectors through `PRIOBY_STATUS`. The collector must run with `
 | `PRIOBY_STATUS` | none | the collectors' `-metrics` addresses, `host:port`, comma-separated. A name with several addresses (a Kubernetes headless Service) means all of them |
 | `PRIOBY_TOKEN` | none | sent as a bearer token to Parca, for a proxy in front of it |
 | `PORT` | `7171` | the page's port |
+| `UI_USER`, `UI_PASSWORD` | none | a login for the page (HTTP basic auth: the browser asks once). Set both or neither |
+| `UI_TOKEN` | none | a token for scripts and Prometheus: `Authorization: Bearer <token>` |
 
 Without Docker: `PARCA=http://my-parca:7070 node ui/server.mjs` (Node 18 or newer, no packages).
 
-The page has no login. Keep it on the machine (the Compose file binds it to `127.0.0.1`) or on a private network, or put an authenticating proxy in front of it. The same goes for Parca's port: it has no login either.
+Every endpoint is listed in [api.md](api.md): scripts can read the same numbers, download a profile as a pprof file (`/api/pprof`), and Prometheus can alert on slow functions (`/metrics`).
+
+## Login
+
+Without `UI_USER` and `UI_TOKEN` the page has no login, and says so when it starts (`no login (...): open to anyone who can reach this port`). Then keep it on the machine (the Compose file binds it to `127.0.0.1`) or on a private network.
+
+With them, every path needs the login (the page, its scripts, `/api/*`, `/metrics`), except `/healthz` for readiness probes. Both can be set: the browser uses the user and password, scripts the token. Passwords and tokens are compared in constant time. The login is sent with every request, so put the page behind HTTPS (a reverse proxy) when it leaves a private network: basic auth over plain HTTP can be read on the way.
+
+```sh
+UI_USER=ops UI_PASSWORD='<a long password>' UI_TOKEN='<a long random token>' docker compose -f deploy/compose.yml --profile parca up -d
+```
+
+The login is new after v1.0.0: until the next release, build the page from source (`-f deploy/compose.build.yml`). Parca's own port has no login either: [install.md](install.md#protect-parca).

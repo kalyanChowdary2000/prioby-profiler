@@ -14,10 +14,14 @@
 #   CPU_HZ          agent CPU samples per second                default 19
 #   PRIOBY_CALLS    native functions to count, comma-separated  default none (docs/install.md, -calls)
 #   PARCA_PORT      host port of the --profile parca server     default 7070
+#   PARCA_MEMORY    bytes the --profile parca server keeps profiles in; past it the oldest are dropped
+#                   default 536870912 (512 MiB, Parca's default; the process used about 2.7x that in the lab: docs/install.md)
 #   PARCA_BIND      host address that port listens on           default 127.0.0.1 (this machine only; the
 #                   server has no login, so open it wider only on a private network)
 #   PRIOBY_TOKEN    bearer token sent with every write, for a proxy in front of Parca   default none
 #   UI_PORT         host port of the Prioby page                default 7171 (on PARCA_BIND, like Parca's)
+#   UI_USER, UI_PASSWORD  a login for the Prioby page (basic auth)  default none: no login
+#   UI_TOKEN        a bearer token for the Prioby page's API and /metrics  default none
 # Needs Linux >= 5.10 with BTF (/sys/kernel/btf/vmlinux). Without a copy of the repository: put this file, parca-agent.yaml and
 # parca.yaml in one folder and run the commands there without -f (docs/install.md). Build from source: compose.build.yml.
 name: prioby
@@ -75,14 +79,19 @@ services:
       PARCA: http://${PARCA:-parca:7070}
       PRIOBY_STATUS: prioby:9464
       PRIOBY_TOKEN: ${PRIOBY_TOKEN:-}
-    ports: ["${PARCA_BIND:-127.0.0.1}:${UI_PORT:-7171}:7171"] # no login: keep it on this machine or a private network
+      UI_USER: ${UI_USER:-} # a login for the page (basic auth); without it and UI_TOKEN the page is open
+      UI_PASSWORD: ${UI_PASSWORD:-}
+      UI_TOKEN: ${UI_TOKEN:-} # Authorization: Bearer <token>, for scripts and Prometheus (/metrics)
+    ports: ["${PARCA_BIND:-127.0.0.1}:${UI_PORT:-7171}:7171"] # keep it on this machine or a private network unless UI_USER is set
     restart: unless-stopped
 
   # Optional: a Parca server, for trying Prioby on one machine. Data is lost when the container is removed.
   parca:
     profiles: [parca]
     image: ghcr.io/parca-dev/parca:v0.30.1
-    command: [/parca, --http-address=:7070, --config-path=/etc/parca/parca.yaml]
+    # Retention is memory: Parca v0.30.1 keeps profiles in --storage-active-memory and drops the oldest past it (no
+    # time-based retention flag). --enable-persistence (with a volume on --storage-path) is Parca's way to keep more.
+    command: [/parca, --http-address=:7070, --config-path=/etc/parca/parca.yaml, "--storage-active-memory=${PARCA_MEMORY:-536870912}"]
     ports: ["${PARCA_BIND:-127.0.0.1}:${PARCA_PORT:-7070}:7070"]
     volumes:
       - ./parca.yaml:/etc/parca/parca.yaml:ro

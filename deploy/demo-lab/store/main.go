@@ -21,7 +21,9 @@ import (
 	"math"
 	"net"
 	"net/http"
+	_ "net/http/pprof" // registers /debug/pprof/ on http.DefaultServeMux, served only on :6060 (servePprof)
 	"os"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -187,12 +189,14 @@ func main() {
 	db.SetMaxOpenConns(48)
 	db.SetMaxIdleConns(48)
 	go runBaseline()
+	servePprof()
 
-	http.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+	shop := http.NewServeMux() // its own mux: Go's profiles stay off the shop's port
+	shop.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("content-type", "text/html; charset=utf-8")
 		w.Write(page)
 	})
-	http.HandleFunc("POST /api/load/{button}", func(w http.ResponseWriter, r *http.Request) {
+	shop.HandleFunc("POST /api/load/{button}", func(w http.ResponseWriter, r *http.Request) {
 		b := r.PathValue("button")
 		run, ok := runners[b]
 		if !ok {
@@ -208,7 +212,7 @@ func main() {
 		}
 		w.WriteHeader(204)
 	})
-	http.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
+	shop.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		ends := map[string]int64{}
@@ -221,7 +225,15 @@ func main() {
 		json.NewEncoder(w).Encode(map[string]any{"steps": steps, "running": ends, "prioby": os.Getenv("PRIOBY_URL")})
 	})
 	log.Println("demo-store on :8080")
-	log.Fatal(http.ListenAndServe(":8080", nil))
+	log.Fatal(http.ListenAndServe(":8080", shop))
+}
+
+// servePprof serves Go's own profiles (heap, allocs, block, mutex, goroutine) on :6060 for Parca to scrape
+// (deploy/parca.yaml). Block and mutex profiles stay empty unless the app turns them on, as here.
+func servePprof() {
+	runtime.SetBlockProfileRate(int(time.Millisecond)) // about one sample per ms spent blocked (channels, select, locks)
+	runtime.SetMutexProfileFraction(10)                // one in 10 contended mutex events
+	go func() { log.Println("pprof:", http.ListenAndServe(":6060", nil)) }()
 }
 
 func envOr(k, d string) string {

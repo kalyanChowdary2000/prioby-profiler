@@ -17,7 +17,8 @@
 **Use**
 
 - [Understanding the numbers](numbers.md): profile types, exact vs sampled, what a call is, memory
-- [Compare two deploys](compare.md): before and after per function, and a CI/CD gate
+- [Compare two deploys](compare.md): before and after per function, and a CI/CD gate with a pull request comment
+- [The page's HTTP API](api.md): every endpoint, pprof downloads, Prometheus metrics and an alert rule
 - [SDKs](sdk/README.md): async waits and memory for Node.js, Bun, Python, Ruby, Java, .NET
 - [Troubleshooting](troubleshooting.md)
 

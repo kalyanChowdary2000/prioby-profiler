@@ -202,3 +202,46 @@ test("one function's steps: per signal, its total, calls and the functions it sp
   assert.deepEqual(out.parts[0].steps, [{ fn: "main.listProducts", v: 300e6, calls: 10 }])
   assert.equal((await get(`/api/steps?query=${enc(NETQ + "{}")}`))[0], 400)
 })
+
+test("pprof: the merged profile of a query, gzipped, as a download", async () => {
+  const r = await fetch(`${base}/api/pprof?query=${enc(NETQ + '{version="1.0"}')}&since=15m`)
+  assert.equal(r.status, 200); assert.equal(r.headers.get("content-type"), "application/vnd.google.protobuf")
+  assert.match(r.headers.get("content-disposition"), /^attachment; filename="prioby_net-net_wait-.+\.pb\.gz"$/)
+  const b = Buffer.from(await r.arrayBuffer())
+  assert.deepEqual([...b.subarray(0, 2)], [0x1f, 0x8b])
+  const { parseProfile } = await import("../tools/compare/compare.mjs")
+  assert.equal(parseProfile(b).find((s) => s.frames[0].fn === "main.listProducts").value, 300e6)
+  assert.equal((await get(`/api/pprof?query=${enc(NETQ + '{version="9"}')}`))[0], 200) // Parca's empty profile is still a profile
+  assert.equal((await get(`/api/pprof?query=${enc("nope:x{}")}`))[0], 400)
+})
+
+test("metrics: Prometheus gauges per app and per function of its own code", async () => {
+  const [s, text] = await get("/metrics")
+  assert.equal(s, 200)
+  assert.match(text, /^# TYPE prioby_app_wait_seconds gauge$/m)
+  assert.match(text, /^prioby_app_wait_seconds\{container="shop",version="1\.0",kind="network"\} 0\.3$/m)
+  assert.match(text, /^prioby_app_calls\{container="shop",version="1\.0",kind="network"\} 10$/m)
+  assert.match(text, /^prioby_function_wait_seconds\{container="shop",version="1\.0",kind="network",function="main\.listProducts"\} 0\.3$/m)
+  assert.match(text, /^prioby_function_calls\{container="shop",version="1\.0",kind="network",function="main\.listProducts"\} 10$/m)
+  for (const l of text.split("\n").filter((l) => l && !l.startsWith("#"))) assert.match(l, /^[a-z_]+\{([a-z_]+="[^"\\]*",?)+\} [0-9.e+-]+$/)
+})
+
+test("login: off when unset; with UI_USER/UI_PASSWORD or UI_TOKEN every route but /healthz needs it", async () => {
+  assert.equal((await get("/api/types"))[0], 200)
+  Object.assign(process.env, { UI_USER: "ops", UI_PASSWORD: "s3cret", UI_TOKEN: "tok" })
+  try {
+    for (const path of ["/", "/app.js", "/api/types", "/api/nope", "/metrics"]) {
+      const r = await fetch(base + path)
+      assert.equal(r.status, 401, path); assert.match(r.headers.get("www-authenticate"), /^Basic realm="Prioby"/)
+    }
+    const basic = (u, pw) => ({ headers: { Authorization: `Basic ${Buffer.from(`${u}:${pw}`).toString("base64")}` } })
+    assert.equal((await get("/api/types", basic("ops", "wrong")))[0], 401)
+    assert.equal((await get("/api/types", { headers: { Authorization: "Bearer nope" } }))[0], 401)
+    assert.equal((await get("/api/types", basic("ops", "s3cret")))[0], 200)
+    assert.equal((await get("/api/types", { headers: { Authorization: "Bearer tok" } }))[0], 200)
+    assert.equal((await get("/healthz"))[0], 200)
+    delete process.env.UI_USER
+    const r = await fetch(`${base}/api/types`)
+    assert.equal(r.status, 401); assert.equal(r.headers.get("www-authenticate"), 'Bearer realm="Prioby"')
+  } finally { for (const k of ["UI_USER", "UI_PASSWORD", "UI_TOKEN"]) delete process.env[k] }
+})

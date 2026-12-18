@@ -4,3 +4,21 @@ object_storage:
     type: "FILESYSTEM"
     config:
       directory: "./data"
+
+# Go apps' own profiles: Parca scrapes each app's net/http/pprof (heap and allocs as "memory", block, mutex,
+# goroutine). Uncomment, list your apps, and restart Parca. The app must serve /debug/pprof/ (import _ "net/http/pprof")
+# on a port Parca reaches, and turn on block and mutex profiles itself (docs/install.md, "Go's own profiles").
+# The example is the demo lab's store (deploy/demo-lab): first `docker network connect prioby_default demo-store`.
+# scrape_configs:
+#   - job_name: go-apps
+#     scrape_interval: 15s
+#     static_configs:
+#       - targets: ["demo-store:6060"]
+#         labels: { container: demo-store } # the same container label as the app's CPU and waits; else job and instance only
+#     profiling_config:
+#       pprof_config:
+#         memory: { enabled: true, path: /debug/pprof/allocs }
+#         block: { enabled: true, path: /debug/pprof/block }
+#         mutex: { enabled: true, path: /debug/pprof/mutex }
+#         goroutine: { enabled: true, path: /debug/pprof/goroutine }
+#         process_cpu: { enabled: false } # the Parca agent records CPU already
