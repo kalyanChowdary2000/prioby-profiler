@@ -24,7 +24,7 @@ It is made of parts that each do one job:
 | Part | What it does | Where it runs |
 |---|---|---|
 | **Parca agent** (stock, v0.52.1) | samples what uses the CPU, per function | one per host or node |
-| **Prioby collector** (`prioby`) | times every network round and disk flush (`fsync`), and names the function that waited | one per host or node, next to the agent |
+| **Prioby collector** (`prioby`) | times every network round and disk flush (`fsync`), and names the function that waited; on request also lock waits, file reads and writes, and waits for a CPU (`-lock`, `-fileio`, `-runq`: [install.md](install.md#flags)) | one per host or node, next to the agent |
 | **Parca server** (stock, v0.30.1) | stores everything the others send; the Prioby page and the compare script read it | one, anywhere the hosts can reach |
 | **Prioby page** (`ui/`) | where you read the results: apps, functions, time per call, flame graphs, compare, host status | one, next to the Parca server |
 | **SDKs** (optional) | a small library loaded into your app, for what the kernel cannot see: async calls and memory | inside your app's process |

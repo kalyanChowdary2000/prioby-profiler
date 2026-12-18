@@ -1,0 +1,78 @@
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestFindSymbol(t *testing.T) {
+	const kallsyms = `ffff8000800a9c60 t finish_task_switch_prep
+ffff8000800a9c68 t finish_task_switch.isra.0
+ffff80008014e368 T do_futex
+ffff800080001000 t vfs_read_helper [somemod]
+`
+	for _, c := range []struct{ name, want string }{
+		{"finish_task_switch", "finish_task_switch.isra.0"}, // the compiler's copy, not a longer name
+		{"do_futex", "do_futex"},
+		{"vfs_read", ""},
+	} {
+		if got := findSymbol(strings.NewReader(kallsyms), c.name); got != c.want {
+			t.Errorf("findSymbol(%q) = %q, want %q", c.name, got, c.want)
+		}
+	}
+	if got := findSymbol(strings.NewReader("1 t f.isra.0\n2 T f\n"), "f"); got != "f" {
+		t.Errorf("exact name must win over a copy: got %q", got)
+	}
+}
+
+func TestFastDelta(t *testing.T) {
+	if d := fastDelta(fastVal{10, 1000}, fastVal{15, 1600}); d != (fastVal{5, 600}) {
+		t.Errorf("growth: %+v", d)
+	}
+	if d := fastDelta(fastVal{10, 1000}, fastVal{3, 90}); d != (fastVal{3, 90}) {
+		t.Errorf("evicted and counted again: %+v", d)
+	}
+	if d := fastDelta(fastVal{}, fastVal{2, 20}); d != (fastVal{2, 20}) {
+		t.Errorf("new: %+v", d)
+	}
+}
+
+func TestWaitValueAndOpLabel(t *testing.T) {
+	w := &waitProbe{agg: newAgg("prioby_fileio", "fileio_wait", "nanoseconds"), ops: []string{"read", "write"}}
+	for _, c := range []struct {
+		v   uint64
+		dur int64
+		op  string
+	}{{250_000, 250_000, "read"}, {1<<63 | 3_000_000, 3_000_000, "write"}} {
+		d, op := w.value(c.v)
+		if d != c.dur || op != c.op {
+			t.Errorf("value(%x) = %d %q", c.v, d, op)
+		}
+		w.agg.add(seriesKey{Comm: "app", PID: 1, Op: op}, []frame{{Fn: "readCatalog"}}, d)
+	}
+	w.agg.addN(seriesKey{Comm: "app", PID: 1, Op: "read"}, []frame{{Fn: "[waits under 100µs, not unwound]"}}, 900, 30)
+	got := map[string][2]int64{}
+	for _, s := range w.agg.flush(time.Unix(0, 0), 10*time.Second) {
+		var v, n int64
+		for _, smp := range s.prof.Sample {
+			v += smp.Value[0]
+			n += smp.Value[1]
+		}
+		got[s.labels["op"]] = [2]int64{v, n}
+	}
+	if got["read"] != [2]int64{250_900, 31} || got["write"] != [2]int64{3_000_000, 1} {
+		t.Errorf("per op (ns, calls): %v", got)
+	}
+	l := &waitProbe{}
+	if _, op := l.value(5); op != "" {
+		t.Errorf("a probe without ops must not set the op label: %q", op)
+	}
+}
+
+func TestStaleEvents(t *testing.T) {
+	got := staleEvents("r4096:prioby_085b9fe4/do_futex do_futex\np:kprobes/other vfs_read\nr4096:ebpf_9ba4/vfs_read vfs_read\n\n")
+	if len(got) != 1 || got[0] != "prioby_085b9fe4/do_futex" {
+		t.Errorf("staleEvents = %q", got)
+	}
+}

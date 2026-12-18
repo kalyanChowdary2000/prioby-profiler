@@ -7,7 +7,8 @@
 //
 // A steady trickle of checkouts runs all the time. The page on / has buttons that add load for 30 seconds, each
 // through its own function, so Prioby shows which button did what: runTrafficSpike, runSlowDatabase,
-// runPaymentBurst, runDiskStorm, runCPUBurn. /api/status gives the page its own live numbers.
+// runPaymentBurst, runDiskStorm, runCPUBurn, runLockContention, runCatalogReads. /api/status gives the page its
+// own live numbers.
 package main
 
 import (
@@ -24,6 +25,7 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -113,6 +115,63 @@ func computeTotals() error {
 	return nil
 }
 
+// stockMu: the stock lock. The locks button's shoppers take it in reserveStock and hold it for 2 ms each.
+var stockMu sync.Mutex
+
+func reserveStock() error {
+	lockStock()
+	time.Sleep(2 * time.Millisecond) // the work done under the lock
+	stockMu.Unlock()
+	return nil
+}
+
+// lockStock: the wait for the stock lock alone
+func lockStock() {
+	defer track("lockStock", time.Now())
+	stockMu.Lock()
+}
+
+const catalogFile, catalogSize, pageSize = "/tmp/catalog.bin", 64 << 20, 1 << 20
+
+// makeCatalog writes the catalog file the reads button reads, once
+func makeCatalog() error {
+	if st, err := os.Stat(catalogFile); err == nil && st.Size() == catalogSize {
+		return nil
+	}
+	f, err := os.Create(catalogFile)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := f.Write(make([]byte, catalogSize)); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+// readCatalog reads one 1 MiB page of the catalog from disk: O_DIRECT skips the page cache, so every read waits
+// for the disk. O_DIRECT needs an aligned buffer: mmap gives a page-aligned one.
+func readCatalog() error {
+	f, err := os.OpenFile(catalogFile, os.O_RDONLY|syscall.O_DIRECT, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	buf, err := syscall.Mmap(-1, 0, pageSize, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
+	if err != nil {
+		return err
+	}
+	defer syscall.Munmap(buf)
+	return readPage(f, buf)
+}
+
+// readPage: the read alone
+func readPage(f *os.File, buf []byte) error {
+	defer track("readPage", time.Now())
+	_, err := f.ReadAt(buf, int64(time.Now().UnixNano()%(catalogSize/pageSize))*pageSize)
+	return err
+}
+
 func checkout() error {
 	defer track("checkout", time.Now())
 	if err := queryInventory(); err != nil {
@@ -163,8 +222,18 @@ func runPaymentBurst() {
 }
 func runDiskStorm() { loop("disk", 8, func() error { return saveOrder() }) }
 func runCPUBurn()   { loop("cpu", 4, func() error { return computeTotals() }) }
+func runLockContention() {
+	loop("locks", 16, func() error { return reserveStock() })
+}
+func runCatalogReads() {
+	if err := makeCatalog(); err != nil {
+		log.Printf("reads: %v", err)
+		return
+	}
+	loop("reads", 4, func() error { return readCatalog() })
+}
 
-var runners = map[string]func(){"spike": runTrafficSpike, "slowdb": runSlowDatabase, "payments": runPaymentBurst, "disk": runDiskStorm, "cpu": runCPUBurn}
+var runners = map[string]func(){"spike": runTrafficSpike, "slowdb": runSlowDatabase, "payments": runPaymentBurst, "disk": runDiskStorm, "cpu": runCPUBurn, "locks": runLockContention, "reads": runCatalogReads}
 
 // the steady trickle: about 3 checkouts a second, all the time
 func runBaseline() {

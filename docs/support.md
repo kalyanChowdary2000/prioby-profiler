@@ -15,6 +15,7 @@ Without Compose: `docker run --rm --pid host --cgroupns host --cap-add BPF --cap
 | OS | Linux | Linux 7.0 (Docker Desktop's VM on a Mac) |
 | Kernel | 5.10 or newer, with BTF (`ls /sys/kernel/btf/vmlinux` lists a file) | 7.0 |
 | Call counting (`-calls`) | 6.6 or newer (`uprobe_multi`); on older kernels prioby runs without it | 7.0 |
+| Lock waits, file reads and writes, run-queue delay (`-lock`, `-fileio`, `-runq`) | 5.10 or newer. `futex_waitv` and leaving out waits that StackExchange.Redis's writer thread ends need 5.16 (without them prioby logs a line and runs on); `readv`/`writev` are timed where the kernel kept `vfs_readv`/`vfs_writev` as functions | 7.0 only |
 | CPU | arm64 or x86_64 | arm64. x86_64 builds but has not been run on a real host yet |
 | Container runtime | Docker with Compose, or Kubernetes | Docker. Kubernetes: manifests and labels tested in kind; the probes not yet on a real node ([kubernetes.md](kubernetes.md)) |
 | Parca | server v0.30.1 and parca-agent v0.52.1 | those versions only |
@@ -44,6 +45,8 @@ Measured in this repository's lab: one test app per language with known slow fun
 | Bun | app only | app only | counts only | Node SDK under Bun | none |
 
 Client libraries that send from their own thread hide the caller: the wait shows under the library's writer thread. Prioby follows the hand-off for **StackExchange.Redis** (.NET; its socket threads are named `DefaultSocketMa`, kernel 5.16+): the Redis wait shows under the method that made the call, above a `[handed off to another thread]` frame. Other libraries with a writer thread (Lettuce, Netty) are not followed. Neither is Go's `net/http` client (HTTP/1.1): it sends from its `persistConn.writeLoop` goroutine, so the wait shows under `net/http.(*persistConn).writeLoop`, not the function that made the request. Go gRPC is followed.
+
+Lock waits, file reads and writes and run-queue delay (`-lock`, `-fileio`, `-runq`, off by default: [overhead](numbers.md#overhead)) are timed in the kernel for every language, and named like `fsync`. Measured: Go file reads named (98% of the time, every call), Ruby `Mutex` waits named (97%), run-queue time 94% of the kernel's own count. Go's `sync.Mutex` and channel waits are not seen (Go parks the goroutine, not the thread), and Python lock waits kept native frames only in our test ([numbers](numbers.md#what-a-call-is)). Java, .NET, Rust, C and Node.js were not tested for these three.
 
 CPU by function comes from the stock Parca agent in every language. Call counts (`-calls`) work for compiled code only: Go, Rust, C, C++, and only for functions the compiler did not inline. The SDKs: [docs/sdk/](sdk/README.md).
 

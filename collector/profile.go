@@ -50,6 +50,7 @@ type seriesKey struct {
 	Container string
 	PID       int64
 	DPort     uint16
+	Op        string // prioby_fileio: read or write
 }
 
 type cell struct {
@@ -79,7 +80,10 @@ func stackKey(fs []frame) string {
 	return b.String()
 }
 
-func (a *agg) add(k seriesKey, fs []frame, value int64) {
+func (a *agg) add(k seriesKey, fs []frame, value int64) { a.addN(k, fs, value, 1) }
+
+// addN adds n calls that took value in all.
+func (a *agg) addN(k seriesKey, fs []frame, value, n int64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	m := a.data[k]
@@ -94,7 +98,7 @@ func (a *agg) add(k seriesKey, fs []frame, value int64) {
 		m[sk] = c
 	}
 	c.value += value
-	c.count++
+	c.count += n
 }
 
 type series struct {
@@ -168,6 +172,9 @@ func (a *agg) flush(start time.Time, dur time.Duration) []series {
 		}
 		if k.DPort != 0 {
 			labels["dport"] = fmt.Sprint(k.DPort)
+		}
+		if k.Op != "" {
+			labels["op"] = k.Op
 		}
 		out = append(out, series{labels: labels, prof: p})
 	}
