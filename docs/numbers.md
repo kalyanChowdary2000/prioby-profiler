@@ -96,6 +96,32 @@ A network wait is charged to the stack that sent the request: the function at th
 
 ## Overhead
 
+### What it costs your app, next to stock Parca
+
+Measured 2026-12-18 with `lab/tool-matrix/overhead.mjs` on Docker Desktop (Linux 7.0, arm64, 15 CPUs), with the Online Boutique and the demo store running beside it. Four apps, each capped at 1 CPU so that time taken from them shows, under the same mixed load (CPU, memory, disk, database and HTTP endpoints, 8 workers, 30 s), in four modes: no profiler; the Parca agent alone (19 Hz CPU, off-CPU 0.1, as shipped); the agent and Prioby with its defaults (`-fsync -net`); and every optional probe on as well (`-lock -fileio -runq -in -chan -gc`). Three rounds, each starting at a different mode; medians. Without a profiler the same app varied by up to 4% between rounds (Node 234 to 244 requests a second), so changes under about 3% are noise.
+
+| App | Parca agent alone | Agent + Prioby (defaults) | Agent + Prioby (every probe) |
+|---|---|---|---|
+| Go | +0.9% | +1.3% | +0.3% |
+| Node.js | −2.7% | −4.6% | −6.0% |
+| Python | −1.3% | −2.9% | −6.9% |
+| Java | −0.8% | +0.4% | +0.7% |
+
+Requests a second against no profiler. Median latency moved by 1.7% or less in every mode. With every probe on, Python's p99 rose 11% (80 → 89 ms) and its rate fell in all three rounds: `-fileio` times every `read` and `write`, sockets included. Node's p99 varied too much between rounds (108 to 182 ms) to say.
+
+What the profilers used, in % of one core (docker stats every 5 s during the load):
+
+| | CPU, median | CPU, highest | Memory |
+|---|---|---|---|
+| Parca agent | 4% | 33 to 105% | 330 to 380 MiB |
+| Prioby collector, defaults | 6% | 68% (reading new binaries at start) | 265 MiB |
+| Prioby collector, every probe | 17% | 160% | 382 MiB |
+| Parca server | about 1% | 38 to 99% | about 2.1 GiB |
+
+With its defaults Prioby costs the apps about what the Parca agent does and uses about as much CPU and less memory. The optional probes cost more; turn one on while you look for a problem. Raw results: `lab/tool-matrix/results/overhead-2026-12-18T08-41-44-067Z.json`.
+
+### Per call, per probe
+
 Measured on Docker Desktop (Linux 7.0, arm64, 15 CPUs) with the live demo running, collector built from this repository. Per call: a benchmark pinned to one CPU, minimum of 5 runs, without and with each flag. Per host: the eBPF programs' own run time (`kernel.bpf_stats_enabled`, which adds clock reads of its own, so these are upper bounds) over 60 s, at two levels of the demo's load.
 
 | Flag | Cost on each call | Stacks walked | On this host |

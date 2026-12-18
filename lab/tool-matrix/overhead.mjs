@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // What running Prioby costs the apps it watches, and what it uses itself.
-// For each mode (no profiler; Parca agent only; agent + collector with its defaults; + -lock -fileio -runq), each app
+// For each mode (no profiler; Parca agent only; agent + collector with its defaults; + every optional probe:
+// -lock -fileio -runq -in -chan -gc), each app
 // gets the same mixed load (CPU, memory, disk, database, HTTP endpoints, 8 workers) while capped at --cpus CPUs, so
 // time the profiler takes from the app shows as fewer requests per second and slower requests. Rounds interleave the
 // modes (each round starts at a different one) so drift on the host is spread over all of them. During each load the
@@ -37,7 +38,7 @@ async function setMode(mode) {
   if (mode.startsWith("prioby")) {
     const on = String(mode === "prioby-all")
     await exec("docker", ["compose", ...COMPOSE, "up", "-d", "--no-deps", "--force-recreate", "prioby"],
-      { cwd: root, env: { ...process.env, PRIOBY_LOCK: on, PRIOBY_FILEIO: on, PRIOBY_RUNQ: on } })
+      { cwd: root, env: { ...process.env, PRIOBY_LOCK: on, PRIOBY_FILEIO: on, PRIOBY_RUNQ: on, PRIOBY_IN: on, PRIOBY_CHAN: on, PRIOBY_GC: on } })
   }
 }
 // docker stats of the profiler's containers every 5 s until stop() is called: CPU in % of one core, memory in MiB
