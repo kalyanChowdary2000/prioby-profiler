@@ -7,7 +7,10 @@
 // ring buffer when the round closes, and the collector joins the two by round id.
 // Only client sockets are timed: a socket on a port something listens on (in its network
 // namespace) is the server side. HTTP/2 connections are not timed here: one connection carries
-// many calls at once, so a round is not a call (gRPC is timed per call by grpc.bpf.c and the SDKs).
+// many calls at once, so a round is not a call (gRPC is timed per call by grpc.bpf.c and the SDKs);
+// over TLS, a connection whose ClientHello offers h2 is not timed either. TLS: the first round is
+// the handshake (ClientHello to the server's reply); the client's next handshake records and its
+// alerts (close_notify) close the open round and start none.
 // Hand-off threads (a client library's own writer thread, named in the handoff map): the thread
 // that woke one through a futex just before its send is unwound too, so the round is charged to
 // the caller that queued the request (waker id in the event; the collector joins both stacks).
@@ -18,6 +21,7 @@
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
 #include <bpf/bpf_endian.h>
+#include "sock.h"
 
 char LICENSE[] SEC("license") = "GPL";
 
@@ -93,23 +97,6 @@ struct {
   __uint(max_entries, 1 << 22);
 } events SEC(".maps");
 
-struct lkey {
-  __u32 netns; // network namespace inode
-  __u16 port;
-  __u16 pad;
-};
-
-// Listening ports: filled by the collector from /proc/<pid>/net/tcp{,6} (one process per
-// namespace) and by listen_enter for servers started later.
-// shortcut: a closed listener stays until evicted; a client later given that port in that
-// namespace is skipped. Upgrade: drop entries the /proc scan no longer sees.
-struct {
-  __uint(type, BPF_MAP_TYPE_LRU_HASH);
-  __uint(max_entries, 16384);
-  __type(key, struct lkey);
-  __type(value, __u8);
-} listeners SEC(".maps");
-
 const volatile __u32 self_pid = 0;
 
 struct comm {
@@ -139,64 +126,6 @@ struct {
 
 #define WAKE_NS 2000000ULL // a send this soon after the wake belongs to that waker (measured: 16-1000 us)
 #define WAKER_BIT (1ULL << 47) // marks a waker's stack id; the per-CPU counter stays below it
-
-// The x86 header comes from a kernel built without network namespaces (possible_net_t empty);
-// this local view is relocated against the running kernel like any other CO-RE access.
-struct sock___net {
-  struct {
-    struct {
-      struct net *net;
-    } skc_net;
-  } __sk_common;
-} __attribute__((preserve_access_index));
-
-static __always_inline struct lkey lkey_of(struct sock *sk)
-{
-  struct lkey k = {
-    .netns = BPF_CORE_READ((struct sock___net *)sk, __sk_common.skc_net.net, ns.inum),
-    .port  = BPF_CORE_READ(sk, __sk_common.skc_num),
-  };
-  return k;
-}
-
-SEC("kprobe/inet_csk_listen_start")
-int BPF_KPROBE(listen_enter, struct sock *sk)
-{
-  struct lkey k = lkey_of(sk);
-  __u8 one      = 1;
-  if (k.port) // 0: bound inside listen(); the next /proc scan adds it
-    bpf_map_update_elem(&listeners, &k, &one, BPF_ANY);
-  return 0;
-}
-
-// Before 6.4 the iovec pointer was named iov.
-struct iov_iter___old {
-  const struct iovec *iov;
-} __attribute__((preserve_access_index));
-
-// send_buf: the user buffer of a send and how many bytes of it are contiguous; 0 if unknown.
-static __always_inline __u64 send_buf(struct msghdr *msg, __u64 size, const __u8 **buf)
-{
-  struct iov_iter *it = &msg->msg_iter;
-  const void *p;
-  if (bpf_core_field_exists(it->__iov))
-    p = BPF_CORE_READ(it, __iov);
-  else
-    p = BPF_CORE_READ((struct iov_iter___old *)it, iov);
-  __u64 off = BPF_CORE_READ(it, iov_offset);
-  if (bpf_core_enum_value_exists(enum iter_type, ITER_UBUF) &&
-      BPF_CORE_READ(it, iter_type) == bpf_core_enum_value(enum iter_type, ITER_UBUF)) {
-    *buf = (const __u8 *)p + off; // one user buffer (write, send)
-    return size;
-  }
-  // an iovec array (sendmsg, writev); a kernel vector fails the user read in is_h2
-  struct iovec v;
-  if (bpf_probe_read_kernel(&v, sizeof(v), p) || v.iov_len <= off)
-    return 0;
-  *buf    = (const __u8 *)v.iov_base + off;
-  __u64 n = v.iov_len - off;
-  return n < size ? n : size;
-}
 
 // h2_frame: a plausible HTTP/2 frame header (RFC 9113 section 4.1, 6); *len gets its payload length.
 static __always_inline int h2_frame(const __u8 *h, __u32 *len)
@@ -229,11 +158,11 @@ static __always_inline int h2_frame(const __u8 *h, __u32 *len)
 
 // is_h2: the send starts with the client preface, or with HTTP/2 frames that fit the buffer:
 // frames that end exactly at its end, a header alone (the payload in the next iovec), or two
-// whole frames in a row. Cleartext only: TLS hides the frames (such rounds are still timed).
+// whole frames in a row. Cleartext only: over TLS, tls_of reads ALPN from the ClientHello.
 static __always_inline int is_h2(struct msghdr *msg, __u64 size)
 {
   const __u8 *p = 0;
-  __u64 n       = send_buf(msg, size, &p);
+  __u64 n       = msg_buf(msg, size, &p);
   __u8 h[9];
   if (n < 9 || bpf_probe_read_user(h, 9, p))
     return 0;
@@ -251,6 +180,77 @@ static __always_inline int is_h2(struct msghdr *msg, __u64 size)
       return 0;
   }
   return 1; // four whole frames in a row
+}
+
+// TLS (RFC 8446 section 5.1): what a send's first record is. TLS_CTL: a handshake (other than
+// the ClientHello), ChangeCipherSpec or alert record, or a TLS 1.3 encrypted alert (application
+// data of 19 bytes: alert 2, type 1, tag 16, alone in the send). TLS_H2: a ClientHello that offers
+// HTTP/2 by ALPN (RFC 7301): the connection may carry many calls at once, like cleartext HTTP/2.
+#define TLS_CTL 1
+#define TLS_H2 2
+
+// alpn_h2: the ALPN extension's protocol list (at p, n bytes left) names "h2" among its first 4.
+static __always_inline int alpn_h2(const __u8 *p, __u64 n)
+{
+  __u8 b[24] = {};
+  if (n < 5 || bpf_probe_read_user(b, n < sizeof(b) ? 5 : sizeof(b), p))
+    return 0;
+  __u32 i = 2; // after the list length
+  for (int k = 0; k < 4; k++) {
+    if (i > sizeof(b) - 3)
+      return 0;
+    if (b[i] == 2 && b[i + 1] == 'h' && b[i + 2] == '2')
+      return 1;
+    i += 1 + b[i];
+  }
+  return 0;
+}
+
+static __always_inline int tls_of(struct msghdr *msg, __u64 size)
+{
+  const __u8 *p = 0;
+  __u64 n       = msg_buf(msg, size, &p);
+  __u8 h[6];
+  if (n < 6 || bpf_probe_read_user(h, sizeof(h), p) || h[1] != 3 || h[2] > 4)
+    return 0;
+  __u32 len = (__u32)h[3] << 8 | h[4];
+  if (h[0] == 20) // ChangeCipherSpec: one byte
+    return len == 1 ? TLS_CTL : 0;
+  if (h[0] == 21) // alert: 2 bytes, or encrypted (TLS 1.2: with nonce and tag)
+    return len >= 2 && len <= 40 ? TLS_CTL : 0;
+  if (h[0] == 23)
+    return size == 24 && len == 19 ? TLS_CTL : 0;
+  if (h[0] != 22 || len + 5 > size)
+    return 0;
+  // Certificate, ClientKeyExchange, CertificateVerify, Finished (TLS 1.2); a byte that is none of
+  // these is another protocol that happened to start like a record
+  if (h[5] == 11 || h[5] == 15 || h[5] == 16 || h[5] == 20)
+    return TLS_CTL;
+  if (h[5] != 1)
+    return 0;
+  // ClientHello: record 5, handshake header 4, version 2, random 32, then the session id,
+  // cipher suites, compression methods and the extensions, each after its length.
+  __u64 off = 43;
+  __u8 l1;
+  __u16 l2;
+  if (off >= n || bpf_probe_read_user(&l1, 1, p + off))
+    return 0;
+  off += 1 + l1;
+  if (off + 2 > n || bpf_probe_read_user(&l2, 2, p + off))
+    return 0;
+  off += 2 + bpf_ntohs(l2);
+  if (off >= n || bpf_probe_read_user(&l1, 1, p + off))
+    return 0;
+  off += 1 + l1 + 2; // and the extensions' total length
+  for (int k = 0; k < 32; k++) {
+    __u16 e[2]; // type, length
+    if (off + 4 > n || bpf_probe_read_user(e, sizeof(e), p + off))
+      return 0;
+    if (bpf_ntohs(e[0]) == 16)
+      return alpn_h2(p + off + 4, n - off - 4) ? TLS_H2 : 0;
+    off += 4 + bpf_ntohs(e[1]);
+  }
+  return 0;
 }
 
 // emit sends a finished call: from its start until end, with how it ended (end: 0 or an END_ value).
@@ -358,8 +358,7 @@ int BPF_KPROBE(send_enter, struct sock *sk, struct msghdr *msg, size_t size)
   __u32 pid = bpf_get_current_pid_tgid() >> 32;
   if (pid == self_pid)
     return 0;
-  struct lkey lk = lkey_of(sk);
-  if (bpf_map_lookup_elem(&listeners, &lk)) // the server side of a connection
+  if (is_server(sk)) // the server side of a connection
     return 0;
 
   __u64 key        = (__u64)sk;
@@ -367,9 +366,16 @@ int BPF_KPROBE(send_enter, struct sock *sk, struct msghdr *msg, size_t size)
   struct round n    = {};
   if (cur && cur->h2)
     return 0;
-  if ((!cur || cur->last) && is_h2(msg, size)) {
+  int tls = !cur || cur->last ? tls_of(msg, size) : 0;
+  if ((!cur || cur->last) && (tls == TLS_H2 || is_h2(msg, size))) {
     n.h2 = 1; // an open round on it is dropped: it was not one call
     bpf_map_update_elem(&rounds, &key, &n, BPF_ANY);
+    return 0;
+  }
+  if (cur && cur->last && tls == TLS_CTL) {
+    // the end of the handshake (the request follows in its own round) or close_notify: not a call
+    emit(cur, cur->last, 0);
+    bpf_map_delete_elem(&rounds, &key);
     return 0;
   }
   if (!cur) {

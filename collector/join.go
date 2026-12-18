@@ -23,6 +23,9 @@ type netEvent struct {
 	start int64  // unix ns
 	dport uint16
 	kind  uint16 // what was timed and how it ended without a reply (kindLabels)
+	// prioby_in (in.bpf.c): the response's status code and the request line's first bytes; dport is the listening port
+	status uint16
+	line   string
 }
 
 // wakerBit marks the stack id of a thread that woke a hand-off thread (net.bpf.c WAKER_BIT).
