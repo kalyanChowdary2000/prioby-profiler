@@ -40,7 +40,7 @@ func TestHostChecks(t *testing.T) {
 	}
 	txt := strings.Join(out, "\n")
 	for _, want := range []string{"FAIL  kernel 5.4.0", "FAIL  BTF", "ok    tracefs", "FAIL  host PID namespace",
-		"ok    CAP_BPF", "ok    CAP_CHECKPOINT_RESTORE", "warn  CAP_SYS_PTRACE", "warn  architecture amd64", "call counting is turned off"} {
+		"ok    CAP_BPF", "ok    CAP_CHECKPOINT_RESTORE", "warn  CAP_SYS_PTRACE", "warn  architecture amd64", "call counting is turned off", "warn  schedstat"} {
 		if !strings.Contains(txt, want) {
 			t.Errorf("missing %q in:\n%s", want, txt)
 		}

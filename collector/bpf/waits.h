@@ -44,19 +44,24 @@ const volatile __u64 min_ns   = 0;
 
 #define OP_BIT (1ULL << 63)
 
+static __always_inline void fast_add(__u32 pid, __u64 dur, __u32 op)
+{
+  struct fast_key fk = {.pid = pid, .op = op};
+  struct fast_val *v = bpf_map_lookup_elem(&fast, &fk);
+  if (v) {
+    v->count++;
+    v->ns += dur;
+  } else {
+    struct fast_val n = {.count = 1, .ns = dur};
+    bpf_map_update_elem(&fast, &fk, &n, BPF_NOEXIST);
+  }
+}
+
 static __always_inline int wait_done(void *ctx, __u32 pid, __u64 dur, __u32 op)
 {
   int k = 0;
   if (dur < min_ns) {
-    struct fast_key fk = {.pid = pid, .op = op};
-    struct fast_val *v = bpf_map_lookup_elem(&fast, &fk);
-    if (v) {
-      v->count++;
-      v->ns += dur;
-    } else {
-      struct fast_val n = {.count = 1, .ns = dur};
-      bpf_map_update_elem(&fast, &fk, &n, BPF_NOEXIST);
-    }
+    fast_add(pid, dur, op);
     return 0;
   }
   __u64 *v = bpf_map_lookup_elem(&ext_probe_value, &k);

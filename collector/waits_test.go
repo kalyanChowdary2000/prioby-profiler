@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -110,5 +112,51 @@ func TestAggNames(t *testing.T) {
 	ss := a.flush(time.Now(), time.Second)
 	if len(ss) != 1 || ss[0].prof.PeriodType.Type != "pauses" || ss[0].prof.SampleType[1].Type != "pauses" || ss[0].labels["lock"] != "go-mutex" {
 		t.Fatalf("got %+v %+v", ss[0].labels, ss[0].prof.SampleType)
+	}
+}
+
+func TestFutexHooks(t *testing.T) {
+	if hs := futexHooks("", nil); len(hs) != 2 || hs[0].sym != "do_futex" || hs[0].prog != "futex_enter" {
+		t.Errorf("no futex_wait: %+v", hs)
+	}
+	find := func(n string) (string, error) {
+		if n == "futex_lock_pi" {
+			return n + ".isra.0", nil
+		}
+		return "", errors.New("not found")
+	}
+	hs := futexHooks("futex_wait", find)
+	var got []string
+	for _, h := range hs {
+		got = append(got, h.kind+" "+h.sym+" "+h.prog)
+		if h.sym == "do_futex" {
+			t.Errorf("do_futex hooked next to futex_wait: %+v", h)
+		}
+	}
+	want := "kprobe futex_wait wait_enter,kretprobe futex_wait futex_exit,kprobe futex_lock_pi.isra.0 wait_enter,kretprobe futex_lock_pi.isra.0 futex_exit,kprobe futex_wait_requeue_pi wait_enter,kretprobe futex_wait_requeue_pi futex_exit"
+	if strings.Join(got, ",") != want || hs[0].why != "" || hs[2].why == "" {
+		t.Errorf("got %v", got)
+	}
+}
+
+// go-idle totals feed the idle counters and are never written; futex totals are written as before.
+func TestAddFastGoIdle(t *testing.T) {
+	w := &waitProbe{agg: newAgg("prioby_lock", "lock_wait", "nanoseconds"), ops: []string{"futex", "go-idle"}, min: lockMin, last: map[fastKey]fastVal{}}
+	pid := uint32(os.Getpid())
+	w.addFast(map[fastKey]fastVal{{pid, 0}: {2, 300}, {pid, 1}: {10, 5000}})
+	w.addFast(map[fastKey]fastVal{{pid, 0}: {3, 400}, {pid, 1}: {15, 9000}})
+	if n, ns := w.idleN.Load(), w.idleNs.Load(); n != 15 || ns != 9000 {
+		t.Errorf("idle: %d waits, %d ns", n, ns)
+	}
+	ss := w.agg.flush(time.Unix(0, 0), 10*time.Second)
+	if len(ss) != 1 || ss[0].labels["op"] != "futex" {
+		t.Fatalf("series: %d %+v", len(ss), ss)
+	}
+	var v, n int64
+	for _, s := range ss[0].prof.Sample {
+		v, n = v+s.Value[0], n+s.Value[1]
+	}
+	if v != 400 || n != 3 {
+		t.Errorf("futex: %d ns, %d waits", v, n)
 	}
 }

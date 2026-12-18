@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0
-// Lock waits: the time a thread sleeps in a futex wait (FUTEX_WAIT, WAIT_BITSET, LOCK_PI,
-// LOCK_PI2, WAIT_REQUEUE_PI through do_futex; futex_waitv), charged to the stack it waited in.
+// Lock waits: the time a thread sleeps in a futex wait (futex_wait: FUTEX_WAIT, WAIT_BITSET;
+// futex_lock_pi: LOCK_PI, LOCK_PI2; futex_wait_requeue_pi; futex_waitv; on kernels without these
+// functions, do_futex filtered by op), charged to the stack it waited in.
 // Every blocking lock, condition variable and semaphore of C, C++, Rust, Java, .NET, Python and
 // Ruby ends in one. Not timed: waits that ran out (-ETIMEDOUT: a timed sleep, not a wait for a
 // lock), and waits ended by a client library's writer thread (net.bpf.c's hand-off threads):
-// prioby_net already has that wait, as a network round under the caller.
+// prioby_net already has that wait, as a network round under the caller. The futex waits the Go
+// runtime makes itself in a known Go process (idle threads) are summed as op 1, go-idle, unwound never.
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
@@ -40,6 +42,15 @@ struct {
   __type(value, __u8);
 } handed SEC(".maps");
 
+// Go processes, learned by the collector from the stacks of idle Go runtime waits (waits.go goIdle).
+// shortcut: a reused pid of a static non-Go binary has its own waits dropped until the LRU evicts it.
+struct {
+  __uint(type, BPF_MAP_TYPE_LRU_HASH);
+  __uint(max_entries, 4096);
+  __type(key, __u32); // process id
+  __type(value, __u8);
+} go_pids SEC(".maps");
+
 #define ETIMEDOUT 110
 
 static __always_inline void begin(void)
@@ -52,6 +63,7 @@ static __always_inline void begin(void)
   bpf_map_update_elem(&lk_start, &tid, &now, BPF_ANY);
 }
 
+// Only where futex_wait is not a function of its own (waits.go).
 SEC("kprobe/do_futex")
 int BPF_KPROBE(futex_enter, void *uaddr, int op)
 {
@@ -66,11 +78,23 @@ int BPF_KPROBE(futex_enter, void *uaddr, int op)
   return 0;
 }
 
-SEC("kprobe/sys_futex_waitv") // kernel 5.16+
-int waitv_enter(void *ctx)
+// futex_wait, futex_lock_pi, futex_wait_requeue_pi, sys_futex_waitv: no kretprobe on every wake.
+SEC("kprobe/futex_wait")
+int wait_enter(void *ctx)
 {
   begin();
   return 0;
+}
+
+// A wait of a Go process made from its executable's code: the runtime's own futex (cgo calls wait in
+// libc, outside it). Nearly always an idle thread; runtime.lock2 contention lands here too.
+static __always_inline bool go_runtime(__u32 pid)
+{
+  if (!bpf_map_lookup_elem(&go_pids, &pid))
+    return false;
+  struct task_struct *t = bpf_get_current_task_btf();
+  __u64 pc = PT_REGS_IP_CORE((struct pt_regs *)bpf_task_pt_regs(t));
+  return pc >= BPF_CORE_READ(t, mm, start_code) && pc < BPF_CORE_READ(t, mm, end_code);
 }
 
 SEC("kretprobe/do_futex")
@@ -89,6 +113,10 @@ int BPF_KRETPROBE(futex_exit, long ret)
   }
   if ((int)ret == -ETIMEDOUT)
     return 0;
+  if (go_runtime(pt >> 32)) {
+    fast_add(pt >> 32, dur, 1);
+    return 0;
+  }
   return wait_done(ctx, pt >> 32, dur, 0);
 }
 
