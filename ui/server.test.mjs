@@ -39,6 +39,8 @@ function parca(path, q) {
     if (query.startsWith("parca_agent")) return { series: ids.map((v) => series({ container_id: ID[v], version: v, container: "shop" }, 1)) }
     if (query.startsWith("prioby_net:net_wait") && by === "container,version") return { series: [series({ container: "shop", version: "1.0" }, 300e6)] }
     if (query.startsWith("prioby_net:calls") && by === "container,version") return { series: [series({ container: "shop", version: "1.0" }, 10)] }
+    if (query.startsWith("prioby_net") && by === "dport") return { series: [series({ dport: "5432" }, 300e6)] }
+    if (query.startsWith("prioby_async") && by === "operation") return { series: [series({ operation: 'SELECT "orders"' }, 8e6)] }
     if (query.startsWith("prioby_net") && by === "node") return { series: [series({ node: "n1" }, 10)] }
     if (query.startsWith("prioby_async")) return { series: [series({ container_id: "aaa", service: "shop", sdk_version: "0.1.0", comm: "node", kind: "db" }, query.includes(":calls:") ? 4 : 8e6)] }
     if (query.startsWith("prioby_memory")) return { series: [series({ container_id: "aaa", service: "shop", sdk_version: "0.1.0", comm: "node" }, 1024)] }
@@ -201,4 +203,29 @@ test("one function's steps: per signal, its total, calls and the functions it sp
   assert.equal(out.parts[0].total, 300e6); assert.equal(out.parts[0].calls, 10)
   assert.deepEqual(out.parts[0].steps, [{ fn: "main.listProducts", v: 300e6, calls: 10 }])
   assert.equal((await get(`/api/steps?query=${enc(NETQ + "{}")}`))[0], 400)
+})
+
+test("waits per destination port, and the SDK's db calls per operation (quoted values escaped)", async () => {
+  const [s, out] = await get(`/api/dests?fn=main.handler&query=${enc(NETQ + '{version="1.0"}')}&calls=${enc(CALLSQ + '{version="1.0"}')}`)
+  assert.equal(s, 200); assert.deepEqual(out.dests, [{ value: "5432", port: "5432", ns: 300e6, calls: 10 }])
+  const [s2] = await get(`/api/dests?fn=main.handler&label=operation&query=${enc('prioby_async:async_wait:nanoseconds:calls:count:delta{version="1.0"}')}`)
+  assert.equal(s2, 200)
+  assert.equal((await get(`/api/dests?fn=main.handler&label=comm&query=${enc(NETQ + "{}")}`))[0], 400)
+})
+
+test("flame graph bottom-up and with frames hidden; a bad hide pattern is a 400", async () => {
+  const q = enc(NETQ + '{version="1.0"}')
+  const [, up] = await get(`/api/flame?query=${q}&invert=1`)
+  assert.equal(up.tree.c[0].n, "main.listProducts"); assert.equal(up.tree.c[0].c[0].n, "main.handler")
+  const [, hid] = await get(`/api/flame?query=${q}&hide=${enc("^main\\.handler$")}`)
+  assert.equal(hid.tree.c[0].n, "main.listProducts")
+  assert.equal((await get(`/api/flame?query=${q}&hide=${enc("(")}`))[0], 400)
+})
+
+test("one app: each function's own time per signal, and the page's settings", async () => {
+  const [, out] = await get("/api/app?container=shop&version=1.0&match=auto")
+  assert.equal(out.self.cpu["main.scoreOrders"], 1e9)
+  assert.equal(out.self[Object.keys(out.waits)[0]]["main.listProducts"], 300e6)
+  const [s, cfg] = await get("/api/config")
+  assert.equal(s, 200); assert.deepEqual(cfg, { sourceUrl: null, sourceStrip: null })
 })

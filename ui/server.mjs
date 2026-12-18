@@ -14,7 +14,7 @@ import { createServer } from "node:http"
 import { readFileSync } from "node:fs"
 import { lookup } from "node:dns/promises"
 import { pathToFileURL } from "node:url"
-import { parcaClient, collect, compare, fnTotals, parseProfile, flameTree, neighbours, CPU, WAITS, typeQuery } from "../tools/compare/compare.mjs"
+import { parcaClient, collect, compare, fnTotals, parseProfile, flameTree, neighbours, CPU, WAITS, typeQuery, esc } from "../tools/compare/compare.mjs"
 
 const url = (s) => (/^https?:\/\//.test(s) ? s : `http://${s}`).replace(/\/$/, "")
 const PARCA = url(process.env.PARCA || "http://localhost:7070")
@@ -251,17 +251,19 @@ const api = {
     return { fn, parts }
   },
 
-  // One function's network waits per destination port (the dport label; Go gRPC rounds carry none, dport=""), each
+  // One function's waits per value of a label: network per destination port (dport; Go gRPC rounds carry none,
+  // dport=""), or the SDK's db calls per operation (label=operation). Each
   // with its rounds and wait: the database apart from the other services. One merge per port and type: Parca drops
   // sample labels when it merges.
   async dests(q) {
     const { query } = await expr(q), calls = await expr(q, "calls", true), fn = q.get("fn")
     if (!fn) throw new Bad("fn: want a function name")
-    const r = range(q)
-    const ports = (await p.series(query, r, ["dport"])).sort((a, b) => b.total - a.total).slice(0, 8).map((s) => s.labels.dport ?? "").filter((x) => /^\d*$/.test(x))
-    const dests = await pool(ports.map((port) => async () => {
-      const [ns, n] = await Promise.all([samplesOf(withLabel(query, "dport", port), r), calls ? samplesOf(withLabel(calls.query, "dport", port), r) : null])
-      return { port, ns: neighbours(ns, fn).total, calls: n ? neighbours(n, fn).total : null }
+    const r = range(q), label = q.get("label") ?? "dport" // dport (network), operation (the SDK's db calls: "SELECT orders")
+    if (!["dport", "operation"].includes(label)) throw new Bad("label: want dport or operation")
+    const values = (await p.series(query, r, [label])).sort((a, b) => b.total - a.total).slice(0, 8).map((s) => s.labels[label] ?? "").filter((x) => label !== "dport" || /^\d*$/.test(x))
+    const dests = await pool(values.map((value) => async () => {
+      const [ns, n] = await Promise.all([samplesOf(withLabel(query, label, esc(value)), r), calls ? samplesOf(withLabel(calls.query, label, esc(value)), r) : null])
+      return { value, port: value, ns: neighbours(ns, fn).total, calls: n ? neighbours(n, fn).total : null }
     }))
     return { dests: dests.filter((d) => d.ns > 0).sort((a, b) => b.ns - a.ns) }
   },
