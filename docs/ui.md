@@ -140,6 +140,7 @@ The page finds collectors through `PRIOBY_STATUS`. The collector must run with `
 | `UI_TOKEN` | none | a token for scripts and Prometheus: `Authorization: Bearer <token>` |
 | `SOURCE_URL` | none | a link to a source line, with `{container}`, `{file}` and `{line}`, e.g. `https://github.com/acme/shop/blob/main/{file}#L{line}`. File names and lines on the page then link to your code |
 | `SOURCE_STRIP` | none | a regular expression cut from the start of a file path first, e.g. `^/src/` (the build directory) |
+| `TRACE_URL` | none | a search in your tracing tool for the traces around one slow call, with `{service}` (the container), `{start}` and `{end}` (Unix ms, a second either side of the call) or `{start_us}` and `{end_us}` (µs). Jaeger: `http://jaeger:16686/search?service={service}&start={start_us}&end={end_us}`. Each slowest call then has a **traces ↗** link |
 
 Without Docker: `PARCA=http://my-parca:7070 node ui/server.mjs` (Node 18 or newer, no packages).
 

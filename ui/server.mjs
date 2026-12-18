@@ -141,8 +141,9 @@ const api = {
   // Every profile type in Parca (the SDKs', the collector's, the agent's and any other sender's).
   async types() { return { types: await types() } },
   // The page's settings from the environment. SOURCE_URL: a link to a source line, with {container}, {file} and
-  // {line}; SOURCE_STRIP: a regular expression cut from the start of a file path first (the build directory).
-  async config() { return { sourceUrl: process.env.SOURCE_URL || null, sourceStrip: process.env.SOURCE_STRIP || null } },
+  // {line}; SOURCE_STRIP: a regular expression cut from the start of a file path first (the build directory);
+  // TRACE_URL: a search in a tracing tool around one slow call, with {service}, {start} and {end} (ms), {start_us}, {end_us}.
+  async config() { return { sourceUrl: process.env.SOURCE_URL || null, sourceStrip: process.env.SOURCE_STRIP || null, traceUrl: process.env.TRACE_URL || null } },
 
   // Label names in Parca, and the values of one label for one profile type with their totals.
   async labels(q) {

@@ -241,7 +241,7 @@ test("one app: each function's own time per signal, and the page's settings", as
   assert.equal(out.self.cpu["main.scoreOrders"], 1e9)
   assert.equal(out.self[Object.keys(out.waits)[0]]["main.listProducts"], 300e6)
   const [s, cfg] = await get("/api/config")
-  assert.equal(s, 200); assert.deepEqual(cfg, { sourceUrl: null, sourceStrip: null })
+  assert.equal(s, 200); assert.deepEqual(cfg, { sourceUrl: null, sourceStrip: null, traceUrl: null })
 })
 
 test("latency: one function's calls per bucket and its percentiles", async () => {

@@ -112,8 +112,11 @@ function flameBox(el, params, opts = {}) {
   load()
 }
 // A link to a source line when SOURCE_URL is set (/api/config), else the plain text.
-let config = null
-const loadConfig = async () => config ??= await get("config").catch(() => ({}))
+let config = null, knownTypes = null // profile types Parca has (a kind whose probe is off has none: it is left out)
+const loadConfig = async () => {
+  knownTypes = await get("types").then((r) => new Set(r.types.map((t) => t.id)), () => null)
+  return config ??= await get("config").catch(() => ({}))
+}
 function srcLink(container, file, line, text) {
   if (!config?.sourceUrl || !file) return H(text)
   const path = config.sourceStrip ? file.replace(new RegExp(config.sourceStrip), "") : file
@@ -372,7 +375,7 @@ async function app(q) {
   const container = q.get("container"), version = q.get("version") ?? "", asked = q.get("match") // none: the server picks your code
   let out, all, match = asked ?? ""
   const keep = { container, version, ...(asked != null ? { match: asked } : {}) }
-  try { [out, all] = await Promise.all([get("app", { container, version, match: asked ?? "auto", top: 40 }), get("apps")]); match = asked ?? out.match ?? "" }
+  try { [out, all] = await Promise.all([get("app", { container, version, match: asked ?? "auto", top: 40 }), get("apps"), loadConfig()]); match = asked ?? out.match ?? "" }
   catch (e) { return `<div class="crumb"><a href="#/apps">Apps</a> › ${H(container)}</div><h1>${H(container)}</h1><p class="err">${H(e.message)}</p>` }
   const d = all.to - all.from, mine = all.apps.filter((a) => a.container === container)
   const versions = [...new Set([...mine.map((a) => a.version).filter(Boolean), ...(version ? [version] : [])])]
@@ -509,7 +512,7 @@ const portName = (p) => p === "" ? "gRPC calls (Go, no port)" : PORTS[p] ? `${PO
 function signalsOf(out) {
   const Q = out.queries, keys = Object.keys(out.waits), counted = out.cpu.some((r) => r.a.calls)
   return [{ k: "cpu", label: "CPU", color: "var(--cpu)", query: Q.cpu, callsQ: counted ? Q.calls : null, verb: "running on the CPU", unit: "calls" },
-    ...SIGNALS.map(([k, , color], i) => ({ k, label: KIND_LABEL[k], color, query: Q[keys[i]], callsQ: Q[keys[i] + " calls"], verb: VERBS[k][0], unit: VERBS[k][1] })).filter((s) => s.query)]
+    ...SIGNALS.map(([k, , color], i) => ({ k, label: KIND_LABEL[k], color, query: Q[keys[i]], callsQ: Q[keys[i] + " calls"], verb: VERBS[k][0], unit: VERBS[k][1] })).filter((s) => s.query && (!knownTypes || knownTypes.has(s.query.split("{")[0])))]
 }
 const fnHref = (container, version, fn) => href("fn", { container, version, fn })
 // runs estimated from the steps: the call count most of its direct steps share (each within 5%); a function that
@@ -527,14 +530,21 @@ const span = (ms) => ms >= 6e4 ? `${fmt(ms / 6e4, ms % 6e4 ? 1 : 0)} min` : `${m
 const histo = (l) => { const max = Math.max(...l.buckets.map((b) => b.calls)); return `<div class="histo">${l.buckets.map((b) => `<span style="--k:${l.sig.color};height:${Math.max(2, 26 * b.calls / max).toFixed(0)}px" title="${b.le ? `${amount(b.le / 2, "nanoseconds")} to ${amount(b.le, "nanoseconds")}` : "longer"}: ${int(b.calls)} calls"></span>`).join("")}</div>` }
 // what a slow call was: its kind and where to
 const callWhat = (c) => c.reply ? `${c.phase === "connect" ? "connect, " : ""}${REPLY[c.reply] ?? c.reply}` : ({ udp: "DNS lookup", grpc: "gRPC call", "grpc-stream": "gRPC stream message", http: "HTTP request" })[c.proto] ?? (c.phase === "connect" ? "connect" : c.dport ? "round trip" : "gRPC call")
+// A search in the tracing tool (TRACE_URL) for the traces around one call: a second either side of it.
+function traceLink(container, c) {
+  if (!config?.traceUrl) return ""
+  const from = Math.floor(c.start) - 1000, to = Math.ceil(c.start + c.ns / 1e6) + 1000
+  const url = config.traceUrl.replaceAll("{service}", encodeURIComponent(container)).replaceAll("{start_us}", from * 1000).replaceAll("{end_us}", to * 1000).replaceAll("{start}", from).replaceAll("{end}", to)
+  return ` <a class="open" target="_blank" rel="noopener" href="${H(url)}">traces ↗</a>`
+}
 const slowTable = (calls, container, version) => table([["When"], ["Function"], ["What"], ["To"], ["Took", "n"]], calls.map((c) => `<tr><td>${new Date(c.start).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</td>
-  <td class="fn">${c.fn ? `<a class="mono" href="${fnHref(container, version, c.fn)}">${H(c.fn)}</a>` : "—"}</td><td>${H(callWhat(c))}</td><td>${c.proto === "udp" ? "DNS :53" : c.dport ? H(portName(c.dport)) : "gRPC"}</td><td class="n"><b>${amount(c.ns, "nanoseconds")}</b></td></tr>`))
+  <td class="fn">${c.fn ? `<a class="mono" href="${fnHref(container, version, c.fn)}">${H(c.fn)}</a>` : "—"}</td><td>${H(callWhat(c))}</td><td>${c.proto === "udp" ? "DNS :53" : c.dport ? H(portName(c.dport)) : "gRPC"}</td><td class="n"><b>${amount(c.ns, "nanoseconds")}</b>${traceLink(container, c)}</td></tr>`))
 const median = (v) => { const s = [...v].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : null }
 async function fnPage(q) {
   const container = q.get("container"), version = q.get("version") ?? "", fn = q.get("fn")
   const crumb = `<div class="crumb"><a href="#/apps">Apps</a> › <a href="${href("app", { container, version })}">${H(container)}</a> › function</div><h1 class="mono fnh">${H(fn)}</h1>`
-  let out, all
-  try { [out, all] = await Promise.all([get("app", { container, version, match: "auto", top: 1 }), get("apps"), loadConfig()]) } catch (e) { return crumb + `<p class="err">${H(e.message)}</p>` }
+  let out
+  try { [out] = await Promise.all([get("app", { container, version, match: "auto", top: 1 }), loadConfig()]) } catch (e) { return crumb + `<p class="err">${H(e.message)}</p>` }
   const sigs = signalsOf(out), Q = out.queries
   appSignals = sigs
   // what it spent its time on, per signal (one merge each), and its exact runs when the collector counts them (-calls)
@@ -576,9 +586,14 @@ async function fnPage(q) {
   const perCallSlices = mainW ? mainW.f.points.filter(([, v, c]) => c >= 5).map(([t, v, c]) => [t, v / c]) : []
   const normal = median(perCallSlices.map(([, x]) => x)), now = perCallSlices.at(-1)?.[1] ?? null, ratio = normal && now ? now / normal : null
   // share of the app
-  const app = all.apps.filter((a) => a.container === container && (!version || a.version === version)).reduce((t, a) => ({ wait: t.wait + a.netNs + a.fsyncNs }), { wait: 0 })
-  const fnWait = per.filter((p) => p.sig.k === "net" || p.sig.k === "disk").reduce((t, p) => t + p.total, 0)
-  const cpuShare = cpu && out.cpuTotalNs.a ? cpu.total / out.cpuTotalNs.a : 0, waitShare = app.wait ? fnWait / app.wait : 0
+  // every kind of wait in the app's own code (each wait once, in its deepest own function: "Its own"), counted like
+  // "measured"; idle threads' futex sleeps and other waits outside your code are left out
+  const kOf = Object.fromEntries(Object.keys(out.waits).map((t, i) => [t, SIGNALS[i][0]]))
+  const tot = Object.fromEntries(Object.keys(out.waits).map((t) => [t, Object.values(out.self?.[t] ?? {}).reduce((x, y) => x + y, 0)]))
+  const appNet = Object.entries(tot).some(([t, v]) => kOf[t] === "net" && v > 0)
+  const appWait = Object.entries(tot).reduce((s, [t, v]) => s + ((appNet && (kOf[t] === "db" || kOf[t] === "http")) || kOf[t] === "stream" ? 0 : v), 0)
+  const fnWait = summed.filter((p) => p.sig.k !== "cpu").reduce((t, p) => t + p.total, 0)
+  const cpuShare = cpu && out.cpuTotalNs.a ? cpu.total / out.cpuTotalNs.a : 0, waitShare = appWait ? Math.min(1, fnWait / appWait) : 0
   const file = fileOf(fn, per), lines = waits.flatMap((p) => p.f.lines.map(([l, v]) => ({ l, v, sig: p.sig }))).filter((x) => x.l && x.v >= total * 0.005 && file && !(goroot(file) && !stdGo(fn)))
   // what one run is made of: each destination of its network waits, disk flushes, SDK calls, CPU
   const rows = [
@@ -598,7 +613,7 @@ async function fnPage(q) {
   const t = (color, label, big, sub) => tile({ color, label, big: `<b>${big}</b>`, sub })
   h += `<div class="tiles">${t("var(--accent)", "Runs", exact ? int(exact) : est ? `≈ ${int(est)}` : "not counted", exact ? `counted exactly · ${fmt(exact / Math.max(activeMin, 1 / 6), 1)} per minute while it ran` : est ? `estimated from its steps (each step's calls) · ${fmt(est / Math.max(activeMin, 1 / 6), 1)} per minute while it ran` : parts.some((p) => p.sig.k !== "cpu" && p.steps.some((x) => x.fn !== "(itself)" && x.calls > 0)) ? "its steps run different numbers of times, so its runs cannot be told from them; the collector's -calls counts them (native code)" : "the collector's -calls counts them (native code)")}
     ${t("var(--accent)", "Time per run", perRun ? `${exact ? "" : "≈ "}${amount(perRun, "nanoseconds")}` : "—", timedRun ? "each run timed from start to end (PRIOBY_COUNT)" : perRun ? "all its CPU and waits ÷ runs" : "needs runs; per-call times are below")}
-    ${t("var(--wait)", "Share of the app", `${pct(Math.max(waitShare, cpuShare))}`, `${pct(waitShare)} of the app's network and disk waits · ${pct(cpuShare)} of its CPU`)}
+    ${t("var(--wait)", "Share of the app", `${pct(Math.max(waitShare, cpuShare))}`, `${pct(waitShare)} of the app's waits · ${pct(cpuShare)} of its CPU`)}
     ${t(ratio && ratio >= 1.5 ? "var(--bad)" : "var(--good)", "Now vs normal", now ? amount(now, "nanoseconds") : "—", normal ? `per ${mainW.sig.unit === "flushes" ? "flush" : "call"} in its latest slice · normal ${amount(normal, "nanoseconds")} (the median)${ratio ? ` · ${ratio >= 1.5 ? `${fmt(ratio, 1)}× slower` : ratio <= 0.67 ? `${fmt(1 / ratio, 1)}× faster` : "about normal"}` : ""}` : "needs a few calls per slice")}</div>`
   // what one run is made of
   h += `<h2>What its time is spent on</h2><p class="lead">${runs ? `Per run: each part's time ÷ ${exact ? "" : "≈ "}${int(runs)} runs. ` : ""}Per call: the time of one round trip, flush or call. "Measured" adds up its CPU and waits over all its runs; time in sleeps and Go channel or mutex waits is not measured.</p>
