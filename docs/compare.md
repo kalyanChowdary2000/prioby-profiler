@@ -58,6 +58,44 @@ node compare.mjs --parca "$PARCA" --container shop --a version="$OLD" --b versio
 
 It exits 1, and lists the functions, when a function's time per call (CPU or wait) or its share of the app's CPU rose by more than 25%. Rows with fewer than 10 calls on a side are not judged. Pick the threshold above your normal noise: in the lab, disk flush times moved by about 20% between two runs of the same code, so a 20% gate flagged an unchanged `fsync` function. Exit code 2 means the command could not run (no data for a side, bad options).
 
+## 5. A pull request comment (GitHub Actions)
+
+`.github/actions/prioby-compare` runs the same gate and posts its tables as one comment on the pull request, updated on every run (one comment per app). It fails the job when a function got slower (exit 1) or the comparison could not run (exit 2), after commenting. The runner must reach your Parca server (a self-hosted runner, or Parca behind a proxy with `PRIOBY_TOKEN`).
+
+```yaml
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write # the comment
+jobs:
+  prioby:
+    runs-on: ubuntu-24.04 # needs Node 18 or newer, bash and gh: GitHub's runners have them
+    steps:
+      # ... deploy the pull request's build to staging with version=${{ github.event.pull_request.head.sha }} and let it take traffic ...
+      - uses: kalyanChowdary2000/prioby-profiler/.github/actions/prioby-compare@main # pin a release tag or commit
+        with:
+          parca: ${{ vars.PARCA_URL }}
+          container: shop
+          a: version=${{ github.event.pull_request.base.sha }}
+          b: version=${{ github.event.pull_request.head.sha }}
+          since: 2h
+          match: shop
+          fail-over: 25
+          parca-token: ${{ secrets.PARCA_TOKEN }} # optional
+```
+
+| Input | Default | Meaning |
+|---|---|---|
+| `parca` | required | Parca server URL |
+| `container`, `a`, `b` | required | as `--container`, `--a`, `--b` above |
+| `since`, `match` | `2h`, none | as `--since`, `--match` |
+| `fail-over` | `25` | as `--fail-over` |
+| `parca-token` | none | sent as `PRIOBY_TOKEN` |
+| `comment` | `true` | `false`: no comment, only the job summary and the exit code |
+| `github-token` | `github.token` | the token that writes the comment |
+
+Outputs: `result` (`pass`, `slower`, `error`) and `report` (the Markdown file). The report is also added to the job summary. To keep the job green and only comment, set `continue-on-error: true` on the step. A pull request from a fork gets a read-only token, so the comment fails there; run it on `pull_request_target` only if you know what that exposes.
+
 ## Rules of thumb
 
 - Give both sides similar traffic; per-call numbers are fair across different amounts of traffic, totals are not.

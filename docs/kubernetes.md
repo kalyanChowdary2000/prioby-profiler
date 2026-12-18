@@ -51,7 +51,40 @@ kubectl apply -f deploy/kubernetes/ui.yaml
 kubectl -n parca port-forward svc/prioby-ui 7171 &
 ```
 
-Open http://localhost:7171 ([what it shows](ui.md)). `ui.yaml` adds a headless Service, `prioby-status`, whose name resolves to every collector pod, so the Hosts page shows each node. It also adds the page's Deployment (it runs as non-root, with a read-only file system and no API token) and a Service. The page has no login: reach it with `port-forward`, or put an authenticating proxy in front of it.
+Open http://localhost:7171 ([what it shows](ui.md)). `ui.yaml` adds a headless Service, `prioby-status`, whose name resolves to every collector pod, so the Hosts page shows each node. It also adds the page's Deployment (it runs as non-root, with a read-only file system and no API token) and a Service. Without a login the page is open to anyone who reaches it: use `port-forward`, or set one ([ui.md](ui.md#login)) from a secret, by uncommenting `UI_USER`, `UI_PASSWORD` and `UI_TOKEN` in `ui.yaml`:
+
+```sh
+kubectl -n parca create secret generic prioby-ui --from-literal=user=ops --from-literal=password='<a long password>' --from-literal=token='<a long random token>'
+```
+
+## Protect Parca
+
+Parca has no login: anything in the cluster that reaches `parca:7070` can read and write profiles. A NetworkPolicy that lets in only the agent, the collector and the page (needs a network plugin that enforces NetworkPolicy; not tested here):
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: parca-ingress, namespace: parca }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: parca } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchExpressions: [{ key: app.kubernetes.io/name, operator: In, values: [parca-agent, prioby, prioby-ui] }] }
+      ports: [{ port: 7070 }]
+```
+
+Check the labels first: `kubectl -n parca get pods --show-labels`. Add Prometheus or other readers to the list. For access from outside the cluster, put a reverse proxy with a login in front of it, as for Docker ([install.md](install.md#protect-parca)).
+
+## Parca's memory
+
+Parca keeps profiles in memory and drops the oldest past `--storage-active-memory` (default 512 MiB; it has no retention by age, [install.md](install.md#parcas-memory-and-retention)). To keep more, add the flag to its Deployment and give the container about 2.7 times that in RAM:
+
+```sh
+kubectl -n parca patch deployment parca --type=json -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--storage-active-memory=2147483648"}]'
+```
+
+Upload volume per node: [install.md](install.md#upload-volume-per-host).
 
 ## Labels
 

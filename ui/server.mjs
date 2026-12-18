@@ -9,10 +9,14 @@
 //                  (a Kubernetes headless Service) means every one of them        default none
 //   PRIOBY_TOKEN   bearer token for Parca                          default none
 //   PORT           port of this page                               default 7171
-// The page has no login, like Parca's: keep it on a private network.
+//   UI_USER, UI_PASSWORD  a login for the page (HTTP basic auth: the browser asks)  default none
+//   UI_TOKEN       a token for scripts and Prometheus (Authorization: Bearer <token>)  default none
+// Without UI_USER or UI_TOKEN the page has no login, like Parca's: keep it on a private network.
 import { createServer } from "node:http"
+import { createHash, timingSafeEqual } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { lookup } from "node:dns/promises"
+import { gzipSync } from "node:zlib"
 import { pathToFileURL } from "node:url"
 import { parcaClient, collect, compare, fnTotals, parseProfile, flameTree, neighbours, CPU, WAITS, typeQuery, esc } from "../tools/compare/compare.mjs"
 
@@ -25,6 +29,15 @@ const p = parcaClient(PARCA)
 const FILES = Object.fromEntries([["index.html", "text/html; charset=utf-8"], ["app.js", "text/javascript"], ["views.js", "text/javascript"]]
   .map(([f, type]) => [f, { type, body: readFileSync(new URL(f, import.meta.url)) }]))
 
+// the Authorization headers that let a request in; none: the page is open. Read per request, so tests can switch it.
+const logins = (e = process.env) => [
+  e.UI_USER && e.UI_PASSWORD && `Basic ${Buffer.from(`${e.UI_USER}:${e.UI_PASSWORD}`).toString("base64")}`,
+  e.UI_TOKEN && `Bearer ${e.UI_TOKEN}`,
+].filter(Boolean)
+// constant time: both sides hashed to the same length first
+const same = (a, b) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest())
+// a response that is not JSON: a download, or Prometheus text
+class Raw { constructor(type, body, headers = {}) { Object.assign(this, { type, body, headers }) } }
 class Bad extends Error { constructor(m, code = 400) { super(m); this.code = code } }
 // the time range: from/to (epoch ms, a range picked on a chart), else the last `since`
 const range = (q) => {
@@ -381,22 +394,81 @@ const api = {
     }
     return { configured: STATUS, collectors, nodes: Object.values(nodes).sort((a, b) => a.node.localeCompare(b.node)), parcaError }
   },
+
+  // The merged profile of a query in the time range, as a gzipped pprof file to download (go tool pprof, speedscope).
+  async pprof(q) {
+    const { query, type } = await expr(q), r = range(q)
+    const b = await p.pprof(query, r)
+    if (!b) throw new Bad("no data for this query in this time range", 404)
+    const name = `${type.name}-${type.sampleType}-${new Date(r[0]).toISOString().replace(/[:.]/g, "-")}.pb.gz`
+    return new Raw("application/vnd.google.protobuf", b[0] === 0x1f && b[1] === 0x8b ? b : gzipSync(b), { "Content-Disposition": `attachment; filename="${name}"` })
+  },
+}
+
+// /metrics, for Prometheus alerts: per app (container, version) its network and disk waits, and per function of its own
+// code (the app page's top 5, `hot`) its waits, all over the last 5 minutes. Built at most once a minute, in the
+// background after the first scrape: each app costs about 15 Parca queries (20 apps took 12 s in the lab, more than
+// Prometheus' 10 s scrape timeout). Numbers older than 5 minutes are not served: the scrape waits, or fails with Parca.
+const KINDS = ["network", "fsync", "db", "http", "grpc", "connect", "dns", "failed"] // WAITS in order
+const metricsCache = { at: 0, text: null, running: null }
+async function metrics() {
+  if (Date.now() - metricsCache.at > 60e3)
+    metricsCache.running ??= buildMetrics().then((text) => Object.assign(metricsCache, { at: Date.now(), text })).finally(() => { metricsCache.running = null })
+  const run = metricsCache.running
+  if (metricsCache.text == null || Date.now() - metricsCache.at > 300e3) await run
+  else run?.catch(() => {}) // a failed refresh is tried again at the next scrape
+  return new Raw("text/plain; version=0.0.4", metricsCache.text)
+}
+async function buildMetrics() {
+  const { apps } = await api.apps(new URLSearchParams({ since: "5m" }))
+  // shortcut: the 50 apps with the most wait; raise it if one Prometheus watches more apps through one page
+  const top = apps.sort((a, b) => b.netNs + b.fsyncNs - a.netNs - a.fsyncNs).slice(0, 50)
+  const hot = await pool(top.map((a) => () => api.app(new URLSearchParams({ container: a.container, version: a.version, match: "auto", since: "5m" })).then((x) => x.hot, () => [])))
+  const lbl = (o) => `{${Object.entries(o).map(([k, v]) => `${k}="${String(v).replace(/[\\"]/g, "\\$&").replace(/\n/g, "\\n")}"`).join(",")}}`
+  const m = {
+    prioby_app_wait_seconds: ["Seconds the app waited in the last 5 minutes, by kind (network: database and other services; fsync: disk flushes).", []],
+    prioby_app_calls: ["Calls the app made in the last 5 minutes, by kind.", []],
+    prioby_function_wait_seconds: ["Seconds waited in the last 5 minutes, charged to the deepest function of the app's own code (its top 5).", []],
+    prioby_function_calls: ["Calls in the last 5 minutes of the functions in prioby_function_wait_seconds.", []],
+  }
+  top.forEach((a, i) => {
+    const app = { container: a.container, version: a.version }
+    for (const [kind, ns, calls] of [["network", a.netNs, a.netCalls], ["fsync", a.fsyncNs, a.fsyncCalls]]) {
+      m.prioby_app_wait_seconds[1].push(lbl({ ...app, kind }) + " " + ns / 1e9)
+      m.prioby_app_calls[1].push(lbl({ ...app, kind }) + " " + calls)
+    }
+    for (const h of hot[i]) {
+      const l = lbl({ ...app, kind: KINDS[WAITS.findIndex((w) => w[0] === h.kind)], function: h.fn })
+      m.prioby_function_wait_seconds[1].push(l + " " + h.ns / 1e9)
+      m.prioby_function_calls[1].push(l + " " + h.calls)
+    }
+  })
+  return Object.entries(m).map(([name, [help, rows]]) => `# HELP ${name} ${help}\n# TYPE ${name} gauge\n${rows.map((r) => name + r + "\n").join("")}`).join("")
 }
 
 export const server = createServer(async (req, res) => {
   const u = new URL(req.url, "http://x")
-  const send = (status, type, body) => { res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }); res.end(body) }
+  const send = (status, type, body, headers = {}) => { res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...headers }); res.end(body) }
   if (req.method !== "GET") return send(405, "text/plain", "GET only")
+  if (u.pathname === "/healthz") return send(200, "text/plain", "ok") // open: the readiness probe has no login
+  const ok = logins()
+  if (ok.length && !ok.some((l) => same(req.headers.authorization ?? "", l)))
+    return send(401, "text/plain", "login required", { "WWW-Authenticate": ok[0].startsWith("Basic") ? 'Basic realm="Prioby", charset="UTF-8"' : 'Bearer realm="Prioby"' })
   const name = u.pathname === "/" ? "index.html" : u.pathname.slice(1), file = Object.hasOwn(FILES, name) && FILES[name]
   if (file) return send(200, file.type, file.body)
-  if (u.pathname === "/healthz") return send(200, "text/plain", "ok")
-  const fn = u.pathname.startsWith("/api/") && Object.hasOwn(api, u.pathname.slice(5)) && api[u.pathname.slice(5)]
+  const fn = u.pathname === "/metrics" ? metrics : u.pathname.startsWith("/api/") && Object.hasOwn(api, u.pathname.slice(5)) && api[u.pathname.slice(5)]
   if (!fn) return send(404, "text/plain", "not found")
   try {
-    send(200, "application/json", JSON.stringify(await fn(u.searchParams)))
+    const out = await fn(u.searchParams)
+    out instanceof Raw ? send(200, out.type, out.body, out.headers) : send(200, "application/json", JSON.stringify(out))
   } catch (e) {
     send(e instanceof Bad ? e.code : 502, "application/json", JSON.stringify({ error: e instanceof Bad ? e.message : `Parca: ${e.message}` }))
   }
 })
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) server.listen(PORT, () => console.log(`prioby ui on :${PORT}, reading ${PARCA}${STATUS.length ? `, collectors ${STATUS.join(", ")}` : ""}`))
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const e = process.env
+  if (!e.UI_USER !== !e.UI_PASSWORD) { console.error("UI_USER and UI_PASSWORD: set both, or neither"); process.exit(2) }
+  const login = [e.UI_USER && `basic auth for ${e.UI_USER}`, e.UI_TOKEN && "bearer token (UI_TOKEN)"].filter(Boolean).join(" or ")
+  server.listen(PORT, () => console.log(`prioby ui on :${PORT}, reading ${PARCA}${STATUS.length ? `, collectors ${STATUS.join(", ")}` : ""}; ${login ? `login: ${login}` : "no login (UI_USER/UI_PASSWORD or UI_TOKEN unset): open to anyone who can reach this port"}`))
+}

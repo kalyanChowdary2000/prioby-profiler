@@ -2,7 +2,7 @@
 # collector's /status. Install and open: docs/kubernetes.md.
 #   kubectl apply -f deploy/kubernetes/ui.yaml
 #   kubectl -n parca port-forward svc/prioby-ui 7171   # then http://localhost:7171
-# The page has no login, like Parca's: do not expose it outside a private network without an authenticating proxy.
+# Without UI_USER/UI_PASSWORD or UI_TOKEN (below) the page has no login, like Parca's: keep it on a private network.
 #
 # Headless: its DNS name resolves to every collector pod, so the page finds each node's /status.
 apiVersion: v1
@@ -36,6 +36,11 @@ spec:
           env:
             - { name: PARCA, value: "http://parca.parca.svc.cluster.local:7070" }
             - { name: PRIOBY_STATUS, value: "prioby-status.parca.svc.cluster.local:9464" }
+            # A login for the page (docs/ui.md#login), from: kubectl -n parca create secret generic prioby-ui
+            #   --from-literal=user=ops --from-literal=password=... --from-literal=token=...
+            # - { name: UI_USER, valueFrom: { secretKeyRef: { name: prioby-ui, key: user } } }
+            # - { name: UI_PASSWORD, valueFrom: { secretKeyRef: { name: prioby-ui, key: password } } }
+            # - { name: UI_TOKEN, valueFrom: { secretKeyRef: { name: prioby-ui, key: token } } }
           ports: [{ name: http, containerPort: 7171 }]
           securityContext:
             runAsNonRoot: true

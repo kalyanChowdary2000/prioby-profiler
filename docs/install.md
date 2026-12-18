@@ -47,9 +47,12 @@ Optional settings go in front of the command, like `PARCA` above:
 | `CPU_HZ` | `19` | agent CPU samples per second (below) |
 | `PRIOBY_CALLS` | none | native functions to count (`-calls`, below) |
 | `PARCA_PORT` | `7070` | web page port of the `--profile parca` server |
+| `PARCA_MEMORY` | `536870912` (512 MiB) | memory the `--profile parca` server keeps profiles in; past it the oldest are dropped ([below](#parcas-memory-and-retention)) |
 | `PARCA_BIND` | `127.0.0.1` | address that port listens on; `0.0.0.0` opens it to the network (it has no login) |
 | `PRIOBY_TOKEN` | none | sent as `Authorization: Bearer <token>` with every write, for a proxy in front of Parca |
 | `UI_PORT` | `7171` | port of the Prioby page (on `PARCA_BIND`) |
+| `UI_USER`, `UI_PASSWORD` | none | a login for the Prioby page (basic auth); without it and `UI_TOKEN` the page is open ([ui.md](ui.md#login)) |
+| `UI_TOKEN` | none | a bearer token for the Prioby page, for scripts and Prometheus |
 
 **Check it:** `docker compose -f deploy/compose.yml ps` shows `prioby` as `healthy` within a minute: it has written a test profile to Parca. `docker compose -f deploy/compose.yml exec prioby /prioby -check -server http://${PARCA:-parca:7070}` prints what this host supports (kernel, BTF, capabilities, the Parca server, container labels) with `ok`, `warn` or `FAIL` per line. On the Prioby page, your apps' waits appear 10 s after they do network or disk work, next to the agent's CPU profiles.
 
@@ -128,6 +131,56 @@ Fixed sizes in this version. Past them data is lost, not memory: none of them gr
 | A network round's two halves must meet within | 30 s | the half is dropped and counted as unjoined (an idle pooled connection can lose its last round) |
 | Unsent windows while Parca is down | 30 (5 minutes at `-flush 10s`) | the oldest window is dropped, counted in `prioby_windows_dropped_total` |
 | Series per window | not capped | one series per (process, port) with activity; a host with very many short-lived processes makes large uploads. Not measured at scale |
+
+## Protect Parca
+
+Parca v0.30.1 has no login: anyone who reaches its port can read every profile and write new ones. Pick one:
+
+- **This machine only.** The `--profile parca` server listens on `127.0.0.1` (`PARCA_BIND`); the agent, the collector and the page reach it over the Compose network. From another computer: `ssh -L 7070:localhost:7070 <server>`.
+- **A private network.** Allow its port (7070, HTTP and gRPC on one port) only from the hosts that run the agent and the collector, and from the Prioby page, with your firewall or security groups. On Kubernetes, a NetworkPolicy ([kubernetes.md](kubernetes.md#protect-parca)).
+- **A reverse proxy that checks a token** (nginx, Caddy, Envoy, oauth2-proxy) in front of Parca, with TLS. The senders send `Authorization: Bearer <token>`: the collector, the page and `compare.mjs` with `PRIOBY_TOKEN`; the agent with `--remote-store-bearer-token` (or `PARCA_BEARER_TOKEN`). The agent speaks gRPC, so the proxy must pass HTTP/2 (`grpc_pass` in nginx). Not tested here.
+
+The Prioby page has its own login (`UI_USER`, `UI_TOKEN`); with it, the page can be reached while Parca stays private.
+
+## Parca's memory and retention
+
+Parca v0.30.1 has no retention by age. It keeps profiles in memory, `--storage-active-memory` bytes (default 512 MiB; `PARCA_MEMORY` in the Compose file), and drops the oldest once that is full. Data is also lost when the server restarts. So the time you can look back is memory divided by the rate profiles arrive:
+
+- In the lab (one host: 12 Online Boutique services, the demo store and Parca's own processes, all profiled), with the default 512 MiB, Parca used 1.35 GiB of RAM, and profiles from 11 hours earlier could still be read. The lab was idle for much of those hours, so that is not a measured limit. Give the process about 2.7× `PARCA_MEMORY` of RAM, as there.
+- To keep a working day of a busy host, raise it: `PARCA_MEMORY=4294967296` (4 GiB) is what the tool-matrix lab needed so it lost nothing in a run (`lab/parca/docker-compose.yml`).
+- To keep profiles across restarts and past memory, Parca has `--enable-persistence` (blocks written to the `object_storage` bucket of `parca.yaml`, with `--storage-path`). It has no clean-up by age either; that disk grows until you remove old data. Not tested here.
+
+## Upload volume per host
+
+Each host sends two streams to Parca:
+
+- **The collector:** one series per process and destination port with activity, every `-flush` (10 s). Its counter `prioby_series_written_total` (in `-metrics` and `/status`) gives the rate. Bytes per host ≈ series per second × the bytes of one series. Measured in the lab (the one host above, read from the collector container's network counter and its `/status`): 879 series in 10 minutes, 1.66 MB sent: 1.9 KB per series, 2.8 KB/s, about 240 MB a day; in the next 5 minutes, with the demo store under load, 795 series, 1.38 MB: 1.7 KB per series, 4.6 KB/s. The bytes include HTTP and TCP overhead (JSON with base64 pprof).
+- **The stock agent** (CPU and off-CPU at 0.1, 19 Hz, and the debuginfo of new binaries): it has no byte counter. Its container's network counter on the same host read 430 KB/s over 5 minutes and 590 KB/s over 2 minutes, while it was still uploading debuginfo (Parca's debuginfo `Upload` counter kept rising), so take that as an upper bound for a host with about 20 busy containers and many short-lived processes; its steady rate was not isolated. The agent, not Prioby, is most of a host's upload.
+
+Budget per host: `rate(prioby_series_written_total[5m])` × 1.9 KB for the collector, plus the agent's own. The collector's part grows with the number of busy processes and ports and the depth of their stacks, not with the number of calls: a window sums every call of one stack into one sample.
+
+## Go's own profiles (pprof)
+
+Go apps can serve their own memory, block, mutex and goroutine profiles with `net/http/pprof`, and Parca scrapes them: no SDK. `deploy/parca.yaml` has a commented `scrape_configs` example; uncomment it, list your apps, and restart Parca. Profiles arrive as `memory` (heap and allocs: `inuse_space`, `alloc_space`, ...), `block`, `mutex` and `goroutine`, labeled `job`, `instance` and any labels you add (add `container` to filter them with the app's CPU and waits).
+
+In the app, serve pprof on a port of its own, and turn on block and mutex profiles (they are off by default):
+
+```go
+import (
+	"net/http"
+	_ "net/http/pprof" // adds /debug/pprof/ to http.DefaultServeMux
+	"runtime"
+	"time"
+)
+
+func init() {
+	runtime.SetBlockProfileRate(int(time.Millisecond)) // about one sample per ms spent blocked
+	runtime.SetMutexProfileFraction(10)                // one in 10 contended mutex events
+	go http.ListenAndServe(":6060", nil)               // keep the app's own routes on another mux and port
+}
+```
+
+A lower block rate or mutex fraction records more and costs more; 1 ms and 10 are a cautious start. `deploy/demo-lab/store/main.go` does this (`servePprof`). The demo lab has no Parca of its own: with Prioby's Compose file running, `docker network connect prioby_default demo-store`, then the example job (target `demo-store:6060`) scrapes it. Checked: Parca v0.30.1 scraped all four profile types from the store, labeled `container="demo-store"`.
 
 ## Compare two builds (optional)
 
