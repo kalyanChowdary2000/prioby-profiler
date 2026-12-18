@@ -145,3 +145,21 @@ func mustInt(s string) int64 {
 	n, _ := strconv.ParseInt(s, 10, 64)
 	return n
 }
+
+// Every network call carries proto (tcp for TCP rounds and connects), so a regex on proto can select them.
+func TestNetCallProto(t *testing.T) {
+	r := &traceReporter{net: newAgg("prioby_net", "net_wait", "nanoseconds"), slow: newSlowest(5)}
+	fr := []frame{{Fn: "q"}}
+	r.netCall(seriesKey{PID: 1, DPort: 5432}, fr, 10, 1)
+	r.netCall(seriesKey{PID: 1, DPort: 443, Kind: kindConnect}, fr, 10, 2)
+	r.netCall(seriesKey{PID: 1, DPort: 53, Kind: kindUDP}, fr, 10, 3)
+	r.netCall(seriesKey{PID: 1, DPort: 8080, Proto: "http"}, fr, 10, 4)
+	got := map[string]string{}
+	for _, s := range r.net.flush(time.Unix(0, 0), time.Second) {
+		got[s.labels["dport"]] = s.labels["proto"]
+	}
+	want := map[string]string{"5432": "tcp", "443": "tcp", "53": "udp", "8080": "http"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("proto: got %v, want %v", got, want)
+	}
+}

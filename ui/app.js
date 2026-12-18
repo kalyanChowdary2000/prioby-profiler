@@ -345,6 +345,7 @@ const SIGNALS = [ // key in out.waits order, label, color, source
   ["net", "Network", "var(--net)", "Prioby"], ["disk", "Disk", "var(--disk)", "Prioby"], ["db", "DB call", "var(--wait)", "SDK"],
   ["http", "HTTP call", "#f2a600", "SDK"], ["grpc", "gRPC call", "#6a4ce2", "SDK"],
   ["connect", "Connecting", "#008a17", "Prioby"], ["dns", "DNS", "#ee7fac", "Prioby"], ["fail", "Failed calls", "#ec4647", "Prioby"],
+  ["stream", "gRPC streams", "#6a4ce2", "Prioby"],
 ]
 async function app(q) {
   const container = q.get("container"), version = q.get("version") ?? "", asked = q.get("match") // none: the server picks your code
@@ -401,7 +402,7 @@ async function app(q) {
   const groups = [...byFn.values()].map((g, i) => ({ ...g, id: `ld${i}`, total: measured(g.by), own: Math.min(ownOf(g), measured(g.by)) })) // two queries a moment apart: never more than its total.sort((x, y) => y.total - x.total)
   const kinds = ["cpu", ...SIGNALS.map((s) => s[0])], cols = kinds.filter((k) => rows.some((r) => r.k === k))
   const max = Math.max(0, ...groups.map((g) => g.total)), colorOf = Object.fromEntries([["cpu", "var(--cpu)"], ...SIGNALS.map(([k, , c]) => [k, c])])
-  const whyNone = { cpu: "no CPU samples", net: "no database or service calls seen", disk: "no disk flushes (fsync) seen", db: "async DB calls need the Prioby SDK (Node.js, Python, Ruby, Java, .NET)", http: "async HTTP calls need the Prioby SDK", grpc: "Go gRPC calls are under Network (with no port); other languages need the Prioby SDK", connect: "no TCP connects timed (needs a collector with connect timing)", dns: "no DNS lookups timed (needs a collector with DNS timing)", fail: "no failed calls: every call got its reply" }
+  const whyNone = { cpu: "no CPU samples", net: "no database or service calls seen", disk: "no disk flushes (fsync) seen", db: "async DB calls need the Prioby SDK (Node.js, Python, Ruby, Java, .NET)", http: "async HTTP calls need the Prioby SDK", grpc: "Go gRPC calls are under Network (with no port); other languages need the Prioby SDK", connect: "no TCP connects timed (needs a collector with connect timing)", dns: "no DNS lookups timed (needs a collector with DNS timing)", fail: "no failed calls: every call got its reply", stream: "no Go gRPC streams read" }
   const unitOf = { cpu: "calls", ...Object.fromEntries(Object.entries(VERBS).map(([k, v]) => [k, v[1]])) }
   const cell = (r) => !r ? `<td class="n muted">—</td>` : `<td class="n">${amount(r.ns, "nanoseconds")}${r.calls ? `<div class="small muted">${int(r.calls)} ${unitOf[r.k]} × <b>${perCall(r.ns, r.calls, "nanoseconds")}</b></div>` : ""}</td>`
   appSignals = signalsOf(out)
@@ -446,8 +447,8 @@ async function app(q) {
   return h
 }
 // a function's measured time over its kinds: CPU and waits; the SDK's async db/http calls are the network's waits
-// seen again when it has network waits, so they are not added twice
-const measured = (by) => Object.entries(by).reduce((t, [k, r]) => t + (by.net && (k === "db" || k === "http") ? 0 : r.ns ?? r), 0)
+// seen again when it has network waits, so they are not added twice; a gRPC stream's wait includes its idle time
+const measured = (by) => Object.entries(by).reduce((t, [k, r]) => t + ((by.net && (k === "db" || k === "http")) || k === "stream" ? 0 : r.ns ?? r), 0)
 // the load line of each function row: its time measured in each slice; one /api/fnseries call per signal
 async function loadLines(groups, rows) {
   const sigs = new Map()
@@ -472,9 +473,9 @@ const sliceTime = (i, from, to, n) => { const t = (x) => new Date(x).toLocaleTim
 // with the collector's -calls, else estimated from its steps, else "not counted"), how long one run takes, what one
 // run spends its time on (each database port and service apart, disk flushes, CPU), whether that is normal, who calls
 // it, which lines wait, and when it ran.
-const KIND_LABEL = { cpu: "CPU", net: "Network", disk: "Disk flushes", db: "DB call", http: "HTTP call", grpc: "gRPC call", connect: "Connecting", dns: "DNS", fail: "Failed calls" }
-const VERBS = { net: ["waiting on databases and services", "round trips"], disk: ["waiting on disk flushes", "flushes"], db: ["in async database calls (SDK)", "calls"], http: ["in async HTTP calls (SDK)", "calls"], grpc: ["in gRPC calls (SDK)", "calls"],
-  connect: ["connecting to databases and services", "connects"], dns: ["waiting on DNS lookups", "lookups"], fail: ["in calls that failed (no reply, reset, refused)", "failed calls"] }
+const KIND_LABEL = { cpu: "CPU", net: "Network", disk: "Disk flushes", db: "DB call", http: "HTTP call", grpc: "gRPC call", connect: "Connecting", dns: "DNS", fail: "Failed calls", stream: "gRPC streams" }
+const VERBS = { net: ["waiting on databases and services", "calls"], disk: ["waiting on disk flushes", "flushes"], db: ["in async database calls (SDK)", "calls"], http: ["in async HTTP calls (SDK)", "calls"], grpc: ["in gRPC calls (SDK)", "calls"],
+  connect: ["connecting to databases and services", "connects"], dns: ["waiting on DNS lookups", "lookups"], fail: ["in calls that failed (no reply, reset, refused)", "failed calls"], stream: ["waiting for gRPC stream messages (idle time included)", "messages"] }
 const REPLY = { none: "no reply (it gave up)", closed: "closed by the other side", reset: "connection reset", refused: "connection refused", timeout: "connect timed out", error: "network error" }
 const PORTS = { 5432: "Postgres", 3306: "MySQL", 6379: "Redis", 27017: "MongoDB", 9042: "Cassandra", 11211: "Memcached", 9092: "Kafka", 5672: "RabbitMQ", 9200: "Elasticsearch", 443: "HTTPS", 80: "HTTP", 50051: "gRPC" }
 const portName = (p) => p === "" ? "gRPC calls (Go, no port)" : PORTS[p] ? `${PORTS[p]} :${p}` : `service on :${p}`
@@ -499,7 +500,7 @@ const span = (ms) => ms >= 6e4 ? `${fmt(ms / 6e4, ms % 6e4 ? 1 : 0)} min` : `${m
 // a latency histogram: one bar per bucket, its height the share of calls
 const histo = (l) => { const max = Math.max(...l.buckets.map((b) => b.calls)); return `<div class="histo">${l.buckets.map((b) => `<span style="--k:${l.sig.color};height:${Math.max(2, 26 * b.calls / max).toFixed(0)}px" title="${b.le ? `${amount(b.le / 2, "nanoseconds")} to ${amount(b.le, "nanoseconds")}` : "longer"}: ${int(b.calls)} calls"></span>`).join("")}</div>` }
 // what a slow call was: its kind and where to
-const callWhat = (c) => c.reply ? `${c.phase === "connect" ? "connect, " : ""}${REPLY[c.reply] ?? c.reply}` : c.proto === "udp" ? "DNS lookup" : c.phase === "connect" ? "connect" : c.dport ? "round trip" : "gRPC call"
+const callWhat = (c) => c.reply ? `${c.phase === "connect" ? "connect, " : ""}${REPLY[c.reply] ?? c.reply}` : ({ udp: "DNS lookup", grpc: "gRPC call", "grpc-stream": "gRPC stream message", http: "HTTP request" })[c.proto] ?? (c.phase === "connect" ? "connect" : c.dport ? "round trip" : "gRPC call")
 const slowTable = (calls, container, version) => table([["When"], ["Function"], ["What"], ["To"], ["Took", "n"]], calls.map((c) => `<tr><td>${new Date(c.start).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</td>
   <td class="fn">${c.fn ? `<a class="mono" href="${fnHref(container, version, c.fn)}">${H(c.fn)}</a>` : "—"}</td><td>${H(callWhat(c))}</td><td>${c.proto === "udp" ? "DNS :53" : c.dport ? H(portName(c.dport)) : "gRPC"}</td><td class="n"><b>${amount(c.ns, "nanoseconds")}</b></td></tr>`))
 const median = (v) => { const s = [...v].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : null }
@@ -533,7 +534,7 @@ async function fnPage(q) {
   ])
   if (!per.length) return crumb + `<p class="err">Parca did not answer for ${H(fn)}. Try again, or a shorter time range.</p>`
   // the SDK's async db/http calls of a function that also has network round trips are the same waits seen twice
-  const summed = per.filter((p) => !(net && (p.sig.k === "db" || p.sig.k === "http")))
+  const summed = per.filter((p) => !(net && (p.sig.k === "db" || p.sig.k === "http")) && p.sig.k !== "stream")
   const total = summed.reduce((t, p) => t + p.total, 0)
   const exact = counted?.total > 0 ? counted.total : null, est = exact ? null : estimateRuns(parts), runs = exact ?? est
   const timedRun = exact && callTime?.total > 0 ? callTime.total / exact : null // each run timed start to end

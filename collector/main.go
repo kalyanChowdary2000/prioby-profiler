@@ -68,6 +68,9 @@ func (r *traceReporter) round(h half) {
 // netCall adds one timed network call (start: unix ns) to prioby_net, in its latency bucket, and
 // offers it to prioby_slow.
 func (r *traceReporter) netCall(k seriesKey, fs []frame, dur uint64, start int64) {
+	if k.Proto == "" && k.Kind&0xf0 != kindUDP {
+		k.Proto = "tcp" // every call carries proto: Parca's regex matchers never match a missing label
+	}
 	k.Le = leOf(dur)
 	r.net.add(k, fs, int64(dur))
 	k.Le, k.Start, k.Dur = 0, start, dur

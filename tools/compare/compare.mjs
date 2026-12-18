@@ -191,8 +191,9 @@ export function parcaClient(server = "http://localhost:7070", token = process.en
 export const CPU = "parca_agent:samples:count:cpu:nanoseconds:delta"
 export const CALLS = "prioby_calls:calls:count:calls:count:delta"
 export const WAITS = [ // title, wait type, calls type, extra matcher
-  // network: the rounds that got a reply; connects, DNS and failed calls are their own kinds below
-  ["Waits on the database and other services (network)", "prioby_net:net_wait:nanoseconds:calls:count:delta", "prioby_net:calls:count:calls:count:delta", ',phase="",proto="",reply=""'],
+  // network: the TCP rounds, Go gRPC calls and Go HTTP requests that got a reply; connects, DNS, failed calls and gRPC
+  // stream receives (an idle stream waits as long as it is idle) are their own kinds below
+  ["Waits on the database and other services (network)", "prioby_net:net_wait:nanoseconds:calls:count:delta", "prioby_net:calls:count:calls:count:delta", ',phase="",proto=~"tcp|grpc|http",reply=""'], // the collector puts proto on every call: Parca's regex matchers skip series without the label
   ["Disk flushes (fsync)", "prioby_fsync:fsync_wait:nanoseconds:calls:count:delta", "prioby_fsync:calls:count:calls:count:delta", ""],
   ["Async database calls (SDK)", "prioby_async:async_wait:nanoseconds:calls:count:delta", "prioby_async:calls:count:calls:count:delta", ',kind="db"'],
   ["Async HTTP calls (SDK)", "prioby_async:async_wait:nanoseconds:calls:count:delta", "prioby_async:calls:count:calls:count:delta", ',kind="http"'],
@@ -200,6 +201,7 @@ export const WAITS = [ // title, wait type, calls type, extra matcher
   ["Connecting (TCP connect)", "prioby_net:net_wait:nanoseconds:calls:count:delta", "prioby_net:calls:count:calls:count:delta", ',phase="connect",reply=""'],
   ["DNS lookups", "prioby_net:net_wait:nanoseconds:calls:count:delta", "prioby_net:calls:count:calls:count:delta", ',proto="udp",reply=""'],
   ["Calls that failed (no reply, reset, refused)", "prioby_net:net_wait:nanoseconds:calls:count:delta", "prioby_net:calls:count:calls:count:delta", ',reply!=""'],
+  ["Waiting for gRPC stream messages", "prioby_net:net_wait:nanoseconds:calls:count:delta", "prioby_net:calls:count:calls:count:delta", ',proto="grpc-stream",reply=""'],
 ]
 export const SLOW = "prioby_slow:net_wait:nanoseconds:calls:count:delta" // the 5 slowest calls per process and window
 export const esc = (v) => v.replace(/["\\]/g, "\\$&")

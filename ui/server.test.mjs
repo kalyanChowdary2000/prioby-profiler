@@ -51,7 +51,7 @@ function parca(path, q) {
   }
   if (path === "/api/profiles/query") {
     const v = ids[0]
-    if (!v || /phase="connect"|proto="udp"|reply!=""/.test(query)) return { pprof: pprof({}) } // no connects, DNS or failed calls in this shop
+    if (!v || /phase="connect"|proto="udp"|reply!=""|proto="grpc-stream"/.test(query)) return { pprof: pprof({}) } // no connects, DNS or failed calls in this shop
     if (query.startsWith("prioby_net:net_wait")) return { pprof: pprof({ "main.listProducts": (v === "1.0" ? 30e6 : 45e6) * 10 }) }
     if (query.startsWith("prioby_net:calls")) return { pprof: pprof({ "main.listProducts": 10 }) }
     if (query.startsWith("prioby_slow")) return { pprof: pprof({ "main.listProducts": 45e6 }) }
