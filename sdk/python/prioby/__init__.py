@@ -6,11 +6,13 @@ Reports to Parca's WriteRaw, like the collector:
 - prioby_async: for each asyncpg, psycopg (async) query or aiohttp, httpx (async) request, the stack of the coroutine
   that STARTED it and the time until it completed; for each unary gRPC call (grpcio), the stack of the caller and the
   time until the reply (the gRPC library sends from its own thread, so the collector cannot name the caller).
+  DB calls carry a bounded `operation` label: "SELECT orders" (the statement's first word and table).
 - prioby_memory: live bytes by allocation stack, from tracemalloc (standard library), traced for TRACE_S of every
   flush interval: tracemalloc records every allocation (10-17x slower allocation-heavy code, NOTES "P14"), so it runs
   duty-cycled. Value: bytes of objects allocated in that window and still alive at its end.
+- prioby_calls (PRIOBY_COUNT=fn1,fn2, Python 3.12+): calls and time of the functions with these names.
 shortcut: hooks asyncpg, psycopg async, aiohttp, httpx async and grpcio unary calls on channels made after start
-(not grpc.aio, not streams); sync clients: the collector names those; no call counts yet.
+(not grpc.aio, not streams); sync clients: the collector names those.
 """
 import base64
 import contextvars
@@ -29,7 +31,9 @@ __version__ = "0.1.0"
 
 _inside = contextvars.ContextVar("prioby_inside", default=False)  # set while a recorded call runs: inner calls skipped
 _lock = threading.Lock()
-_agg = {}  # (kind, frames) -> [ns, calls]
+_agg = {}  # (kind, operation, frames) -> [ns, calls]
+_ops = set()  # operation labels used so far: the first OPS_MAX get their own, later ones are "other" (cardinality)
+OPS_MAX = 50
 _since = time.time()
 _warned = 0.0
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -48,15 +52,47 @@ def _stack(f):
     return tuple(out)  # leaf first, like pprof
 
 
-def _add(kind, frames, t0):
+def _add(kind, frames, t0, op=None):
     ns = time.perf_counter_ns() - t0
     with _lock:
-        e = _agg.setdefault((kind, frames), [0, 0])
+        e = _agg.setdefault((kind, op, frames), [0, 0])
         e[0] += ns
         e[1] += 1
 
 
-def _wrap(kind, fn):
+_SQL_VERB = re.compile(r"(?:\s|--[^\n]*\n?|/\*.*?\*/)*([A-Za-z]+)", re.S)
+_SQL_TABLE = {"SELECT": r"\bFROM\s+", "DELETE": r"\bFROM\s+", "INSERT": r"\bINTO\s+", "REPLACE": r"\bINTO\s+", "UPDATE": r"^\s*(?:ONLY\s+)?"}
+
+
+def _sql_op(args):
+    """"SELECT orders": the first word of the statement (args[1], after self) and the table after FROM, INTO or UPDATE.
+    No values: no data leaves."""
+    q = args[1] if len(args) > 1 else None
+    if isinstance(q, bytes):
+        q = q.decode(errors="replace")
+    m = _SQL_VERB.match(q) if isinstance(q, str) else None  # psycopg sql.SQL objects: no label
+    if not m:
+        return None
+    verb = m.group(1).upper()
+    t = verb in _SQL_TABLE and re.search(_SQL_TABLE[verb] + r"([\w$.\"`\[\]]+)", q[m.end():], re.I)
+    return (verb + " " + re.sub(r"[\"`\[\]]", "", t.group(1)) if t else verb)[:80]
+
+
+def _operation(op, args):
+    try:
+        o = op(args)
+    except Exception as e:
+        _warn(f"operation: {e!r}")
+        return None
+    if not o or o in _ops:
+        return o or None
+    if len(_ops) < OPS_MAX:
+        _ops.add(o)
+        return o
+    return "other"
+
+
+def _wrap(kind, fn, op=None):
     async def prioby(*args, **kwargs):
         try:
             frames = None if _inside.get() else _stack(sys._getframe(1))  # frame 1: the coroutine that awaited this call
@@ -65,13 +101,14 @@ def _wrap(kind, fn):
             _warn(f"stack: {e}")
         if frames is None:
             return await fn(*args, **kwargs)
+        o = op and _operation(op, args)
         t0 = time.perf_counter_ns()
         token = _inside.set(True)
         try:
             return await fn(*args, **kwargs)
         finally:
             _inside.reset(token)
-            _add(kind, frames, t0)
+            _add(kind, frames, t0, o)
     prioby.__wrapped__ = fn
     return prioby
 
@@ -79,17 +116,18 @@ def _wrap(kind, fn):
 def _hook_asyncpg():
     from asyncpg.connection import Connection
     import asyncpg
-    for m in ("fetch", "fetchrow", "fetchval", "execute", "executemany", "close"):
-        setattr(Connection, m, _wrap("db", getattr(Connection, m)))
+    for m in ("fetch", "fetchrow", "fetchval", "execute", "executemany"):
+        setattr(Connection, m, _wrap("db", getattr(Connection, m), _sql_op))
+    Connection.close = _wrap("db", Connection.close)
     asyncpg.connect = _wrap("db", asyncpg.connect)  # connection setup is part of the DB wait
 
 
 def _hook_psycopg():
     from psycopg import AsyncConnection, AsyncCursor
     AsyncConnection.connect = classmethod(_wrap("db", AsyncConnection.connect.__func__))  # setup is part of the wait
-    AsyncConnection.execute = _wrap("db", AsyncConnection.execute)  # calls AsyncCursor.execute: counted once
+    AsyncConnection.execute = _wrap("db", AsyncConnection.execute, _sql_op)  # calls AsyncCursor.execute: counted once
     for m in ("execute", "executemany"):
-        setattr(AsyncCursor, m, _wrap("db", getattr(AsyncCursor, m)))
+        setattr(AsyncCursor, m, _wrap("db", getattr(AsyncCursor, m), _sql_op))
 
 
 def _hook_aiohttp():
@@ -127,6 +165,38 @@ def _hook_grpc():
         setattr(grpc, name, channel)
 
 
+def _hook_count(names):
+    """PRIOBY_COUNT=fn1,fn2: calls and time of the functions with these names (qualified, Repo.save, or plain, save),
+    wherever they are defined, __main__ included. sys.monitoring (3.12+) reports the start of every function once and
+    is switched off for each one not named, so after that only the named functions cost anything."""
+    mon = sys.monitoring
+    tool = next(i for i in (3, 4) if mon.get_tool(i) is None)  # 2 is the profiler's (cProfile)
+    mon.use_tool_id(tool, "prioby")
+    ev, codes, starts = mon.events, set(), {}
+
+    def started(code, _):
+        if code not in codes:
+            if code.co_qualname not in names and code.co_name not in names:
+                return mon.DISABLE
+            codes.add(code)
+            mon.set_local_events(tool, code, ev.PY_RETURN)
+        f = sys._getframe(1)
+        if len(starts) > 10000:  # shortcut: a coroutine dropped before its end stays here; cleared at 10,000
+            starts.clear()
+        starts[id(f)] = (_stack(f), time.perf_counter_ns())
+
+    def ended(code, _, _value):
+        if code in codes:
+            s = starts.pop(id(sys._getframe(1)), None)
+            if s:
+                _add("call", *s)
+
+    mon.register_callback(tool, ev.PY_START, started)
+    mon.register_callback(tool, ev.PY_RETURN, ended)
+    mon.register_callback(tool, ev.PY_UNWIND, ended)  # a call that raises; global only, cheap when not counted
+    mon.set_events(tool, ev.PY_START | ev.PY_UNWIND)
+
+
 def _hook():
     hooked = []
     for name, fn in (("asyncpg", _hook_asyncpg), ("psycopg", _hook_psycopg), ("aiohttp", _hook_aiohttp), ("httpx", _hook_httpx),
@@ -138,6 +208,15 @@ def _hook():
             pass  # the app does not use it
         except Exception as e:  # a library version we do not know: skip it, never stop the app
             _warn(f"{name} not hooked: {e!r}")
+    names = {n.strip() for n in os.environ.get("PRIOBY_COUNT", "").split(",") if n.strip()}
+    if names and not hasattr(sys, "monitoring"):
+        print("prioby: PRIOBY_COUNT needs Python 3.12 or newer", file=sys.stderr)
+    elif names:
+        try:
+            _hook_count(names)
+            hooked.append("count " + " ".join(sorted(names)))
+        except Exception as e:
+            _warn(f"count not started: {e!r}")
     return hooked
 
 
@@ -196,11 +275,16 @@ def _flush(server):
     with _lock:
         data, start, _agg, _since = _agg, _since, {}, time.time()
     now = time.time()
-    by_kind = {}
-    for (kind, frames), (ns, n) in data.items():
-        by_kind.setdefault(kind, []).append((frames, [ns, n]))
-    out = [_series(_labels("prioby_async", kind=k), dict(types=[("async_wait", "nanoseconds"), ("calls", "count")], period=("calls", "count"),
-                                                       cells=c, start=start, dur=now - start)) for k, c in by_kind.items()]
+    groups = {}  # one series per kind and operation
+    for (kind, op, frames), (ns, n) in data.items():
+        groups.setdefault((kind, op), []).append((frames, [ns, n]))
+    out = []
+    for (kind, op), cells in groups.items():
+        if kind == "call":
+            name, types, labels = "prioby_calls", [("call_time", "nanoseconds"), ("calls", "count")], {}
+        else:
+            name, types, labels = "prioby_async", [("async_wait", "nanoseconds"), ("calls", "count")], {"kind": kind, **({"operation": op} if op else {})}
+        out.append(_series(_labels(name, **labels), dict(types=types, period=("calls", "count"), cells=cells, start=start, dur=now - start)))
     mem = _memory_cells()
     if mem:  # duration 0: Parca stores it as a snapshot (gauge), not a delta
         out.append(_series(_labels("prioby_memory"), dict(types=[("inuse_space", "bytes")], period=("space", "bytes"), cells=mem, start=now, dur=0)))
