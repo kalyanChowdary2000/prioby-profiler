@@ -191,12 +191,17 @@ export function parcaClient(server = "http://localhost:7070", token = process.en
 export const CPU = "parca_agent:samples:count:cpu:nanoseconds:delta"
 export const CALLS = "prioby_calls:calls:count:calls:count:delta"
 export const WAITS = [ // title, wait type, calls type, extra matcher
-  ["Waits on the database and other services (network)", "prioby_net:net_wait:nanoseconds:calls:count:delta", "prioby_net:calls:count:calls:count:delta", ""],
+  // network: the rounds that got a reply; connects, DNS and failed calls are their own kinds below
+  ["Waits on the database and other services (network)", "prioby_net:net_wait:nanoseconds:calls:count:delta", "prioby_net:calls:count:calls:count:delta", ',phase="",proto="",reply=""'],
   ["Disk flushes (fsync)", "prioby_fsync:fsync_wait:nanoseconds:calls:count:delta", "prioby_fsync:calls:count:calls:count:delta", ""],
   ["Async database calls (SDK)", "prioby_async:async_wait:nanoseconds:calls:count:delta", "prioby_async:calls:count:calls:count:delta", ',kind="db"'],
   ["Async HTTP calls (SDK)", "prioby_async:async_wait:nanoseconds:calls:count:delta", "prioby_async:calls:count:calls:count:delta", ',kind="http"'],
   ["gRPC calls (SDK)", "prioby_async:async_wait:nanoseconds:calls:count:delta", "prioby_async:calls:count:calls:count:delta", ',kind="grpc"'],
+  ["Connecting (TCP connect)", "prioby_net:net_wait:nanoseconds:calls:count:delta", "prioby_net:calls:count:calls:count:delta", ',phase="connect",reply=""'],
+  ["DNS lookups", "prioby_net:net_wait:nanoseconds:calls:count:delta", "prioby_net:calls:count:calls:count:delta", ',proto="udp",reply=""'],
+  ["Calls that failed (no reply, reset, refused)", "prioby_net:net_wait:nanoseconds:calls:count:delta", "prioby_net:calls:count:calls:count:delta", ',reply!=""'],
 ]
+export const SLOW = "prioby_slow:net_wait:nanoseconds:calls:count:delta" // the 5 slowest calls per process and window
 export const esc = (v) => v.replace(/["\\]/g, "\\$&")
 export const typeQuery = (t) => `${t.name}:${t.sampleType}:${t.sampleUnit}:${t.periodType}:${t.periodUnit}${t.delta ? ":delta" : ""}`
 
@@ -210,7 +215,7 @@ export async function collect(p, container, version, range) {
   // collector and SDK series carry container_id: select them by the ids the agent saw
   const idSel = (extra = "") => `{container_id=~"${side.containerIds.join("|")}"${extra}}`
   const types = ((await p.get("/profiles/types", {}))?.types ?? []).filter((t) => t.name === "prioby_memory")
-  const queries = { cpu: CPU + agentSel, calls: CALLS + idSel() }
+  const queries = { cpu: CPU + agentSel, calls: CALLS + idSel(), slow: SLOW + idSel() }
   for (const [title, waitT, callsT, extra] of WAITS) { queries[title] = waitT + idSel(extra); queries[title + " calls"] = callsT + idSel(extra) }
   for (const t of types) queries["memory " + t.sampleType] = typeQuery(t) + idSel()
   const got = Object.fromEntries(await Promise.all(Object.entries(queries).map(async ([k, q]) => [k, await p.profile(q, range, { skipKernel: /^prioby_(net|fsync):/.test(q) })])))

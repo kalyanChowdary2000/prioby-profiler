@@ -122,7 +122,7 @@ async function hotOf(queries, re, r) {
 }
 const regex = (s) => { try { return s ? new RegExp(s) : null } catch (e) { throw new Bad(`match: ${e.message}`) } }
 const exact = (s) => { if (!s) throw new Bad("container is required"); return "^" + s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$" }
-const NET = WAITS[0], FSYNC = WAITS[1]
+const NET = WAITS[0], FSYNC = WAITS[1], NETSEL = `{${NET[3].slice(1)}}` // the rounds that got a reply
 
 const api = {
   // Every profile type in Parca (the SDKs', the collector's, the agent's and any other sender's).
@@ -200,7 +200,7 @@ const api = {
     const r = range(q), by = ["container", "version"], step = `${stepOf(r)}s`, BUCKETS = 40
     const memType = (await types()).find((t) => t.name === "prioby_memory" && t.sampleType === "inuse_space")
     const [cpu, net, netCalls, fs, fsCalls, mem] = await Promise.all([
-      p.series(CPU + "{}", r, [...by, "node", "container_id"], step), p.series(NET[1] + "{}", r, by, step), p.series(NET[2] + "{}", r, by, step),
+      p.series(CPU + "{}", r, [...by, "node", "container_id"], step), p.series(NET[1] + NETSEL, r, by, step), p.series(NET[2] + NETSEL, r, by, step),
       p.series(FSYNC[1] + "{}", r, by, step), p.series(FSYNC[2] + "{}", r, by, step), memType ? p.series(memType.id + "{}", r, ["container_id"], step) : [],
     ])
     const apps = new Map(), key = (l) => `${l.container}\u0000${l.version ?? ""}`, byId = new Map()
@@ -259,13 +259,45 @@ const api = {
     const { query } = await expr(q), calls = await expr(q, "calls", true), fn = q.get("fn")
     if (!fn) throw new Bad("fn: want a function name")
     const r = range(q), label = q.get("label") ?? "dport" // dport (network), operation (the SDK's db calls: "SELECT orders")
-    if (!["dport", "operation"].includes(label)) throw new Bad("label: want dport or operation")
+    if (!["dport", "operation", "reply"].includes(label)) throw new Bad("label: want dport, operation or reply")
     const values = (await p.series(query, r, [label])).sort((a, b) => b.total - a.total).slice(0, 8).map((s) => s.labels[label] ?? "").filter((x) => label !== "dport" || /^\d*$/.test(x))
     const dests = await pool(values.map((value) => async () => {
       const [ns, n] = await Promise.all([samplesOf(withLabel(query, label, esc(value)), r), calls ? samplesOf(withLabel(calls.query, label, esc(value)), r) : null])
       return { value, port: value, ns: neighbours(ns, fn).total, calls: n ? neighbours(n, fn).total : null }
     }))
     return { dests: dests.filter((d) => d.ns > 0).sort((a, b) => b.ns - a.ns) }
+  },
+
+  // One function's latency distribution: its calls and time in each bucket of the collector's le label (a bucket
+  // holds the calls between le/2 and le; not cumulative), and p50/p95/p99 as the le of the bucket each falls in.
+  async latency(q) {
+    const { query } = await expr(q), calls = await expr(q, "calls"), fn = q.get("fn")
+    if (!fn) throw new Bad("fn: want a function name")
+    const r = range(q), les = (await p.series(calls.query, r, ["le"])).map((s) => s.labels.le).filter((v) => /^(\d+|\+Inf)$/.test(v ?? ""))
+    const buckets = (await pool(les.map((le) => async () => {
+      const [n, ns] = await Promise.all([samplesOf(withLabel(calls.query, "le", le), r), samplesOf(withLabel(query, "le", le), r)])
+      return { le: le === "+Inf" ? null : Number(le), calls: neighbours(n, fn).total, ns: neighbours(ns, fn).total }
+    }))).filter((b) => b.calls > 0).sort((a, b) => (a.le ?? Infinity) - (b.le ?? Infinity))
+    const total = buckets.reduce((t, b) => t + b.calls, 0)
+    const at = (x) => { let c = 0; for (const b of buckets) { c += b.calls; if (c >= x * total) return b.le } return null }
+    return { fn, calls: total, buckets, p50: total ? at(0.5) : null, p95: total ? at(0.95) : null, p99: total ? at(0.99) : null }
+  },
+
+  // The slowest single calls (prioby_slow: the 5 slowest per process and 10 s window), each with its start, duration,
+  // port and kind, and the function it was charged to: the deepest frame matching match (or fn, when given: only the
+  // calls whose stack passes through it). One merge per call, for the 40 slowest.
+  async slow(q) {
+    const { query } = await expr(q), fn = q.get("fn"), re = regex(q.get("match"))
+    const r = range(q), L = ["start", "duration", "dport", "phase", "proto", "reply"]
+    const top = (await p.series(query, r, L)).map((s) => s.labels).filter((l) => /^\d+$/.test(l.start ?? "") && /^\d+$/.test(l.duration ?? ""))
+      .sort((a, b) => b.duration - a.duration).slice(0, 40)
+    const calls = await pool(top.map((l) => async () => {
+      const frames = (await samplesOf(withLabel(query, "start", l.start), r))[0]?.frames ?? []
+      if (fn && !frames.some((f) => f.fn === fn)) return null
+      const own = frames.find((f) => !f.address && (!re || re.test(f.fn)))
+      return { start: Number(l.start) / 1e6, ns: Number(l.duration), dport: l.dport ?? "", phase: l.phase ?? "", proto: l.proto ?? "", reply: l.reply ?? "", fn: own?.fn ?? frames.find((f) => !f.address)?.fn ?? null }
+    }))
+    return { calls: calls.filter(Boolean).slice(0, 10) }
   },
 
   // Per function, its value and calls in each slice of the range: the load lines of a function table. One merged
