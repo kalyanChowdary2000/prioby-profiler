@@ -114,6 +114,8 @@ func hostChecks(h host, wantCalls bool) []check {
 		}
 	}
 	cs = append(cs, check{name: "uprobe_multi (for -calls)", ok: callsOK, detail: d})
+	cs = append(cs, check{name: "schedstat (for -runq)", ok: h.exists("/proc/self/schedstat"),
+		detail: "-runq reads the kernel's run-queue time, which needs CONFIG_SCHED_INFO=y"})
 	return cs
 }
 

@@ -35,7 +35,6 @@ type traceReporter struct {
 	fr               *frameStats
 	traces           atomic.Uint64
 	handoffs, missed atomic.Uint64 // rounds charged to the waking thread; wakers' stacks that did not arrive
-	idleN, idleNs    atomic.Uint64 // futex waits of idle Go runtime threads, dropped (goIdle)
 	gp               *grpcProbe    // nil: Go HTTP requests are not timed per caller
 	in               *agg          // prioby_in: incoming HTTP requests, joined by inj like rounds
 	inj              *joiner
@@ -123,8 +122,9 @@ func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMe
 			k.Op = op
 			fs := toFrames(t)
 			if op == "futex" && goIdle(fs) { // not contention, and nearly all of a Go app's futex time (docs/numbers.md)
-				r.idleN.Add(1)
-				r.idleNs.Add(uint64(v))
+				w.idleN.Add(1)
+				w.idleNs.Add(uint64(v))
+				w.learnGo(uint32(m.PID)) // its next ones are summed in the kernel, never unwound
 				return nil
 			}
 			w.agg.add(k, fs, v)
@@ -187,7 +187,7 @@ func run() int {
 	doChan := flag.Bool("chan", false, "time Go channel waits (blocked send, receive, select) per goroutine stack, kernel 6.6+; goroutines idle on a channel (worker loops) show their whole idle time (profile prioby_chan)")
 	doGC := flag.Bool("gc", false, "time Go GC stop-the-world pauses per process, kernel 6.6+, Go 1.21+ (profile prioby_gc)")
 	doFileio := flag.Bool("fileio", false, "time reads and writes of regular files per stack (profile prioby_fileio, label op)")
-	doRunq := flag.Bool("runq", false, "time CPU run-queue delay, from wakeup to running, per stack (profile prioby_runq)")
+	doRunq := flag.Bool("runq", false, "time CPU run-queue delay, waits to run after a wakeup or a preemption (the kernel's schedstat run_delay), per stack (profile prioby_runq)")
 	doIn := flag.Bool("in", false, "time incoming HTTP/1.x requests on server sockets, from the request's first bytes read to its last response write, per route, status class and listening port, under the stack that wrote the response (profile prioby_in); HTTPS, HTTP/2 and gRPC servers are not seen")
 	callNames := flag.String("calls", "", "count calls of these native functions, comma-separated, named as Parca shows them (e.g. main.scoreOrders, score_orders); uprobes, kernel >= 6.6 (profile prioby_calls)")
 	every := flag.Duration("flush", 10*time.Second, "how often profiles are written to Parca")
@@ -476,8 +476,8 @@ func run() int {
 					if n, miss := r.handoffs.Load(), r.missed.Load(); n+miss > 0 {
 						logf("hand-off threads: %d rounds charged to the waking thread, %d without its stack", n, miss)
 					}
-					if n := r.idleN.Swap(0); n > 0 {
-						logf("lock: dropped %d futex waits (%.1f s) of idle Go runtime threads", n, float64(r.idleNs.Swap(0))/1e9)
+					if l := r.waits["lock_wait"]; l != nil && l.idleN.Load() > 0 {
+						logf("lock: dropped %d futex waits (%.1f s) of idle Go runtime threads", l.idleN.Swap(0), float64(l.idleNs.Swap(0))/1e9)
 					}
 					lastStats = now
 				}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/cilium/ebpf"
@@ -27,9 +28,8 @@ const (
 	runqMin   = 1 * time.Millisecond
 )
 
-// hook: one program of a wait probe on a kernel function. kind: kprobe, kretprobe, or tracing (a
-// tp_btf program, whose target is in its section name). why: "" = required; otherwise what is
-// lost when it cannot attach (logged; the probe runs without it).
+// hook: one program of a wait probe on a kernel function. kind: kprobe or kretprobe. why: "" =
+// required; otherwise what is lost when it cannot attach (logged; the probe runs without it).
 type hook struct{ kind, sym, prog, why string }
 
 // waitProbe: prioby_lock, prioby_fileio and prioby_runq (bpf/waits.h). The stacks of waits of
@@ -42,6 +42,9 @@ type waitProbe struct {
 	min  time.Duration
 	fast *ebpf.Map
 	last map[fastKey]fastVal
+
+	goPids        *ebpf.Map     // prioby_lock: Go processes whose runtime futex waits the kernel sums as go-idle; nil: none learned
+	idleN, idleNs atomic.Uint64 // futex waits of idle Go runtime threads, dropped (goIdle, go-idle)
 }
 
 // fastKey and fastVal mirror struct fast_key and fast_val in bpf/waits.h.
@@ -81,15 +84,12 @@ func newWaitProbe(name, sampleType string, ops []string, min time.Duration, load
 		for _, h := range hooks {
 			var l link.Link
 			p := coll.Programs[h.prog]
-			switch h.kind {
-			case "kprobe":
+			if h.kind == "kprobe" {
 				l, err = link.Kprobe(h.sym, p, nil)
-			case "kretprobe":
+			} else {
 				// Threads sleep inside these calls: the default limit (2 per CPU) of returns in flight
 				// would lose most of them. 4096 is the kernel's largest; it needs tracefs (checked at start).
 				l, err = link.Kretprobe(h.sym, p, &link.KprobeOptions{RetprobeMaxActive: 4096, TraceFSPrefix: tracefsGroup})
-			default:
-				l, err = link.AttachTracing(link.TracingOptions{Program: p})
 			}
 			if err != nil {
 				if h.why == "" {
@@ -101,6 +101,9 @@ func newWaitProbe(name, sampleType string, ops []string, min time.Duration, load
 			cl = append(cl, l)
 		}
 		w.fast = coll.Maps["fast"]
+		if !nestedPIDNS() { // there the tracer's PIDs are translated, not the kernel's
+			w.goPids = coll.Maps["go_pids"]
+		}
 		return cl, nil
 	}
 	return w
@@ -170,17 +173,36 @@ func (w *waitProbe) flush(start time.Time, dur time.Duration) []series {
 		if err := it.Err(); err != nil && !errors.Is(err, ebpf.ErrIterationAborted) {
 			logf("%s: read map: %v", w.agg.name, err)
 		}
-		fs := []frame{{Fn: fmt.Sprintf("[waits under %v, not unwound]", w.min)}}
-		for k, v := range now {
-			if d := fastDelta(w.last[k], v); d.Count > 0 {
-				sk := procKey(k.PID)
-				sk.Op = w.op(k.Op)
-				w.agg.addN(sk, fs, int64(d.Ns), int64(d.Count))
-			}
-		}
-		w.last = now // keys gone from the map (evicted, or the process exited) are dropped here
+		w.addFast(now)
 	}
 	return w.agg.flush(start, dur)
+}
+
+// addFast adds the growth of the fast totals since the last flush; go-idle only to the idle counters.
+func (w *waitProbe) addFast(now map[fastKey]fastVal) {
+	fs := []frame{{Fn: fmt.Sprintf("[waits under %v, not unwound]", w.min)}}
+	for k, v := range now {
+		d := fastDelta(w.last[k], v)
+		if d.Count == 0 {
+			continue
+		}
+		if op := w.op(k.Op); op == "go-idle" {
+			w.idleN.Add(d.Count)
+			w.idleNs.Add(d.Ns)
+		} else {
+			sk := procKey(k.PID)
+			sk.Op = op
+			w.agg.addN(sk, fs, int64(d.Ns), int64(d.Count))
+		}
+	}
+	w.last = now // keys gone from the map (evicted, or the process exited) are dropped here
+}
+
+// learnGo marks pid as a Go process: the kernel then sums its runtime's futex waits as go-idle.
+func (w *waitProbe) learnGo(pid uint32) {
+	if w.goPids != nil {
+		_ = w.goPids.Put(pid, uint8(1))
+	}
 }
 
 // fastDelta: the waits since last; a total below last was evicted and started again from 0.
@@ -208,14 +230,13 @@ func goIdle(fs []frame) bool {
 }
 
 func lockProbe() *waitProbe {
-	// label lock: futex (idle Go runtime threads dropped: goIdle, main.go); go-mutex (grpc.go)
-	w := newWaitProbe("prioby_lock", "lock_wait", []string{"futex"}, lockMin, loadLock, []hook{
-		{"kprobe", "do_futex", "futex_enter", ""},
-		{"kretprobe", "do_futex", "futex_exit", ""},
-		{"kprobe", "sys_futex_waitv", "waitv_enter", "futex_waitv is not timed (kernel 5.16+)"},
-		{"kretprobe", "sys_futex_waitv", "futex_exit", "futex_waitv is not timed (kernel 5.16+)"},
-		{"kprobe", "futex_wake_mark", "wake_enter", "waits ended by a client library's writer thread show in prioby_lock too, not only in prioby_net (kernel 5.16+)"},
-	}, func(c *ebpf.Collection) error {
+	fw, _ := kernelSymbol("futex_wait")
+	// label lock: futex (idle Go runtime threads dropped: goIdle, main.go; go-idle, never written); go-mutex (grpc.go)
+	w := newWaitProbe("prioby_lock", "lock_wait", []string{"futex", "go-idle"}, lockMin, loadLock, append(futexHooks(fw, kernelSymbol),
+		hook{"kprobe", "sys_futex_waitv", "wait_enter", "futex_waitv is not timed (kernel 5.16+)"},
+		hook{"kretprobe", "sys_futex_waitv", "futex_exit", "futex_waitv is not timed (kernel 5.16+)"},
+		hook{"kprobe", "futex_wake_mark", "wake_enter", "waits ended by a client library's writer thread show in prioby_lock too, not only in prioby_net (kernel 5.16+)"},
+	), func(c *ebpf.Collection) error {
 		for _, n := range handoffThreads {
 			var b [16]byte
 			copy(b[:15], n)
@@ -227,6 +248,23 @@ func lockProbe() *waitProbe {
 	})
 	w.agg.opLabel = "lock"
 	return w
+}
+
+// futexHooks: the wait functions themselves where futex_wait (sym: its name in kallsyms) is one,
+// so a FUTEX_WAKE takes no probe; else do_futex, every futex call, filtered by op in the kernel.
+func futexHooks(sym string, find func(string) (string, error)) []hook {
+	if sym == "" {
+		return []hook{{"kprobe", "do_futex", "futex_enter", ""}, {"kretprobe", "do_futex", "futex_exit", ""}}
+	}
+	hs := []hook{{"kprobe", sym, "wait_enter", ""}, {"kretprobe", sym, "futex_exit", ""}}
+	for _, n := range []string{"futex_lock_pi", "futex_wait_requeue_pi"} {
+		why := n + " waits (priority-inheritance locks) are not timed"
+		if s, err := find(n); err == nil {
+			n = s
+		}
+		hs = append(hs, hook{"kprobe", n, "wait_enter", why}, hook{"kretprobe", n, "futex_exit", why})
+	}
+	return hs
 }
 
 func fileioProbe() *waitProbe {
@@ -248,12 +286,7 @@ func runqProbe() (*waitProbe, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newWaitProbe("prioby_runq", "runq_wait", nil, runqMin, loadRunq, []hook{
-		{"tracing", "sched_wakeup", "wakeup", ""},
-		{"tracing", "sched_wakeup_new", "wakeup_new", ""},
-		{"tracing", "sched_switch", "switch_out", ""},
-		{"kprobe", sym, "switch_in", ""},
-	}, nil), nil
+	return newWaitProbe("prioby_runq", "runq_wait", nil, runqMin, loadRunq, []hook{{"kprobe", sym, "switch_in", ""}}, nil), nil
 }
 
 // kernelSymbol finds name in /proc/kallsyms, or a copy the compiler made of it (name.isra.0,
