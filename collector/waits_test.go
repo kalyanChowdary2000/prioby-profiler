@@ -91,7 +91,7 @@ func TestGoIdle(t *testing.T) {
 	}{
 		{fr("__arm64_sys_futex", "runtime.futex", "runtime.futexsleep", "runtime.notesleep", "runtime.mPark", "runtime.stopm", "runtime.findRunnable"), true},
 		{fr("runtime.futex", "runtime.futexsleep", "runtime.notetsleep_internal", "runtime.notetsleep", "runtime.sysmon"), true},
-		{fr("runtime.futex", "runtime.futexsleep", "runtime.semasleep", "runtime.lock2", "main.work"), false}, // the runtime's own lock
+		{fr("runtime.futex", "runtime.futexsleep", "runtime.semasleep", "runtime.lock2", "main.work"), false},                            // the runtime's own lock
 		{fr("__arm64_sys_futex", "runtime.futex", "runtime.notesleep", "runtime.stopm", "runtime.findRunnable", "runtime.park_m"), true}, // Go 1.26: futexsleep inlined
 		{fr("runtime.futex", "runtime.lock2", "runtime.lock", "runtime.mheap.alloc"), false},
 		{fr("__arm64_sys_futex", "0x8f1eb", "lock_stock"), false},

@@ -12,7 +12,11 @@ func TestRouteOf(t *testing.T) {
 		"POST /api/users/42/orders?x=1&y=2 HTTP/1.1":                              "POST /api/users/:id/orders",
 		"GET /o/123e4567-e89b-12d3-a456-426614174000/items HTTP/1.1":              "GET /o/:id/items",
 		"GET /blob/0123456789abcdef0123 HTTP/1.1":                                 "GET /blob/:id",
-		"GET /v2/cafe HTTP/1.1":                                                   "GET /v2/cafe", // short hex: a word
+		"GET /v2/cafe HTTP/1.1":                                                   "GET /v2/cafe",     // short hex: a word
+		"GET /product/66VCHSJNUP HTTP/1.1":                                        "GET /product/:id", // Online Boutique's product ids
+		"GET /u/x7k2m9q1/avatar HTTP/1.1":                                         "GET /u/:id/avatar",
+		"GET /oauth2callback HTTP/1.1":                                            "GET /oauth2callback",
+		"GET /checkout HTTP/1.1":                                                  "GET /checkout",
 		"GET / HTTP/1.1":                                                          "GET /",
 		"GET /a/b/ HTTP/1.1":                                                      "GET /a/b/",
 		"GET /search#frag HTTP/1.1":                                               "GET /search",

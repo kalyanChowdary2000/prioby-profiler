@@ -300,6 +300,27 @@ const api = {
     return { fn, calls: total, buckets, p50: total ? at(0.5) : null, p95: total ? at(0.95) : null, p99: total ? at(0.99) : null }
   },
 
+  // Incoming requests per route (prioby_in, -in): requests, time, 5xx answers and p50/p95/p99 from the le buckets,
+  // from two series queries (no merges), the 30 routes with the most time.
+  async routes(q) {
+    const { query } = await expr(q), calls = await expr(q, "calls"), r = range(q), L = ["route", "status", "le"]
+    const [t, n] = await Promise.all([p.series(query, r, L), p.series(calls.query, r, L)])
+    const by = {}, one = (l) => by[l.route ?? ""] ??= { route: l.route ?? "", ns: 0, requests: 0, errors: 0, le: {} }
+    for (const s of t) one(s.labels).ns += s.total
+    for (const s of n) {
+      const o = one(s.labels)
+      o.requests += s.total
+      if (s.labels.status === "5xx") o.errors += s.total
+      if (s.labels.le) o.le[s.labels.le] = (o.le[s.labels.le] ?? 0) + s.total
+    }
+    const at = (o, x) => {
+      let c = 0
+      for (const [le, k] of Object.entries(o.le).map(([le, k]) => [le === "+Inf" ? Infinity : Number(le), k]).sort((a, b) => a[0] - b[0])) { c += k; if (c >= x * o.requests) return le === Infinity ? null : le }
+      return null
+    }
+    return { routes: Object.values(by).filter((o) => o.requests > 0).sort((a, b) => b.ns - a.ns).slice(0, 30).map((o) => ({ route: o.route, ns: o.ns, requests: o.requests, errors: o.errors, p50: at(o, 0.5), p95: at(o, 0.95), p99: at(o, 0.99) })) }
+  },
+
   // The slowest single calls (prioby_slow: the 5 slowest per process and 10 s window), each with its start, duration,
   // port and kind, and the function it was charged to: the deepest frame matching match (or fn, when given: only the
   // calls whose stack passes through it). One merge per call, for the 40 slowest.
@@ -413,7 +434,7 @@ const api = {
 // code (the app page's top 5, `hot`) its waits, all over the last 5 minutes. Built at most once a minute, in the
 // background after the first scrape: each app costs about 15 Parca queries (20 apps took 12 s in the lab, more than
 // Prometheus' 10 s scrape timeout). Numbers older than 5 minutes are not served: the scrape waits, or fails with Parca.
-const KINDS = ["network", "fsync", "db", "http", "grpc", "connect", "dns", "failed", "stream", "lock", "fileio", "runq", "chan", "gc"] // WAITS in order
+const KINDS = ["network", "fsync", "db", "http", "grpc", "connect", "dns", "failed", "stream", "lock", "fileio", "runq", "chan", "gc", "in"] // WAITS in order
 const metricsCache = { at: 0, text: null, running: null }
 async function metrics() {
   if (Date.now() - metricsCache.at > 60e3)

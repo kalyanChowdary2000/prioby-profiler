@@ -412,6 +412,17 @@ async function app(q) {
   pk("var(--wait)", "Slowest network calls", S.netPer, (v) => `${ms(v)} per call`, A.netPer)
   pk("var(--disk)", "Most disk flushes", S.disk, rate, avgOf(S.disk))
   if (peaks.length) h += `<h2>Peak times</h2><div class="peaks">${peaks.join("")}</div>`
+  // incoming requests per route (-in): what callers of this app waited for
+  const inT = keys.find((t) => t === "Incoming requests")
+  if (inT && knownTypes?.has(Q[inT].split("{")[0])) {
+    h += `<div id="routes"></div>`
+    later.push(async () => {
+      const d = await get("routes", { query: Q[inT], calls: Q[inT + " calls"] }).catch(() => null), el = document.getElementById("routes")
+      const le = (v) => v == null ? "> 69 s" : `≤ ${amount(v, "nanoseconds")}`
+      if (el && d?.routes.length) el.innerHTML = `<h2>Requests to this app</h2><p class="lead">Each HTTP/1.x request it answered, from its first bytes in to the last byte of the answer out, per route (ids in the path shown as :id). p50/p95/p99 within a factor of 2 (latency buckets).</p>` +
+        table([["Route"], ["Requests", "n"], ["5xx", "n"], ["Average", "n"], ["p50", "n"], ["p95", "n"], ["p99", "n"]], d.routes.map((r) => `<tr><td class="mono">${H(r.route)}</td><td class="n">${int(r.requests)}</td><td class="n">${r.errors ? pct(r.errors / r.requests) : "—"}</td><td class="n"><b>${perCall(r.ns, r.requests, "nanoseconds")}</b></td><td class="n">${le(r.p50)}</td><td class="n">${le(r.p95)}</td><td class="n">${le(r.p99)}</td></tr>`))
+    })
+  }
   // Go GC pauses (-gc): every goroutine stops, so they belong to the process, not to a function
   const gcT = keys.find((t) => t.startsWith("GC pauses"))
   if (gcT && knownTypes?.has(Q[gcT].split("{")[0])) {

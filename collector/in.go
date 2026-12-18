@@ -236,7 +236,7 @@ func isID(s string) bool {
 		digits = digits && c >= '0' && c <= '9'
 		hex = hex && (c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F')
 	}
-	if digits || hex && len(s) >= 16 {
+	if digits || hex && len(s) >= 16 || token(s) {
 		return true
 	}
 	if len(s) != 36 {
@@ -249,6 +249,25 @@ func isID(s string) bool {
 		}
 	}
 	return true
+}
+
+// token: a generated id of letters and digits (66VCHSJNUP, x7k2m9q1): 8 or more of them, with an upper-case
+// letter and a digit, or two digits; a word with one digit stays (oauth2callback).
+func token(s string) bool {
+	upper, lower, digits := 0, 0, 0
+	for _, c := range s {
+		switch {
+		case c >= 'A' && c <= 'Z':
+			upper++
+		case c >= 'a' && c <= 'z':
+			lower++
+		case c >= '0' && c <= '9':
+			digits++
+		default:
+			return false
+		}
+	}
+	return len(s) >= 8 && upper+lower > 0 && (upper > 0 && digits > 0 || digits >= 2)
 }
 
 // statusClass: 200 -> "2xx".

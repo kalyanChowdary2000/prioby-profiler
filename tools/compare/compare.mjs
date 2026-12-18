@@ -209,6 +209,8 @@ export const WAITS = [ // title, wait type, calls type, extra matcher
   // Go only (-chan, -gc): channel waits include idle workers; GC pauses stop every goroutine (one frame per process)
   ["Channel waits (Go)", "prioby_chan:chan_wait:nanoseconds:calls:count:delta", "prioby_chan:calls:count:calls:count:delta", ""],
   ["GC pauses (Go)", "prioby_gc:gc_pause:nanoseconds:pauses:count:delta", "prioby_gc:pauses:count:pauses:count:delta", ""],
+  // -in: the time the app took to answer each incoming request, under its handler (a request, not a wait)
+  ["Incoming requests", "prioby_in:request_time:nanoseconds:requests:count:delta", "prioby_in:requests:count:requests:count:delta", ""],
 ]
 export const SLOW = "prioby_slow:net_wait:nanoseconds:calls:count:delta" // the 5 slowest calls per process and window
 export const esc = (v) => v.replace(/["\\]/g, "\\$&")

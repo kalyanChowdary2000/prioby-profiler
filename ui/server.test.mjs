@@ -28,6 +28,8 @@ function parca(path, q) {
     { name: "prioby_net", sampleType: "net_wait", sampleUnit: "nanoseconds", periodType: "calls", periodUnit: "count", delta: true },
     { name: "prioby_net", sampleType: "calls", sampleUnit: "count", periodType: "calls", periodUnit: "count", delta: true },
     { name: "prioby_slow", sampleType: "net_wait", sampleUnit: "nanoseconds", periodType: "calls", periodUnit: "count", delta: true },
+    { name: "prioby_in", sampleType: "request_time", sampleUnit: "nanoseconds", periodType: "requests", periodUnit: "count", delta: true },
+    { name: "prioby_in", sampleType: "requests", sampleUnit: "count", periodType: "requests", periodUnit: "count", delta: true },
     { name: "parca_agent", sampleType: "samples", sampleUnit: "count", periodType: "cpu", periodUnit: "nanoseconds", delta: true },
   ] }
   if (path === "/api/profiles/labels") return { labelNames: ["container", "node", "version"] }
@@ -40,6 +42,10 @@ function parca(path, q) {
     if (query.startsWith("parca_agent")) return { series: ids.map((v) => series({ container_id: ID[v], version: v, container: "shop" }, 1)) }
     if (query.startsWith("prioby_net:net_wait") && by === "container,version") return { series: [series({ container: "shop", version: "1.0" }, 300e6)] }
     if (query.startsWith("prioby_net:calls") && by === "container,version") return { series: [series({ container: "shop", version: "1.0" }, 10)] }
+    if (by === "route,status,le") { // GET /orders/:id: 8 requests of 2-4 ms, 1 of 64-128 ms (a 500); POST /pay: 1 request
+      const time = query.startsWith("prioby_in:request_time")
+      return { series: [series({ route: "GET /orders/:id", status: "2xx", le: "4194304" }, time ? 24e6 : 8), series({ route: "GET /orders/:id", status: "5xx", le: "134217728" }, time ? 100e6 : 1), series({ route: "POST /pay", status: "2xx", le: "16777216" }, time ? 10e6 : 1)] }
+    }
     if (by === "le") return { series: [series({ le: "33554432" }, 10)] }
     if (query.startsWith("prioby_slow")) return { series: [series({ start: "1700000000000000000", duration: "45000000", dport: "5432" }, 45e6), series({ start: "1700000000500000000", duration: "30000000", dport: "5432", reply: "none" }, 30e6)] }
     if (query.startsWith("prioby_net") && by === "dport") return { series: [series({ dport: "5432" }, 300e6)] }
@@ -255,6 +261,13 @@ test("slowest calls: slowest first, each with its function, start in ms, port an
   assert.equal(s, 200)
   assert.deepEqual(out.calls[0], { start: 1700000000000, ns: 45e6, dport: "5432", phase: "", proto: "", reply: "", fn: "main.listProducts" })
   assert.equal(out.calls[1].reply, "none")
+})
+
+test("routes: incoming requests per route with errors and percentiles from the buckets", async () => {
+  const [s, out] = await get(`/api/routes?query=${enc('prioby_in:request_time:nanoseconds:requests:count:delta{version="1.0"}')}&calls=${enc('prioby_in:requests:count:requests:count:delta{version="1.0"}')}`)
+  assert.equal(s, 200)
+  assert.deepEqual(out.routes[0], { route: "GET /orders/:id", ns: 124e6, requests: 9, errors: 1, p50: 4194304, p95: 134217728, p99: 134217728 })
+  assert.equal(out.routes[1].route, "POST /pay")
 })
 
 test("pprof: the merged profile of a query, gzipped, as a download", async () => {
