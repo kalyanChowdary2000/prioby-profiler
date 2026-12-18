@@ -55,6 +55,7 @@ type seriesKey struct {
 	Le        uint64 // prioby_net: latency bucket (leOf); 0 = no label
 	Start     int64  // prioby_slow: start (unix ns) and duration of the one call in the series
 	Dur       uint64
+	Proto     string // calls timed per Go caller: grpc, grpc-stream, http; "" for TCP rounds
 }
 
 // leOf is the latency bucket of a duration: the smallest power of two nanoseconds at or above it,
@@ -204,6 +205,9 @@ func (a *agg) flush(start time.Time, dur time.Duration) []series {
 		}
 		if k.DPort != 0 {
 			labels["dport"] = fmt.Sprint(k.DPort)
+		}
+		if k.Proto != "" {
+			labels["proto"] = k.Proto
 		}
 		kindLabels(k.Kind, labels)
 		if k.Le == math.MaxUint64 {

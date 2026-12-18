@@ -228,7 +228,7 @@ What you get without and with an SDK, measured in this repository's lab ([suppor
 
 | Language | Without an SDK | Add the SDK when you want | SDK |
 |---|---|---|---|
-| Go | database, disk and gRPC calls named (gRPC: kernel 6.6+); HTTP calls timed per app and port | — | none: Go's memory comes from its own pprof endpoint |
+| Go | database, disk, gRPC and `net/http` client calls named (gRPC and HTTP: kernel 6.6+) | — | none: Go's memory comes from its own pprof endpoint |
 | Rust | database, disk and blocking network named | — | none |
 | .NET | database, network and disk named, blocking and async | memory (bytes allocated) | [.NET](sdk/dotnet.md) |
 | Java | database and disk named; HTTP timed per app (the stock agent's off-CPU data names it) | async `HttpClient` calls named, memory (bytes allocated) | [Java](sdk/java.md) |

@@ -764,6 +764,34 @@ Google's microservices-demo (main `bf5eb82`, built for arm64), 50 Locust users, 
 
 **Run 4, 2 minutes of load with hand-off threads:** 1,480 rounds charged to the waking thread, 0 without its stack (collector log). Of the cart's 1,692 Redis rounds, 1,687 had the caller's stack: `RedisCartStore.GetCartAsync` 1,296 (spans: `GetCart` 1,436), `CartService.AddItem` 163 with 2 rounds each (spans: 174), `CartService.EmptyCart` 48 (spans: 49), 0.18–0.26 ms per round. The windows differ at the edges: Prioby writes every 10 s, the spans are cut to the second.
 
-**Still open:** gRPC streams; gRPC over TLS (timed as rounds); Go PIE executables; pipelined Redis; writer threads of other client libraries (Lettuce, Netty: woken through an eventfd, not a futex).
+**Still open:** gRPC over TLS (timed as rounds); pipelined Redis; writer threads of other client libraries (Lettuce, Netty: woken through an eventfd, not a futex).
 
 **End-to-end test:** S13 failed at first: the compare page showed "net is not defined". The page's loop over wait kinds had been changed to add gRPC, and the diff flame graph's list still used the old names. Fixed; the UI's node tests do not run the page, only the browser scenario does.
+
+## Go client calls: PIE, streams, net/http, deeper stacks (2026-12-18)
+
+`grpc.bpf.c` / `grpc.go`, one `uprobe_multi` program for three functions; the cookie is `kind << 1 | at a RET`. Every call lands in `prioby_net` with a `proto` label: `grpc` (`ClientConn.Invoke`), `grpc-stream` (`clientStream.RecvMsg`), `http` (`net/http.(*Transport).roundTrip`, `dport` from `req.URL`: Request.URL at +16, URL.Scheme at +0, URL.Host at +40, unchanged since Go 1.0).
+
+- **Streams:** one call is one `RecvMsg`, the wait for the next message, under the caller of `stream.Recv`. Chosen over "creation to first message" because it is what blocks the caller on every message and it works the same for server, client and bidi streams. `Invoke` calls `RecvMsg` itself: an entry with an open `Invoke` on the same goroutine is skipped. Not timed: `NewStream`, `SendMsg` (flow control).
+- **net/http:** `Transport.roundTrip` runs on the caller's goroutine (the socket writes are on `persistConn.writeLoop`); it covers connecting, retries and HTTP/2 (`alt.RoundTrip`) and ends at the response headers. TCP rounds whose stack holds `net/http.(*persistConn).writeLoop` (HTTP/1.1) or `net/http.(*http2clientStream).doRequest` (HTTP/2, TLS rounds) are dropped for processes that have the probe, so one request is counted once. Chosen over `persistConn.roundTrip` because its argument layout is internal; `Request`/`URL` are public and stable.
+- **PIE:** the uprobes take file offsets, which were right already; naming needs the load bias, from the first mapping of the executable's inode in `/proc/<pid>/maps`.
+- **Line table base:** it counts from `runtime.text`, which is not the start of `.text` in cgo or externally linked binaries (dockerd: 0x120 further). Read from the `runtime.text` symbol, the pclntab header (Go 1.18–1.25) or `.go.module` (Go 1.26+). Without it such a binary is probed at wrong addresses: dockerd (cgo, PIE) showed 948,028 "RecvMsg" calls of 0 ms in 5 min with nonsense stacks once PIE was allowed; the earlier code had the same fault for cgo executables not built as PIE. Every probed function must now open with Go's stack-bound check (`MOVD 16(R28), R16` / `CMPQ …, 0x10(R14)`), or nothing is attached.
+- **Stacks:** taken at the RET instead of the entry (the frame pointer and return address are the caller's again there), so the in-flight map holds 32 bytes per call, not the stack. 127 frames (the kernel's default `perf_event_max_stack`), was 32; the ring buffer gets only the frames in use. dockerd showed stacks of 41 frames.
+- **Reader:** reading a large executable's line table (dockerd: 106 MB) no longer holds the lock that `read()` needs; frame names are cached per address; the ring buffer gets only the frames in use. Before these changes (and with dockerd misprobed, above, adding 3,000 events a second), 10-second windows lost up to 35% of calls; after, the 150 s totals below match.
+
+**Run, 2026-12-18 03:42:11–03:44:41 (150 s), Docker Desktop kernel 7.0, arm64.** Own test app (`wp5app`, gRPC 1.86, Go 1.26; server sleeps 20 ms per unary call, sends a stream message every 50 ms, answers HTTP after 30 ms), one regular and one PIE copy. Ground truth: the client's own counters.
+
+| Process, proto | Prioby | Client |
+|---|---|---|
+| regular, `grpc` | 6,885, 21.74 ms | 6,889, 21.87 ms |
+| PIE, `grpc` | 6,890, 21.74 ms | 6,889, 21.86 ms |
+| regular, `grpc-stream` | 2,944, 50.93 ms | 2,944, 51.05 ms |
+| PIE, `grpc-stream` | 2,944, 50.93 ms | 2,944, 51.07 ms |
+| regular, `http` (dport 8080) | 4,715, 31.73 ms | 4,718, 31.88 ms (incl. reading the body) |
+| PIE, `http` | 4,719, 31.70 ms | 4,714, 31.90 ms |
+
+Client counts are scaled from its 160 s window to the 150 s of Parca windows. The writer goroutine's TCP rounds left: 10 of about 9,400, kernel-only stacks (the user stack did not unwind), which cannot be told apart.
+
+Online Boutique in the same window against the client spans (Go 1.27.5, gRPC 1.86): frontend `GetProduct` 9,003 / 0.81 ms against 9,008 / 0.76 ms, `Convert` 4,175 / 1.99 against 4,177 / 1.94, `ListRecommendations` 1,415 / 8.23 against 1,416 / 8.16, `PlaceOrder` 68 / 52.97 against 69 / 52.39; checkout `Charge` 68 / 13.76 against 69 / 13.58, `SendOrderConfirmation` 68 / 13.91 against 69 / 13.68.
+
+**Still open:** HTTP/2 through `golang.org/x/net/http2` directly (not through `http.Transport`); a stream's `NewStream` and `SendMsg`; gRPC `dport` (the target lives in grpc-go internals).

@@ -2,8 +2,12 @@ package main
 
 import (
 	"debug/elf"
+	"fmt"
 	"os"
+	"os/exec"
 	"reflect"
+	"runtime"
+	"syscall"
 	"testing"
 )
 
@@ -54,16 +58,118 @@ func TestReadGoExe(t *testing.T) {
 			t.Fatalf("listenPorts not found in %s: %v", self, err)
 		}
 	}
-	if len(e.rets) == 0 || e.rets[0] <= e.entry {
-		t.Fatalf("entry %#x, returns %v", e.entry, e.rets)
+	if f := e.funcs[0]; len(f.rets) == 0 || f.rets[0] <= f.entry || e.pie {
+		t.Fatalf("entry %#x, returns %v, pie %v", f.entry, f.rets, e.pie)
 	}
 	sym := e.tab.LookupFunc("main.listenPorts")
 	if sym == nil {
 		sym = e.tab.LookupFunc(fn)
 	}
 	// the first frame is an exact address; later ones are return addresses (looked up one byte before)
-	got := e.frames([]uint64{sym.Entry, sym.Entry + 1})
+	got := e.frames([]uint64{sym.Entry + 4, sym.Entry + 1}, 0)
 	if got[0].Fn != sym.Name || got[1].Fn != sym.Name {
 		t.Fatalf("frames = %+v, want %s twice", got, sym.Name)
+	}
+}
+
+func TestHTTPPort(t *testing.T) {
+	for _, c := range []struct {
+		scheme, host string
+		want         uint16
+	}{{"http", "cart:8080", 8080}, {"https", "api.example.com", 443}, {"http", "web", 80}, {"http", "[::1]:9000", 9000}, {"", "", 0}} {
+		if got := httpPort(c.scheme, c.host); got != c.want {
+			t.Errorf("httpPort(%q, %q) = %d, want %d", c.scheme, c.host, got, c.want)
+		}
+	}
+}
+
+// A PIE's first mapping may be any segment: the bias is the same from each.
+func TestBias(t *testing.T) {
+	e := &goExe{loads: []*elf.Prog{
+		{ProgHeader: elf.ProgHeader{Off: 0, Vaddr: 0, Filesz: 0x1000}},
+		{ProgHeader: elf.ProgHeader{Off: 0x1000, Vaddr: 0x11000, Filesz: 0x5000}},
+	}}
+	other := "7f0000000000-7f0000001000 r--p 00000000 00:2f 99 /lib/ld.so\n"
+	for _, maps := range []string{
+		other + "aaaab0000000-aaaab0001000 r--p 00000000 00:2f 1234 /app\n",
+		other + "aaaab0011000-aaaab0016000 r-xp 00001000 00:2f 1234 /app (deleted)\n",
+	} {
+		if b, ok := e.bias(maps, 1234); !ok || b != 0xaaaab0000000 {
+			t.Errorf("bias = %#x, %v; want 0xaaaab0000000\n%s", b, ok, maps)
+		}
+	}
+	if _, ok := e.bias(other, 1234); ok {
+		t.Error("bias found without a mapping of the file")
+	}
+}
+
+// Build a PIE, run it, and name an address it reports of itself.
+func TestPIE(t *testing.T) {
+	gobin, err := exec.LookPath("go")
+	if runtime.GOOS != "linux" || err != nil {
+		t.Skip("needs Linux and the go tool")
+	}
+	dir := t.TempDir()
+	src := `package main
+
+import ("fmt"; "reflect"; "time")
+
+//go:noinline
+func work() { time.Sleep(time.Hour) }
+
+func main() { fmt.Println(reflect.ValueOf(work).Pointer()); work() }
+`
+	if err := os.WriteFile(dir+"/main.go", []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command(gobin, "build", "-buildmode=pie", "-o", dir+"/pie", dir+"/main.go")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	cmd := exec.Command(dir + "/pie")
+	out, _ := cmd.StdoutPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Process.Kill()
+	var addr uint64
+	if _, err := fmt.Fscan(out, &addr); err != nil {
+		t.Fatal(err)
+	}
+	e, err := readGoExe(dir+"/pie", "main.work")
+	if err != nil || e == nil || !e.pie {
+		t.Fatalf("readGoExe = %+v, %v; want a PIE with main.work", e, err)
+	}
+	maps, _ := os.ReadFile(fmt.Sprintf("/proc/%d/maps", cmd.Process.Pid))
+	var st syscall.Stat_t
+	if err := syscall.Stat(dir+"/pie", &st); err != nil {
+		t.Fatal(err)
+	}
+	bias, ok := e.bias(string(maps), st.Ino)
+	if !ok || bias == 0 {
+		t.Fatalf("bias = %#x, %v\n%s", bias, ok, maps)
+	}
+	if got := e.frames([]uint64{addr}, bias); got[0].Fn != "main.work" {
+		t.Fatalf("frames(%#x) = %+v, want main.work", addr, got)
+	}
+}
+
+func TestGoEntry(t *testing.T) {
+	for _, c := range []struct {
+		m    elf.Machine
+		code []byte
+		want bool
+	}{
+		{elf.EM_AARCH64, []byte{0x90, 0x0b, 0x40, 0xf9, 0xf1, 0x43, 0x00, 0xd1}, true},                        // MOVD 16(R28), R16
+		{elf.EM_X86_64, []byte{0x4c, 0x8d, 0x64, 0x24, 0xf0, 0x4d, 0x3b, 0x66, 0x10}, true},                   // LEAQ -0x10(SP), R12; CMPQ R12, 0x10(R14)
+		{elf.EM_X86_64, []byte{0x4c, 0x8d, 0xa4, 0x24, 0xa8, 0xfe, 0xff, 0xff, 0x4d, 0x3b, 0x66, 0x10}, true}, // LEAQ -0x158(SP), R12; ...
+		{elf.EM_X86_64, []byte{0x49, 0x3b, 0x66, 0x10, 0x76, 0x20}, true},                                     // CMPQ SP, 0x10(R14)
+		{elf.EM_X86_64, []byte{0x66, 0x10, 0x90, 0xc3}, false},                                                // 0x120 bytes off: something else
+		{elf.EM_AARCH64, []byte{0xfd, 0x7b, 0xbf, 0xa9}, false},
+	} {
+		if got := goEntry(c.m, c.code); got != c.want {
+			t.Errorf("goEntry(%v, % x) = %v, want %v", c.m, c.code, got, c.want)
+		}
 	}
 }
