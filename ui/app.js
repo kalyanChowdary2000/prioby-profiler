@@ -528,7 +528,7 @@ async function fnPage(q) {
     Q.calls ? get("function", { query: Q.calls.replace("prioby_calls:calls:count:", "prioby_calls:call_time:nanoseconds:"), fn, slices: 4 }).catch(() => null) : null,
     fail ? get("dests", { query: fail.sig.query, calls: fail.sig.callsQ ?? "", fn, label: "reply" }).then((d) => d.dests.filter((x) => x.value)).catch(() => []) : [],
     // how long one call takes: the collector's latency buckets (le), per network kind
-    Promise.all(parts.filter((p) => ["net", "connect", "dns"].includes(p.sig.k) && p.sig.callsQ).map((p) => get("latency", { query: p.sig.query, calls: p.sig.callsQ, fn }).then((l) => ({ ...l, sig: p.sig }), () => null))).then((l) => l.filter((x) => x?.calls)),
+    Promise.all(parts.filter((p) => ["net", "connect", "dns", "fail"].includes(p.sig.k) && p.sig.callsQ).map((p) => get("latency", { query: p.sig.query, calls: p.sig.callsQ, fn }).then((l) => ({ ...l, sig: p.sig }), () => null))).then((l) => l.filter((x) => x?.calls)),
     Q.slow ? get("slow", { query: Q.slow, fn, match: out.match ?? "" }).then((x) => x.calls).catch(() => []) : [],
   ])
   if (!per.length) return crumb + `<p class="err">Parca did not answer for ${H(fn)}. Try again, or a shorter time range.</p>`
@@ -564,7 +564,7 @@ async function fnPage(q) {
   // the one-line answer
   const runText = exact ? `${int(exact)} runs` : est ? `≈ ${int(est)} runs` : "runs not counted"
   const parts1 = rows.filter((r) => !r.dup && r.ns / total >= 0.01).map((r) => `${pct(r.ns / total)} ${r.label}${r.calls ? ` (${perCall(r.ns, r.calls, "nanoseconds")} per ${r.unit === "flushes" ? "flush" : r.unit === "round trips" ? "round trip" : "call"})` : ""}`)
-  let h = crumb + `<div class="meta">${file ? `<span class="mono">${srcLink(container, file, null, file)}</span> · ` : ""}in <a href="${href("app", { container, version })}">${H(container)}</a>${version ? ` <span class="tag">${H(version)}</span>` : ""} · last ran ${last != null ? ago(pts[last][0] + width) : "—"}</div>`
+  let h = crumb + `<div class="meta">${file ? `<span class="mono">${srcLink(container, file, null, file)}</span> · ` : ""}in <a href="${href("app", { container, version })}">${H(container)}</a>${version ? ` <span class="tag">${H(version)}</span>` : ""} · last ran ${last != null ? ago(Math.min(Date.now(), pts[last][0] + width)) : "—"}</div>`
   h += `<div class="answer"><span class="big" aria-hidden="true">🧭</span><div><b>${runText}${perRun ? `, ${exact ? "" : "≈ "}${amount(perRun, "nanoseconds")} per run` : ""}.</b> Its time: ${parts1.join(" · ")}.${ratio && ratio >= 1.5 ? ` <b class="delta bad">Now ${fmt(ratio, 1)}× slower than normal.</b>` : ""}</div></div>`
   const t = (color, label, big, sub) => tile({ color, label, big: `<b>${big}</b>`, sub })
   h += `<div class="tiles">${t("var(--accent)", "Runs", exact ? int(exact) : est ? `≈ ${int(est)}` : "not counted", exact ? `counted exactly · ${fmt(exact / Math.max(activeMin, 1 / 6), 1)} per minute while it ran` : est ? `estimated from its steps (each step's calls) · ${fmt(est / Math.max(activeMin, 1 / 6), 1)} per minute while it ran` : parts.some((p) => p.sig.k !== "cpu" && p.steps.some((x) => x.fn !== "(itself)" && x.calls > 0)) ? "its steps run different numbers of times, so its runs cannot be told from them; the collector's -calls counts them (native code)" : "the collector's -calls counts them (native code)")}
