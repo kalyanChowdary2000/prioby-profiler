@@ -4,8 +4,8 @@ Prioby runs as a DaemonSet (one collector per node) next to Parca's own server a
 
 ## Status
 
-- The manifests apply cleanly, the permissions are minimal (the collector can list pods and nothing else), and the collector read the namespace, pod and container names of every container on its node from the Kubernetes API. Tested in a kind cluster, 2026-12-17.
-- **Not yet tested on a real node.** In kind the eBPF profiler under both Prioby and the stock agent does not load, because kind's nodes are containers whose PIDs are not the kernel's own. The same holds for k3d, minikube with the Docker driver, and Docker in Docker. Real nodes and VM-based clusters are expected to work like the Docker install, but that is not measured yet.
+- Tested end to end in a one-node kind cluster, 2026-12-18: Parca, its agent, the collector and the page from these steps, and a demo app (Postgres, an HTTP service, fsync). The app showed in the page with its `namespace`, `pod`, `container` and `version` labels, CPU, network waits and disk flushes. kind needs a collector newer than v1.0.0 and one agent flag: [kind](#kind).
+- **Not yet tested on a real node.** Real nodes and VM-based clusters are expected to work like the Docker install, but that is not measured yet.
 - The manifests use the published images `ghcr.io/kalyanchowdary2000/prioby:v1.0.0` and `prioby-ui:v1.0.0` (amd64 and arm64).
 
 ## 1. Parca server and agent
@@ -105,6 +105,28 @@ metadata:
 - A liveness probe that writes one tiny profile to Parca every 5 minutes.
 
 To send a token to a proxy in front of Parca, uncomment `PRIOBY_TOKEN` in the manifest and create the secret: `kubectl -n parca create secret generic prioby --from-literal=token=<token>`.
+
+## kind
+
+kind's nodes are containers, so their PIDs are not the kernel's own (the same for k3d, minikube with the Docker driver, Docker in Docker). Two changes, for kind only:
+
+- The collector v1.0.0 cannot load its eBPF profiler there (`system analysis request was not handled`). Newer collectors see the nested PIDs and translate them; `-check` then shows `host PID namespace (nested, as in kind: PIDs are translated)`. Until a release has it, build the image and load it into the cluster:
+
+  ```sh
+  docker build -f collector/Dockerfile -t prioby:kind .
+  kind load docker-image prioby:kind
+  kubectl -n parca set image ds/prioby prioby=prioby:kind
+  ```
+
+- The Parca agent fails the same way unless it translates PIDs too:
+
+  ```sh
+  kubectl -n parca patch ds parca-agent --type=json -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--pid-namespace-translation-mode=auto"}]'
+  ```
+
+What stays off in kind: the per-call timing of Go gRPC and HTTP clients (their HTTP requests are timed as network rounds instead, gRPC calls not at all), because those probes see the kernel's PIDs; `-calls`, `-lock`, `-fileio` and `-runq` were not tried there.
+
+A one-node kind cluster runs the control plane as pods too: the collector then times kube-apiserver, etcd and the rest, as it would on a real control-plane node.
 
 ## Not supported
 

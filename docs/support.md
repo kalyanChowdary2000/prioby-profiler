@@ -18,12 +18,12 @@ Without Compose: `docker run --rm --pid host --cgroupns host --cap-add BPF --cap
 | Connect and DNS timing (`-net`) | kprobes on `tcp_v4_connect`, `tcp_v6_connect`, `tcp_set_state`, `udp_sendmsg`, `udpv6_sendmsg`, `udp_recvmsg`, `udpv6_recvmsg`, `sk_common_release` (all in 5.10). If one cannot attach, prioby logs it and runs without that kind | 7.0 |
 | Lock waits, file reads and writes, run-queue delay (`-lock`, `-fileio`, `-runq`) | 5.10 or newer. `futex_waitv` and leaving out waits that StackExchange.Redis's writer thread ends need 5.16 (without them prioby logs a line and runs on); `readv`/`writev` are timed where the kernel kept `vfs_readv`/`vfs_writev` as functions | 7.0 only |
 | CPU | arm64 or x86_64 | arm64. x86_64 builds but has not been run on a real host yet |
-| Container runtime | Docker with Compose, or Kubernetes | Docker. Kubernetes: manifests and labels tested in kind; the probes not yet on a real node ([kubernetes.md](kubernetes.md)) |
+| Container runtime | Docker with Compose, or Kubernetes | Docker. Kubernetes: tested end to end in kind, not yet on a real node ([kubernetes.md](kubernetes.md)) |
 | Parca | server v0.30.1 and parca-agent v0.52.1 | those versions only |
 
 Not supported:
 
-- nodes whose PIDs are not the kernel's own: kind, k3d, minikube with the Docker driver, Docker in Docker. The eBPF profiler under both Prioby and the stock Parca agent fails to load there (tested in kind);
+- nodes whose PIDs are not the kernel's own (kind, k3d, minikube with the Docker driver, Docker in Docker) with collector v1.0.0: its eBPF profiler fails to load there. Newer collectors translate the PIDs (tested in kind; [kubernetes.md](kubernetes.md#kind));
 - platforms that forbid host PIDs or added capabilities: GKE Autopilot, AWS Fargate, Cloud Run;
 - macOS and Windows hosts directly. Docker Desktop works, because containers run in its Linux VM; WSL2 is untested.
 

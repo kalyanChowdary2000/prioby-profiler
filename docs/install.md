@@ -5,7 +5,7 @@
 ## Before you start
 
 - A Linux server with Docker, kernel 5.10 or newer. Check: `ls /sys/kernel/btf/vmlinux` must list a file. Tested: kernel 7.0 on arm64; x86_64 builds but has not been run yet. Kubernetes: [kubernetes.md](kubernetes.md).
-- Not supported: nodes whose PIDs are not the kernel's own (kind, k3d, minikube with the Docker driver, Docker in Docker). The eBPF profiler under both Prioby and the stock Parca agent fails to load there (tested with kind).
+- Nodes whose PIDs are not the kernel's own (kind, k3d, minikube with the Docker driver, Docker in Docker): collector v1.0.0 fails to load its eBPF profiler there; newer collectors translate the PIDs (tested in kind, [kubernetes.md](kubernetes.md#kind)).
 - The Compose file and its two config files in one folder on that server (the files of a release; or use a copy of this repository):
 
   ```sh

@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"debug/elf"
-	"debug/gosym"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -20,6 +19,8 @@ import (
 	"golang.org/x/arch/x86/x86asm"
 
 	"go.opentelemetry.io/ebpf-profiler/libpf"
+	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
+	"go.opentelemetry.io/ebpf-profiler/nativeunwind/elfunwindinfo"
 	"go.opentelemetry.io/ebpf-profiler/process"
 )
 
@@ -40,14 +41,15 @@ const kindHTTP = 2
 
 // goFunc is one probed function: file offsets of its first instruction and of its RET instructions.
 type goFunc struct {
-	kind  int
-	entry uint64
-	rets  []uint64
+	kind      int
+	entry     uint64
+	rets      []uint64
+	addr, end uint64 // its addresses in the file's line table
 }
 
 // goExe is what the probe needs from one Go executable.
 type goExe struct {
-	tab   *gosym.Table
+	tab   *elfunwindinfo.Gopclntab // reads the mmapped file in place: a parsed table of every function took ~100 MB per large binary (kubelet, etcd)
 	pie   bool
 	loads []*elf.Prog // PT_LOAD segments: a PIE's load address from /proc/<pid>/maps
 	funcs []goFunc
@@ -63,15 +65,15 @@ func readGoExe(path string, fns ...string) (*goExe, error) {
 		return nil, nil
 	}
 	defer f.Close()
-	pcln, text := f.Section(".gopclntab"), f.Section(".text")
-	if pcln == nil || text == nil || (f.Type != elf.ET_EXEC && f.Type != elf.ET_DYN) {
+	if f.Section(".gopclntab") == nil || f.Section(".text") == nil || (f.Type != elf.ET_EXEC && f.Type != elf.ET_DYN) {
 		return nil, nil
 	}
-	data, err := pcln.Data()
+	pf, err := pfelf.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	tab, err := gosym.NewTable(nil, gosym.NewLineTable(data, textStart(f, data)))
+	defer pf.Close() // the table keeps its own reference to the mapping, unmapped when e is collected
+	tab, err := elfunwindinfo.NewGopclntab(pf)
 	if err != nil {
 		return nil, err
 	}
@@ -82,16 +84,17 @@ func readGoExe(path string, fns ...string) (*goExe, error) {
 		}
 	}
 	for kind, fn := range fns {
-		sym := tab.LookupFunc(fn)
-		if sym == nil {
+		sym, err := tab.LookupSymbol(libpf.SymbolName(fn))
+		if err != nil {
 			continue
 		}
-		p := e.segment(sym.Entry, sym.End)
+		start, end := uint64(sym.Address), uint64(sym.Address)+sym.Size
+		p := e.segment(start, end)
 		if p == nil {
 			return nil, fmt.Errorf("%s: not in a loaded segment", fn)
 		}
-		code := make([]byte, sym.End-sym.Entry)
-		if _, err := p.ReadAt(code, int64(sym.Entry-p.Vaddr)); err != nil {
+		code := make([]byte, end-start)
+		if _, err := p.ReadAt(code, int64(start-p.Vaddr)); err != nil {
 			return nil, err
 		}
 		if !goEntry(f.Machine, code) {
@@ -101,7 +104,7 @@ func readGoExe(path string, fns ...string) (*goExe, error) {
 		if err != nil || len(rets) == 0 {
 			return nil, fmt.Errorf("%s: no return found: %v", fn, err)
 		}
-		g := goFunc{kind: kind, entry: sym.Entry - p.Vaddr + p.Off}
+		g := goFunc{kind: kind, entry: start - p.Vaddr + p.Off, addr: start, end: end}
 		for _, r := range rets {
 			g.rets = append(g.rets, g.entry+r)
 		}
@@ -156,32 +159,6 @@ func (e *goExe) bias(maps string, ino uint64) (uint64, bool) {
 	return 0, false
 }
 
-// textStart is the address the line table's offsets count from (runtime.text). It is not the start of
-// .text in cgo and externally linked binaries (dockerd: 0x120 further), so it is read, in this order,
-// from the symbol, the line table's header (Go 1.18-1.25) or the module data (Go 1.26+, as the
-// profiler reads it: elfgopclntab.go).
-func textStart(f *elf.File, pcln []byte) uint64 {
-	if syms, err := f.Symbols(); err == nil {
-		for _, s := range syms {
-			if s.Name == "runtime.text" {
-				return s.Value
-			}
-		}
-	}
-	if len(pcln) >= 32 && binary.LittleEndian.Uint32(pcln) >= 0xfffffff0 { // Go 1.18+ header: textStart at 24
-		if v := binary.LittleEndian.Uint64(pcln[24:]); v != 0 {
-			return v
-		}
-	}
-	if m := f.Section(".go.module"); m != nil {
-		var b [8]byte
-		if _, err := m.ReadAt(b[:], 22*8); err == nil && binary.LittleEndian.Uint64(b[:]) != 0 {
-			return binary.LittleEndian.Uint64(b[:])
-		}
-	}
-	return f.Section(".text").Addr
-}
-
 // goEntry: code opens with Go's stack-bound check, as every probed function does (register ABI: g in
 // R28 on arm64, R14 on amd64 from Go 1.17). Anything else was read at a wrong address: a probe there
 // could sit inside an instruction.
@@ -232,13 +209,18 @@ func (e *goExe) frames(ips []uint64, bias uint64) []frame {
 		pc := ip - bias
 		if i > 0 {
 			pc--
-		} else if fn := e.tab.PCToFunc(pc); fn != nil {
-			pc = fn.Entry
+		} else {
+			for _, g := range e.funcs {
+				if pc >= g.addr && pc < g.end {
+					pc = g.addr
+				}
+			}
 		}
 		f, ok := e.names[pc]
 		if !ok {
-			if file, line, fn := e.tab.PCToLine(pc); fn != nil {
-				f = frame{Fn: fn.Name, File: file, Line: int64(line)}
+			// the names point into the mapping: copied, they outlive it
+			if file, line, fn := e.tab.Symbolize(uintptr(pc)); fn != "" {
+				f = frame{Fn: strings.Clone(fn), File: strings.Clone(file), Line: int64(line)}
 			} else {
 				f = frame{Fn: fmt.Sprintf("0x%x", pc)}
 			}
