@@ -57,6 +57,9 @@ type seriesKey struct {
 	Dur       uint64
 	Proto     string // calls timed per Go caller: grpc, grpc-stream, http; "" for TCP rounds
 	Op        string // prioby_fileio: read or write; prioby_lock: futex or go-mutex (label agg.opLabel)
+	Route     string // prioby_in: method and path (routeOf), status class, listening port
+	Status    string
+	Port      uint16
 }
 
 // leOf is the latency bucket of a duration: the smallest power of two nanoseconds at or above it,
@@ -102,7 +105,7 @@ type agg struct {
 	name       string // __name__ label, e.g. prioby_net
 	sampleType string // e.g. wait
 	unit       string // e.g. nanoseconds
-	count      string // the count's sample and period type: calls, or pauses (prioby_gc)
+	count      string // the count's sample and period type: calls, pauses (prioby_gc) or requests (prioby_in)
 	opLabel    string // the label of seriesKey.Op: op, or lock (prioby_lock)
 	data       map[seriesKey]map[string]*cell
 }
@@ -226,6 +229,9 @@ func (a *agg) flush(start time.Time, dur time.Duration) []series {
 		}
 		if k.Op != "" {
 			labels[a.opLabel] = k.Op
+		}
+		if k.Route != "" {
+			labels["route"], labels["status"], labels["port"] = k.Route, k.Status, fmt.Sprint(k.Port)
 		}
 		out = append(out, series{labels: labels, prof: p})
 	}

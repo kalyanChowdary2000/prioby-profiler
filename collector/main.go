@@ -1,9 +1,9 @@
 // prioby (named fwcollector before D27): a companion to stock Parca. It runs the OTel eBPF profiler's tracer
 // (Parca's fork) WITHOUT perf sampling, adds its own kprobes for fsync, outgoing TCP rounds,
-// lock waits, file reads and writes and run-queue delay, lets the tracer unwind and name the
-// stacks, times Go waits per goroutine with uprobes, and writes the result to the Parca server's
-// WriteRaw API as prioby_fsync, prioby_net, prioby_lock, prioby_fileio, prioby_runq, prioby_chan
-// and prioby_gc profiles.
+// lock waits, file reads and writes, run-queue delay and incoming HTTP requests, lets the tracer
+// unwind and name the stacks, times Go waits per goroutine with uprobes, and writes the result to the
+// Parca server's WriteRaw API as prioby_fsync, prioby_net, prioby_lock, prioby_fileio, prioby_runq,
+// prioby_chan, prioby_gc and prioby_in profiles.
 package main
 
 import (
@@ -37,6 +37,9 @@ type traceReporter struct {
 	handoffs, missed atomic.Uint64 // rounds charged to the waking thread; wakers' stacks that did not arrive
 	idleN, idleNs    atomic.Uint64 // futex waits of idle Go runtime threads, dropped (goIdle)
 	gp               *grpcProbe    // nil: Go HTTP requests are not timed per caller
+	in               *agg          // prioby_in: incoming HTTP requests, joined by inj like rounds
+	inj              *joiner
+	routes           *routes
 }
 
 // httpWriters send the requests of Go's net/http client from goroutines of their own (HTTP/1.1, HTTP/2).
@@ -81,6 +84,13 @@ func (r *traceReporter) netCall(k seriesKey, fs []frame, dur uint64, start int64
 	r.slow.add(k, fs)
 }
 
+// request adds a joined incoming HTTP request to prioby_in.
+func (r *traceReporter) request(h half) {
+	k := h.key
+	k.Route, k.Status, k.Port, k.Le = r.routes.of(k.PID, h.line), statusClass(h.status), h.dport, leOf(h.dur)
+	r.in.add(k, h.frames, int64(h.dur))
+}
+
 func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMeta) error {
 	if m.ProfileType == nil || len(m.ProfileType.SampleTypes) == 0 || len(m.ContextValues) == 0 {
 		return nil
@@ -100,6 +110,11 @@ func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMe
 			r.j.addWaker(id, toFrames(t), time.Now())
 		} else if h, ok := r.j.addStack(id, k, toFrames(t), time.Now()); ok {
 			r.round(h)
+		}
+	case "request_time":
+		r.traces.Add(1)
+		if h, ok := r.inj.addStack(m.ContextValues[0], k, toFrames(t), time.Now()); ok {
+			r.request(h)
 		}
 	default:
 		if w := r.waits[m.ProfileType.SampleTypes[0].Type]; w != nil {
@@ -173,6 +188,7 @@ func run() int {
 	doGC := flag.Bool("gc", false, "time Go GC stop-the-world pauses per process, kernel 6.6+, Go 1.21+ (profile prioby_gc)")
 	doFileio := flag.Bool("fileio", false, "time reads and writes of regular files per stack (profile prioby_fileio, label op)")
 	doRunq := flag.Bool("runq", false, "time CPU run-queue delay, from wakeup to running, per stack (profile prioby_runq)")
+	doIn := flag.Bool("in", false, "time incoming HTTP/1.x requests on server sockets, from the request's first bytes read to its last response write, per route, status class and listening port, under the stack that wrote the response (profile prioby_in); HTTPS, HTTP/2 and gRPC servers are not seen")
 	callNames := flag.String("calls", "", "count calls of these native functions, comma-separated, named as Parca shows them (e.g. main.scoreOrders, score_orders); uprobes, kernel >= 6.6 (profile prioby_calls)")
 	every := flag.Duration("flush", 10*time.Second, "how often profiles are written to Parca")
 	node := flag.String("node", defaultNode(), "node label on every profile (default: env NODE_NAME, else the host name)")
@@ -241,8 +257,8 @@ func run() int {
 		}
 		return 0
 	}
-	if !*doFsync && !*doNet && !*doLock && !*doFileio && !*doRunq && !*doChan && !*doGC && len(calls) == 0 {
-		logf("nothing to do: pass -fsync, -net, -lock, -fileio, -runq, -chan, -gc and/or -calls")
+	if !*doFsync && !*doNet && !*doLock && !*doFileio && !*doRunq && !*doChan && !*doGC && !*doIn && len(calls) == 0 {
+		logf("nothing to do: pass -fsync, -net, -lock, -fileio, -runq, -chan, -gc, -in and/or -calls")
 		return 2
 	}
 	cs := hostChecks(h, len(calls) > 0)
@@ -264,7 +280,8 @@ func run() int {
 	}
 	logf("prioby %s: node %q, container labels %s", version, *node, how)
 
-	r := &traceReporter{fs: newAgg("prioby_fsync", "fsync_wait", "nanoseconds"), net: newAgg("prioby_net", "net_wait", "nanoseconds"), slow: newSlowest(5), j: newJoiner(), fr: newFrameStats(), waits: map[string]*waitProbe{}}
+	r := &traceReporter{fs: newAgg("prioby_fsync", "fsync_wait", "nanoseconds"), net: newAgg("prioby_net", "net_wait", "nanoseconds"), slow: newSlowest(5), j: newJoiner(), fr: newFrameStats(), waits: map[string]*waitProbe{}, in: newAgg("prioby_in", "request_time", "nanoseconds"), inj: newJoiner(), routes: newRoutes()}
+	r.in.count = "requests"
 	m := &metrics{traces: r.traces.Load, unjoined: r.j.unjoined, node: *node, checks: cs}
 	if *metricsAddr != "" {
 		m.serve(*metricsAddr)
@@ -331,7 +348,16 @@ func run() int {
 		}
 		waits = append(waits, w)
 	}
-	if len(waits) > 0 {
+	var in *inProbe
+	if *doIn {
+		in = newInProbe(func(id uint64, e netEvent) {
+			if h, ok := r.inj.addDur(id, e, time.Now()); ok {
+				r.request(h)
+			}
+		})
+		probes = append(probes, in.extProbe)
+	}
+	if len(waits) > 0 || in != nil {
 		removeStaleKprobes()
 	}
 	for _, w := range waits {
@@ -424,7 +450,12 @@ func run() int {
 				return
 			case now := <-t.C:
 				r.j.expire(now, 2*time.Minute) // a call that waits longer (or the round before a longer idle gap) loses its stack
-				ss := append(append(r.fs.flush(last, now.Sub(last)), r.net.flush(last, now.Sub(last))...), r.slow.flush(last, now.Sub(last))...)
+				if in != nil {
+					in.sweep()
+					r.inj.expire(now, 2*time.Minute)
+					r.routes.forget()
+				}
+				ss := append(append(append(r.fs.flush(last, now.Sub(last)), r.net.flush(last, now.Sub(last))...), r.slow.flush(last, now.Sub(last))...), r.in.flush(last, now.Sub(last))...)
 				for _, w := range waits {
 					ss = append(ss, w.flush(last, now.Sub(last))...)
 				}
@@ -438,7 +469,7 @@ func run() int {
 				}
 				addLabels(ctx, ss, *node, mc)
 				snd.send(ctx, ss)
-				logf("flushed %d series; traces=%d unjoined=%d", len(ss), r.traces.Load(), r.j.unjoined())
+				logf("flushed %d series; traces=%d unjoined=%d in_unjoined=%d", len(ss), r.traces.Load(), r.j.unjoined(), r.inj.unjoined())
 				last = now
 				if now.Sub(lastStats) >= time.Minute {
 					logf("frames (type=total/unnamed; native names come from the server): %s", r.fr.summary())

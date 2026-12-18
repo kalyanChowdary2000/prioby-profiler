@@ -51,7 +51,7 @@ spec:
       containers:
         - name: prioby
           image: ghcr.io/kalyanchowdary2000/prioby:v1.0.0
-          # Add -lock, -fileio, -runq (lock waits, file reads and writes, CPU run-queue delay; newer than v1.0.0)
+          # Add -lock, -fileio, -runq, -chan, -gc, -in (lock waits, file reads and writes, CPU run-queue delay, Go channel waits and GC pauses, incoming HTTP requests; newer than v1.0.0)
           # to turn them on; off by default, they cost more (docs/numbers.md#overhead)
           args: ["-server", "http://parca.parca.svc.cluster.local:7070", "-fsync", "-net", "-metrics", ":9464"]
           env:

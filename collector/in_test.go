@@ -1,0 +1,76 @@
+package main
+
+import (
+	"fmt"
+	"testing"
+	"time"
+)
+
+func TestRouteOf(t *testing.T) {
+	for line, want := range map[string]string{
+		"GET /slow/123 HTTP/1.1\r\nHost: x":                                       "GET /slow/:id",
+		"POST /api/users/42/orders?x=1&y=2 HTTP/1.1":                              "POST /api/users/:id/orders",
+		"GET /o/123e4567-e89b-12d3-a456-426614174000/items HTTP/1.1":              "GET /o/:id/items",
+		"GET /blob/0123456789abcdef0123 HTTP/1.1":                                 "GET /blob/:id",
+		"GET /v2/cafe HTTP/1.1":                                                   "GET /v2/cafe", // short hex: a word
+		"GET / HTTP/1.1":                                                          "GET /",
+		"GET /a/b/ HTTP/1.1":                                                      "GET /a/b/",
+		"GET /search#frag HTTP/1.1":                                               "GET /search",
+		"OPTIONS * HTTP/1.1":                                                      "OPTIONS *",
+		"GET http://example.com/x/7 HTTP/1.1":                                     "GET /x/:id",
+		"GET /very/long/path/that/was/cut/off/by/the/probe/at/one-hundred-and-tw": "GET /very/long/path/that/was/cut/off/by/the/probe/at/…",
+		"GET /cut?q=1":                                                            "GET /cut", // the query was cut: the path is whole
+		"GET /\x01bad HTTP/1.1":                                                   "other",
+		"GET relative HTTP/1.1":                                                   "other",
+		"SET k v":                                                                 "other",
+		"GET":                                                                     "other",
+	} {
+		if got := routeOf(line); got != want {
+			t.Errorf("routeOf(%q) = %q, want %q", line, got, want)
+		}
+	}
+}
+
+func TestRoutesCap(t *testing.T) {
+	r := newRoutes()
+	for i := 0; i < maxRoutes; i++ {
+		if got := r.of(1, fmt.Sprintf("GET /r%c%d HTTP/1.1", 'a'+i%26, i/26)); got == "other" {
+			t.Fatalf("route %d capped too early", i)
+		}
+	}
+	if got := r.of(1, "GET /new HTTP/1.1"); got != "other" {
+		t.Fatalf("over the cap: %q", got)
+	}
+	if got := r.of(1, "GET /ra0 HTTP/1.1"); got != "GET /ra0" {
+		t.Fatalf("a route seen before the cap: %q", got)
+	}
+	if got := r.of(2, "GET /new HTTP/1.1"); got != "GET /new" {
+		t.Fatalf("the cap is per process: %q", got)
+	}
+}
+
+func TestInProfile(t *testing.T) {
+	r := &traceReporter{in: newAgg("prioby_in", "request_time", "nanoseconds"), routes: newRoutes()}
+	r.in.count = "requests"
+	fs := []frame{{Fn: "main.slow"}}
+	for _, d := range []uint64{200e6, 210e6} {
+		r.request(half{key: seriesKey{Comm: "srv", PID: 9}, frames: fs, netEvent: netEvent{dur: d, dport: 8080, status: 200, line: "GET /slow/1 HTTP/1.1"}})
+	}
+	r.request(half{key: seriesKey{Comm: "srv", PID: 9}, frames: fs, netEvent: netEvent{dur: 1e6, dport: 8080, status: 503, line: "GET /err HTTP/1.1"}})
+	out := r.in.flush(time.Unix(0, 0), time.Second)
+	got := map[string]string{}
+	for _, s := range out {
+		p := s.prof
+		if err := p.CheckValid(); err != nil {
+			t.Fatal(err)
+		}
+		if p.SampleType[1].Type != "requests" || p.PeriodType.Type != "requests" {
+			t.Fatalf("types: %v %v", p.SampleType, p.PeriodType)
+		}
+		got[s.labels["route"]] = fmt.Sprint(s.labels["__name__"], " ", s.labels["status"], " ", s.labels["port"], " ", s.labels["le"], " ", p.Sample[0].Value)
+	}
+	want := map[string]string{"GET /slow/:id": "prioby_in 2xx 8080 268435456 [410000000 2]", "GET /err": "prioby_in 5xx 8080 1048576 [1000000 1]"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
