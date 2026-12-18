@@ -101,19 +101,24 @@ function scopeOf(q, sides) {
 }
 // Where the app really waits: each wait charged to the deepest function of the app's own code on its stack (re), not
 // to every caller above it, so a handler or a logging middleware does not outrank the query it made.
+// and self: per signal (cpu, then each wait title), each function's own time: what is charged to it as the deepest
+// matching frame, not to a function of the app's it calls (with no pattern, the deepest named frame)
 async function hotOf(queries, re, r) {
-  const by = new Map()
-  await Promise.all(WAITS.map(async ([title]) => {
-    if (!queries[title]) return
-    const [w, c] = await Promise.all([samplesOf(queries[title], r), samplesOf(queries[title + " calls"], r)])
+  const by = new Map(), self = {}, own = (s) => s.frames.find((fr) => !fr.address && (!re || re.test(fr.fn)))
+  await Promise.all([["cpu", queries.cpu, null], ...WAITS.map(([title]) => [title, queries[title], queries[title + " calls"]])].map(async ([title, q, cq]) => {
+    if (!q) return
+    const [w, c] = await Promise.all([samplesOf(q, r), cq ? samplesOf(cq, r) : []])
+    const mine = self[title] = {}
+    for (const s of w) { const f = own(s); if (f) mine[f.fn] = (mine[f.fn] ?? 0) + s.value }
+    if (title === "cpu" || !re) return
     for (const [list, field] of [[w, "ns"], [c, "calls"]]) for (const s of list) {
-      const f = s.frames.find((fr) => !fr.address && re.test(fr.fn))
+      const f = own(s)
       if (!f) continue
       const k = `${title}\u0000${f.fn}`, h = by.get(k) ?? { kind: title, fn: f.fn, ns: 0, calls: 0 }
       h[field] += s.value; by.set(k, h)
     }
   }))
-  return [...by.values()].sort((a, b) => b.ns - a.ns).slice(0, 5)
+  return { hot: [...by.values()].sort((a, b) => b.ns - a.ns).slice(0, 5), self }
 }
 const regex = (s) => { try { return s ? new RegExp(s) : null } catch (e) { throw new Bad(`match: ${e.message}`) } }
 const exact = (s) => { if (!s) throw new Bad("container is required"); return "^" + s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$" }
@@ -122,6 +127,9 @@ const NET = WAITS[0], FSYNC = WAITS[1]
 const api = {
   // Every profile type in Parca (the SDKs', the collector's, the agent's and any other sender's).
   async types() { return { types: await types() } },
+  // The page's settings from the environment. SOURCE_URL: a link to a source line, with {container}, {file} and
+  // {line}; SOURCE_STRIP: a regular expression cut from the start of a file path first (the build directory).
+  async config() { return { sourceUrl: process.env.SOURCE_URL || null, sourceStrip: process.env.SOURCE_STRIP || null } },
 
   // Label names in Parca, and the values of one label for one profile type with their totals.
   async labels(q) {
@@ -157,8 +165,12 @@ const api = {
     if (!(min >= 0 && min < 0.5)) throw new Bad("min: want a share between 0 and 0.5")
     // shortcut: the whole tree goes to the browser; nodes under min of the total are merged, which keeps it to a
     // few thousand nodes on the profiles seen so far. Stream or page it if a profile ever gets too big.
-    const all = await samplesOf(query, range(q)), fn = q.get("fn") // fn: only the stacks that pass through it
-    const tree = flameTree(fn ? all.filter((s) => s.frames.some((f) => f.fn === fn)) : all, min)
+    const fn = q.get("fn"), hide = regex(q.get("hide")) // fn: only the stacks that pass through it; hide: frames to leave out
+    let all = await samplesOf(query, range(q))
+    if (fn) all = all.filter((s) => s.frames.some((f) => f.fn === fn))
+    if (hide) all = all.map((s) => ({ ...s, frames: s.frames.filter((f) => !hide.test(f.fn)) }))
+    if (q.get("invert") === "1") all = all.map((s) => ({ ...s, frames: [...s.frames].reverse() })) // bottom-up: from where the time is spent to its callers
+    const tree = flameTree(all, min)
     return { unit: type.unit, delta: type.delta, sampleType: type.sampleType, tree }
   },
 
@@ -219,7 +231,7 @@ const api = {
     if (!A.side.containerIds.length) throw new Bad(`no CPU profiles for ${q.get("container")} in this time range`, 404)
     const { match, own, roots } = scopeOf(q, [A])
     const out = compare(A, A, { match, top: Number(q.get("top") || 15) })
-    return { ...out, queries: A.queries, match: own?.pattern ?? null, roots: roots.slice(0, 8), hot: match ? await hotOf(A.queries, match, range(q)) : [] }
+    return { ...out, queries: A.queries, match: own?.pattern ?? null, roots: roots.slice(0, 8), ...(await hotOf(A.queries, match, range(q))) }
   },
 
   // One function's life: for each signal (query, repeated; calls, repeated in the same order, "" for none), its
