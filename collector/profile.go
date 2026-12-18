@@ -56,6 +56,7 @@ type seriesKey struct {
 	Start     int64  // prioby_slow: start (unix ns) and duration of the one call in the series
 	Dur       uint64
 	Proto     string // calls timed per Go caller: grpc, grpc-stream, http; "" for TCP rounds
+	Op        string // prioby_fileio: read or write
 }
 
 // leOf is the latency bucket of a duration: the smallest power of two nanoseconds at or above it,
@@ -116,7 +117,10 @@ func stackKey(fs []frame) string {
 	return b.String()
 }
 
-func (a *agg) add(k seriesKey, fs []frame, value int64) {
+func (a *agg) add(k seriesKey, fs []frame, value int64) { a.addN(k, fs, value, 1) }
+
+// addN adds n calls that took value in all.
+func (a *agg) addN(k seriesKey, fs []frame, value, n int64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	m := a.data[k]
@@ -131,7 +135,7 @@ func (a *agg) add(k seriesKey, fs []frame, value int64) {
 		m[sk] = c
 	}
 	c.value += value
-	c.count++
+	c.count += n
 }
 
 type series struct {
@@ -217,6 +221,9 @@ func (a *agg) flush(start time.Time, dur time.Duration) []series {
 		}
 		if k.Start != 0 {
 			labels["start"], labels["duration"] = fmt.Sprint(k.Start), fmt.Sprint(k.Dur)
+		}
+		if k.Op != "" {
+			labels["op"] = k.Op
 		}
 		out = append(out, series{labels: labels, prof: p})
 	}

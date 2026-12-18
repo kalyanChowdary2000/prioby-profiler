@@ -63,8 +63,10 @@ const BUTTONS = [
   ["disk", "Disk flush storm", "8 workers write orders and fsync each one.", "<b>Disk</b> flushes per second spike under <b>saveOrder</b>", "var(--disk)"],
   ["cpu", "CPU burn", "4 workers recompute totals without a pause.", "<b>CPU</b> % rises; <b>computeTotals</b> tops the CPU list", "var(--cpu)"],
   ["failures", "Failing calls", "Calls that get no reply, are closed or reset, refused or never connect; and DNS lookups.", "Network waits marked <b>no reply</b>, <b>refused</b> and <b>connect</b>, and <b>DNS</b>, under <b>runFailures</b>", "var(--api)"],
+  ["locks", "Lock contention", "16 shoppers queue for one stock lock, held 2 ms each.", "<b>lockStock</b> time per call rises here only: a Go mutex parks the goroutine, not the thread, so Prioby's lock waits (-lock) show Go's idle threads, not lockStock", "var(--ink)"],
+  ["reads", "Catalog reads", "4 workers read 1 MiB catalog pages straight from disk.", "<b>File reads</b> under <b>readPage</b>, called by <b>readCatalog</b>", "var(--disk)"],
 ]
-const STEPS = [["checkout", "var(--ink)"], ["queryInventory", "var(--db)"], ["chargePayment", "var(--api)"], ["saveOrder", "var(--disk)"], ["computeTotals", "var(--cpu)"]]
+const STEPS = [["checkout", "var(--ink)"], ["queryInventory", "var(--db)"], ["chargePayment", "var(--api)"], ["saveOrder", "var(--disk)"], ["computeTotals", "var(--cpu)"], ["lockStock", "var(--ink)"], ["readPage", "var(--disk)"]]
 const $ = (s) => document.querySelector(s)
 $("#buttons").innerHTML = BUTTONS.map(([k, t, d, see, c]) => `<button class="btn" data-b="${k}" style="--k:${c}"><span class="t"><span class="dot"></span>${t}</span><span class="d">${d}</span><span class="see">In Prioby: ${see}</span><span class="state">Press to start · 30 s</span></button>`).join("")
 $("#buttons").addEventListener("click", async (e) => { const b = e.target.closest("[data-b]"); if (b) { await fetch(`api/load/${b.dataset.b}`, { method: "POST" }); tick() } })

@@ -1,7 +1,8 @@
 // prioby (named fwcollector before D27): a companion to stock Parca. It runs the OTel eBPF profiler's tracer
-// (Parca's fork) WITHOUT perf sampling, adds its own kprobes for fsync and outgoing
-// TCP rounds, lets the tracer unwind and name the stacks, and writes the result to
-// the Parca server's WriteRaw API as prioby_fsync / prioby_net profiles.
+// (Parca's fork) WITHOUT perf sampling, adds its own kprobes for fsync, outgoing TCP rounds,
+// lock waits, file reads and writes and run-queue delay, lets the tracer unwind and name the
+// stacks, and writes the result to the Parca server's WriteRaw API as prioby_fsync, prioby_net,
+// prioby_lock, prioby_fileio and prioby_runq profiles.
 package main
 
 import (
@@ -28,6 +29,7 @@ import (
 type traceReporter struct {
 	fs, net          *agg
 	slow             *slowest
+	waits            map[string]*waitProbe // prioby_lock, prioby_fileio, prioby_runq by sample type; set before tracing starts
 	j                *joiner
 	fr               *frameStats
 	traces           atomic.Uint64
@@ -97,6 +99,13 @@ func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMe
 		} else if h, ok := r.j.addStack(id, k, toFrames(t), time.Now()); ok {
 			r.round(h)
 		}
+	default:
+		if w := r.waits[m.ProfileType.SampleTypes[0].Type]; w != nil {
+			r.traces.Add(1)
+			v, op := w.value(m.ContextValues[0])
+			k.Op = op
+			w.agg.add(k, toFrames(t), v)
+		}
 	}
 	return nil
 }
@@ -151,6 +160,9 @@ func run() int {
 	server := flag.String("server", "http://parca:7070", "Parca server base URL (WriteRaw over the HTTP gateway); env PRIOBY_TOKEN, if set, is sent as a bearer token")
 	doFsync := flag.Bool("fsync", false, "enable the fsync probe (profile prioby_fsync)")
 	doNet := flag.Bool("net", false, "enable the outgoing-TCP round, TCP connect and DNS probe and, on kernel 6.6+, Go client calls per caller: gRPC unary calls, gRPC stream receives, net/http requests (profiles prioby_net with label proto, prioby_slow)")
+	doLock := flag.Bool("lock", false, "time lock waits (futex) per stack (profile prioby_lock)")
+	doFileio := flag.Bool("fileio", false, "time reads and writes of regular files per stack (profile prioby_fileio, label op)")
+	doRunq := flag.Bool("runq", false, "time CPU run-queue delay, from wakeup to running, per stack (profile prioby_runq)")
 	callNames := flag.String("calls", "", "count calls of these native functions, comma-separated, named as Parca shows them (e.g. main.scoreOrders, score_orders); uprobes, kernel >= 6.6 (profile prioby_calls)")
 	every := flag.Duration("flush", 10*time.Second, "how often profiles are written to Parca")
 	node := flag.String("node", defaultNode(), "node label on every profile (default: env NODE_NAME, else the host name)")
@@ -219,8 +231,8 @@ func run() int {
 		}
 		return 0
 	}
-	if !*doFsync && !*doNet && len(calls) == 0 {
-		logf("nothing to do: pass -fsync, -net and/or -calls")
+	if !*doFsync && !*doNet && !*doLock && !*doFileio && !*doRunq && len(calls) == 0 {
+		logf("nothing to do: pass -fsync, -net, -lock, -fileio, -runq and/or -calls")
 		return 2
 	}
 	cs := hostChecks(h, len(calls) > 0)
@@ -242,7 +254,7 @@ func run() int {
 	}
 	logf("prioby %s: node %q, container labels %s", version, *node, how)
 
-	r := &traceReporter{fs: newAgg("prioby_fsync", "fsync_wait", "nanoseconds"), net: newAgg("prioby_net", "net_wait", "nanoseconds"), slow: newSlowest(5), j: newJoiner(), fr: newFrameStats()}
+	r := &traceReporter{fs: newAgg("prioby_fsync", "fsync_wait", "nanoseconds"), net: newAgg("prioby_net", "net_wait", "nanoseconds"), slow: newSlowest(5), j: newJoiner(), fr: newFrameStats(), waits: map[string]*waitProbe{}}
 	m := &metrics{traces: r.traces.Load, unjoined: r.j.unjoined, node: *node, checks: cs}
 	if *metricsAddr != "" {
 		m.serve(*metricsAddr)
@@ -288,6 +300,28 @@ func run() int {
 				r.round(h)
 			}
 		}))
+	}
+	var waits []*waitProbe
+	if *doLock {
+		waits = append(waits, lockProbe())
+	}
+	if *doFileio {
+		waits = append(waits, fileioProbe())
+	}
+	if *doRunq {
+		w, err := runqProbe()
+		if err != nil {
+			logf("runq: %v", err)
+			return 1
+		}
+		waits = append(waits, w)
+	}
+	if len(waits) > 0 {
+		removeStaleKprobes()
+	}
+	for _, w := range waits {
+		r.waits[w.meta.SampleTypes[0].Type] = w
+		probes = append(probes, w.extProbe)
 	}
 	for _, p := range probes {
 		if err := trc.Enable(ctx, p); err != nil {
@@ -343,6 +377,9 @@ func run() int {
 			case now := <-t.C:
 				r.j.expire(now, 2*time.Minute) // a call that waits longer (or the round before a longer idle gap) loses its stack
 				ss := append(append(r.fs.flush(last, now.Sub(last)), r.net.flush(last, now.Sub(last))...), r.slow.flush(last, now.Sub(last))...)
+				for _, w := range waits {
+					ss = append(ss, w.flush(last, now.Sub(last))...)
+				}
 				if cc != nil {
 					ss = append(ss, cc.flush(last, now.Sub(last))...)
 					cc.scan() // executables started since the last flush

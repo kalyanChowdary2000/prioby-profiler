@@ -50,7 +50,7 @@ services:
 
   prioby:
     image: ghcr.io/kalyanchowdary2000/prioby:v1.0.0
-    command: ["-server", "http://${PARCA:-parca:7070}", "-fsync", "-net", "-calls=${PRIOBY_CALLS:-}", "-metrics", ":9464"] # /status for the Prioby page; not published on the host
+    command: ["-server", "http://${PARCA:-parca:7070}", "-fsync", "-net", "-lock=${PRIOBY_LOCK:-false}", "-fileio=${PRIOBY_FILEIO:-false}", "-runq=${PRIOBY_RUNQ:-false}", "-calls=${PRIOBY_CALLS:-}", "-metrics", ":9464"] # /status for the Prioby page; not published on the host. -lock, -fileio, -runq: off by default, they cost more (docs/numbers.md#overhead)
     environment:
       NODE_NAME: ${NODE_NAME:-docker-host} # the same node label as the agent
       PRIOBY_TOKEN: ${PRIOBY_TOKEN:-}

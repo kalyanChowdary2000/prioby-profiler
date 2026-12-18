@@ -46,6 +46,7 @@ Optional settings go in front of the command, like `PARCA` above:
 | `OFF_CPU` | `0.1` | share of off-CPU events the agent records (below) |
 | `CPU_HZ` | `19` | agent CPU samples per second (below) |
 | `PRIOBY_CALLS` | none | native functions to count (`-calls`, below) |
+| `PRIOBY_LOCK`, `PRIOBY_FILEIO`, `PRIOBY_RUNQ` | `false` | `true` turns on `-lock`, `-fileio`, `-runq` (below) |
 | `PARCA_PORT` | `7070` | web page port of the `--profile parca` server |
 | `PARCA_MEMORY` | `536870912` (512 MiB) | memory the `--profile parca` server keeps profiles in; past it the oldest are dropped ([below](#parcas-memory-and-retention)) |
 | `PARCA_BIND` | `127.0.0.1` | address that port listens on; `0.0.0.0` opens it to the network (it has no login) |
@@ -93,6 +94,9 @@ Check: `docker exec prioby /prioby -check -server http://<parca-host>:7070`, the
 | `-server` | `http://parca:7070` | Parca server base URL |
 | `-fsync` | off | fsync probe → `prioby_fsync` |
 | `-net` | off | outgoing-TCP round probe → `prioby_net` |
+| `-lock` | off | lock waits (futex) per stack → `prioby_lock` |
+| `-fileio` | off | reads and writes of regular files per stack → `prioby_fileio` (label `op`) |
+| `-runq` | off | CPU run-queue delay, from wakeup to running, per stack → `prioby_runq` |
 | `-calls` | off | count calls of these native functions → `prioby_calls` (see below) |
 | `-flush` | `10s` | how often profiles are written (1s to 10m) |
 | `-node` | env `NODE_NAME`, else the host name | `node` label on every profile |
@@ -104,7 +108,7 @@ Check: `docker exec prioby /prioby -check -server http://<parca-host>:7070`, the
 
 Environment: `PRIOBY_TOKEN` is sent as a bearer token with every write. `SSL_CERT_FILE` points at your own CA for an `https://` server (the image carries the public CAs).
 
-At start prioby runs the same checks as `-check` and logs each line that is not `ok`. Exit codes: 1 = this host cannot run it (a `FAIL` line says why), or the tracer stopped (so `restart: on-failure` and Kubernetes restart it); 2 = a bad flag, or none of `-fsync`, `-net`, `-calls`.
+At start prioby runs the same checks as `-check` and logs each line that is not `ok`. Exit codes: 1 = this host cannot run it (a `FAIL` line says why), or the tracer stopped (so `restart: on-failure` and Kubernetes restart it); 2 = a bad flag, or none of `-fsync`, `-net`, `-lock`, `-fileio`, `-runq`, `-calls`.
 
 When Parca cannot be reached, prioby keeps up to 30 unsent windows (5 minutes at `-flush 10s`) and sends them, oldest first, once it can; older windows are dropped and counted. In the lab, a 46 s outage lost nothing: 199 of 200 fsync calls made during it arrived (the first call of a new process can be missed).
 
@@ -116,6 +120,8 @@ Operator metrics (`-metrics`): `prioby_traces_total`, `prioby_net_unjoined_total
 - a symbol table in the binary: Go built with `-ldflags=-s` and stripped binaries have none;
 - a function that is not inlined everywhere: a Rust release build often inlines small functions (in the lab, `score_orders` has no symbol). `#[inline(never)]` on the function should keep its symbol (not tested here).
 
+`-lock`, `-fileio` and `-runq` are off by default: each adds a fraction of a microsecond to every futex wait, every `read`/`write` (of any file descriptor) or every wakeup, and walks the stack of every wait over 100 µs (1 ms for `-runq`); a busy host pays a few percent of one CPU for each ([numbers](numbers.md#overhead)). Shorter waits are counted per process without a stack. They use return probes with room for 4,096 threads inside a call at once, which need tracefs (the `-check` line); prioby removes the probes a killed earlier run left behind.
+
 Each call costs one trap into the kernel. In the lab, counting a 9 ms Go function at about 800 calls per second cost nothing measurable ([NOTES](project/NOTES.md), section "P3"); the cost for functions called far more often was not measured. The compare script shows CPU per call for counted functions. A name no running program has yet is logged once at start; counting starts when a program with it starts.
 
 ## Limits
@@ -126,6 +132,9 @@ Fixed sizes in this version. Past them data is lost, not memory: none of them gr
 |---|---|---|
 | Open network rounds (one per TCP connection with a request in flight) | 65,536 | the least recently used round is forgotten and not reported |
 | Threads inside an `fsync` at one time | 16,384 | the oldest start time is forgotten; that call is not reported |
+| Threads inside a futex wait, or a file read or write, at one time (`-lock`, `-fileio`) | 4,096 per kernel function | the kernel skips the return of the others: those calls are not reported |
+| Woken threads not yet running (`-runq`) | 65,536 | a wakeup past it is not timed |
+| Processes with short waits counted (`-lock`, `-fileio`, `-runq`) | 16,384 per flag | the least recently used process restarts from zero |
 | Ring buffer for round durations | 4 MiB | durations are dropped; `prioby_net_unjoined_total` rises |
 | Counted (process, function) pairs for `-calls` | 16,384 | the least recently used pair restarts from zero |
 | A network round's two halves must meet within | 30 s | the half is dropped and counted as unjoined (an idle pooled connection can lose its last round) |

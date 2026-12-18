@@ -51,7 +51,8 @@ spec:
       containers:
         - name: prioby
           image: ghcr.io/kalyanchowdary2000/prioby:v1.0.0
-          args: ["-server", "http://parca.parca.svc.cluster.local:7070", "-fsync", "-net", "-metrics", ":9464"]
+          # -lock, -fileio, -runq (lock waits, file reads and writes, CPU run-queue delay): set to true to turn on; off by default, they cost more (docs/numbers.md#overhead)
+          args: ["-server", "http://parca.parca.svc.cluster.local:7070", "-fsync", "-net", "-lock=false", "-fileio=false", "-runq=false", "-metrics", ":9464"]
           env:
             - name: NODE_NAME
               valueFrom: { fieldRef: { fieldPath: spec.nodeName } }

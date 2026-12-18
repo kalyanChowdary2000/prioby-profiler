@@ -158,13 +158,17 @@ func (c *callCounter) flush(start time.Time, dur time.Duration) []series {
 		if d == 0 || int(k.Fn) >= len(c.names) {
 			continue
 		}
-		comm, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", k.PID))
-		meta := process.New(libpf.PID(k.PID), libpf.PID(k.PID)).GetProcessMeta(nil)
-		sk := seriesKey{Comm: strings.TrimSpace(string(comm)), Container: meta.ContainerID.String(), PID: int64(k.PID)}
-		c.agg.add(sk, []frame{{Fn: c.names[k.Fn]}}, int64(d))
+		c.agg.add(procKey(k.PID), []frame{{Fn: c.names[k.Fn]}}, int64(d))
 	}
 	c.last = now // keys gone from the map (evicted, or the process exited) are dropped here
 	return c.agg.flush(start, dur)
+}
+
+// procKey: the series of a process counted in a map, without a trace from the tracer.
+func procKey(pid uint32) seriesKey {
+	comm, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
+	meta := process.New(libpf.PID(pid), libpf.PID(pid)).GetProcessMeta(nil)
+	return seriesKey{Comm: strings.TrimSpace(string(comm)), Container: meta.ContainerID.String(), PID: int64(pid)}
 }
 
 var (
