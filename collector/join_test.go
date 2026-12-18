@@ -150,10 +150,10 @@ func mustInt(s string) int64 {
 func TestNetCallProto(t *testing.T) {
 	r := &traceReporter{net: newAgg("prioby_net", "net_wait", "nanoseconds"), slow: newSlowest(5)}
 	fr := []frame{{Fn: "q"}}
-	r.netCall(seriesKey{PID: 1, DPort: 5432}, fr, 10, 1)
-	r.netCall(seriesKey{PID: 1, DPort: 443, Kind: kindConnect}, fr, 10, 2)
-	r.netCall(seriesKey{PID: 1, DPort: 53, Kind: kindUDP}, fr, 10, 3)
-	r.netCall(seriesKey{PID: 1, DPort: 8080, Proto: "http"}, fr, 10, 4)
+	r.netCall(seriesKey{PID: 1, DPort: 5432}, fr, 10, 1, 0, 0)
+	r.netCall(seriesKey{PID: 1, DPort: 443, Kind: kindConnect}, fr, 10, 2, 0, 0)
+	r.netCall(seriesKey{PID: 1, DPort: 53, Kind: kindUDP}, fr, 10, 3, 0, 0)
+	r.netCall(seriesKey{PID: 1, DPort: 8080, Proto: "http"}, fr, 10, 4, 0, 0)
 	got := map[string]string{}
 	for _, s := range r.net.flush(time.Unix(0, 0), time.Second) {
 		got[s.labels["dport"]] = s.labels["proto"]

@@ -64,31 +64,70 @@ func (r *traceReporter) round(h half) {
 			r.missed.Add(1)
 		}
 	}
+	netStreams[min(h.kind>>4, 2)].seen()
 	k := h.key
-	if r.gp != nil && hasFrame(fs, httpWriters) && r.gp.timesHTTP(uint32(k.PID)) {
-		return // the same request is timed under its caller (grpc.go)
-	}
 	k.DPort, k.Kind = h.dport, h.kind
-	r.netCall(k, fs, h.dur, h.start)
+	if r.gp != nil && hasFrame(fs, httpWriters) && r.gp.timesHTTP(uint32(k.PID)) {
+		fs = dropFrames // the same request is timed under its caller (grpc.go), with its share of the rounds not unwound
+	}
+	claimNs, claimN := coinClaim(h.dur, h.s)
+	r.netCall(k, fs, h.dur, h.start, claimNs, claimN)
 }
 
-// netCall adds one timed network call (start: unix ns) to prioby_net, in its latency bucket, and
-// offers it to prioby_slow.
-func (r *traceReporter) netCall(k seriesKey, fs []frame, dur uint64, start int64) {
+// onDur takes the duration side of a round (net.bpf.c): one not unwound is added at once, never joined.
+func (r *traceReporter) onDur(id uint64, e netEvent) {
+	if id&noStackBit != 0 {
+		r.netCall(seriesKey{PID: int64(e.pid), DPort: e.dport, Kind: e.kind}, nil, e.dur, e.start, 0, 0)
+		return
+	}
+	e.s = idShift(id)
+	if h, ok := r.j.addDur(id, e, time.Now()); ok {
+		r.round(h)
+	}
+}
+
+// netCall adds one timed network call (start: unix ns) to prioby_net, in its latency bucket, with its
+// claim on the calls not unwound (addW), and offers it to prioby_slow. fs nil: a call not unwound.
+func (r *traceReporter) netCall(k seriesKey, fs []frame, dur uint64, start int64, claimNs, claimN float64) {
 	if k.Proto == "" && k.Kind&0xf0 != kindUDP {
 		k.Proto = "tcp" // every call carries proto: Parca's regex matchers never match a missing label
 	}
 	k.Le = leOf(dur)
-	r.net.add(k, fs, int64(dur))
+	if fs == nil {
+		r.net.addRest(k, int64(dur), 1)
+		fs = notUnwound
+	} else {
+		r.net.addW(k, fs, int64(dur), claimNs, claimN)
+	}
+	if len(fs) == 1 && fs[0] == dropFrames[0] {
+		return
+	}
 	k.Le, k.Start, k.Dur = 0, start, dur
 	r.slow.add(k, fs)
 }
 
+// onReq takes the rest of an incoming request (in.bpf.c, or in.go sweep): one not unwound is added at once.
+func (r *traceReporter) onReq(id uint64, e netEvent) {
+	if id&noStackBit != 0 {
+		r.in.addRest(r.reqKey(seriesKey{PID: int64(e.pid)}, e), int64(e.dur), 1)
+		return
+	}
+	e.s = idShift(id)
+	if h, ok := r.inj.addDur(id, e, time.Now()); ok {
+		r.request(h)
+	}
+}
+
 // request adds a joined incoming HTTP request to prioby_in.
 func (r *traceReporter) request(h half) {
-	k := h.key
-	k.Route, k.Status, k.Port, k.Le = r.routes.of(k.PID, h.line), statusClass(h.status), h.dport, leOf(h.dur)
-	r.in.add(k, h.frames, int64(h.dur))
+	inStream.seen()
+	claimNs, claimN := coinClaim(h.dur, h.s)
+	r.in.addW(r.reqKey(h.key, h.netEvent), h.frames, int64(h.dur), claimNs, claimN)
+}
+
+func (r *traceReporter) reqKey(k seriesKey, e netEvent) seriesKey {
+	k.Route, k.Status, k.Port, k.Le = r.routes.of(k.PID, e.line), statusClass(e.status), e.dport, leOf(e.dur)
+	return k
 }
 
 func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMeta) error {
@@ -107,6 +146,7 @@ func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMe
 	case "net_wait":
 		r.traces.Add(1)
 		if id := m.ContextValues[0]; id&wakerBit != 0 {
+			netStreams[0].seen()
 			r.j.addWaker(id, toFrames(t), time.Now())
 		} else if h, ok := r.j.addStack(id, k, toFrames(t), time.Now()); ok {
 			r.round(h)
@@ -327,11 +367,7 @@ func run() int {
 		probes = append(probes, fsyncProbe())
 	}
 	if *doNet {
-		probes = append(probes, netProbe(func(id uint64, e netEvent) {
-			if h, ok := r.j.addDur(id, e, time.Now()); ok {
-				r.round(h)
-			}
-		}))
+		probes = append(probes, netProbe(r.onDur))
 	}
 	var waits []*waitProbe
 	if *doLock {
@@ -350,11 +386,7 @@ func run() int {
 	}
 	var in *inProbe
 	if *doIn {
-		in = newInProbe(func(id uint64, e netEvent) {
-			if h, ok := r.inj.addDur(id, e, time.Now()); ok {
-				r.request(h)
-			}
-		})
+		in = newInProbe(r.onReq)
 		probes = append(probes, in.extProbe)
 	}
 	if len(waits) > 0 || in != nil {
@@ -410,7 +442,7 @@ func run() int {
 				k.Proto = ""
 				gcs.add(k, gcFrame, int64(dur))
 			default:
-				r.netCall(k, fs, dur, time.Now().UnixNano()-int64(dur)) // sent when the call returns
+				r.netCall(k, fs, dur, time.Now().UnixNano()-int64(dur), 0, 0) // sent when the call returns
 			}
 		}); err != nil {
 			logf("grpc: %v (Go gRPC and HTTP calls, mutex and channel waits and GC pauses are not timed)", err)
@@ -473,6 +505,7 @@ func run() int {
 				last = now
 				if now.Sub(lastStats) >= time.Minute {
 					logf("frames (type=total/unnamed; native names come from the server): %s", r.fr.summary())
+					logf("sampling (shift per stream): %s", streamShifts())
 					if n, miss := r.handoffs.Load(), r.missed.Load(); n+miss > 0 {
 						logf("hand-off threads: %d rounds charged to the waking thread, %d without its stack", n, miss)
 					}
@@ -482,6 +515,12 @@ func run() int {
 					lastStats = now
 				}
 			}
+		}
+	}()
+
+	go func() {
+		for range time.Tick(time.Second) {
+			tickStreams()
 		}
 	}()
 

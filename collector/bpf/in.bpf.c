@@ -4,7 +4,8 @@
 // to the last response write before the connection's next request is read, the socket closes, or
 // the collector finds it idle (in.go sweep). It is counted only once the server writes a response
 // line ("HTTP/1.x NNN "), so other protocols that happen to start like a method are never counted.
-// At that first response write the profiler's trampoline unwinds the stack with the request id;
+// At that first response write a coin (sample.h, cfg 0) decides whether the profiler's trampoline
+// unwinds the stack with the request id (else the id is marked ID_NOSTACK and the request is summed);
 // the rest (duration, status, listening port, the request line's first bytes) follows through the
 // ring buffer when the request ends, and the collector joins the two by id.
 // Keep-alive: one request after the other on a connection. Pipelining: a request read before the
@@ -16,6 +17,7 @@
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
 #include "sock.h"
+#include "sample.h"
 
 char LICENSE[] SEC("license") = "GPL";
 
@@ -234,10 +236,13 @@ int BPF_KPROBE(send_enter, struct sock *sk, struct msghdr *msg, size_t size)
   if (!c || !v)
     return 0;
   *c += 1;
-  r->id     = ((__u64)bpf_get_smp_processor_id() << 48) | *c; // unique across the per-CPU counters; never 0
-  r->status = st;
-  r->last   = bpf_ktime_get_ns();
-  *v        = r->id;
+  __u64 bits = coin_bits(0);
+  r->id      = ((__u64)bpf_get_smp_processor_id() << 48) | bits | (*c & ID_COUNTER); // unique across the per-CPU counters; never 0
+  r->status  = st;
+  r->last    = bpf_ktime_get_ns();
+  if (bits & ID_NOSTACK)
+    return 0;
+  *v = r->id;
   bpf_tail_call(ctx, &progs, 0); // unwinds this stack: the code writing the response
   return 0;
 }

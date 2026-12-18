@@ -48,6 +48,9 @@ func newInProbe(onReq func(id uint64, e netEvent)) *inProbe {
 			return nil, fmt.Errorf("load in: %w", err)
 		}
 		cl := []io.Closer{&o}
+		if err := inStream.bind(o.Cfg); err != nil {
+			return cl, fmt.Errorf("in sampling: %w", err)
+		}
 		if err := ref.InsertInto(o.Progs, 0); err != nil {
 			return cl, err
 		}
@@ -114,7 +117,7 @@ func reqEvent(r inHttpReq) netEvent {
 	if i := bytes.IndexByte(line, 0); i >= 0 {
 		line = line[:i]
 	}
-	return netEvent{dur: r.Last - r.Start, start: times.KTime(r.Start).UnixNano(), dport: r.Port, status: r.Status, line: string(line)}
+	return netEvent{dur: r.Last - r.Start, pid: r.Pid, start: times.KTime(r.Start).UnixNano(), dport: r.Port, status: r.Status, line: string(line)}
 }
 
 // sweep ends the requests whose response has had no write for inIdle (the connection is idle, or

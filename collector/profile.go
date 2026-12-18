@@ -94,9 +94,10 @@ func kindLabels(kind uint16, l map[string]string) {
 }
 
 type cell struct {
-	frames []frame
-	value  int64
-	count  int64
+	frames          []frame
+	value           int64
+	count           int64
+	claimNs, claimN float64 // what its unwound events stand for among those not unwound (addW)
 }
 
 // agg sums values per (series, stack) between flushes.
@@ -108,10 +109,11 @@ type agg struct {
 	count      string // the count's sample and period type: calls, pauses (prioby_gc) or requests (prioby_in)
 	opLabel    string // the label of seriesKey.Op: op, or lock (prioby_lock)
 	data       map[seriesKey]map[string]*cell
+	rest       map[seriesKey]*cell // events not unwound, by restKey: exact sums, shared at flush
 }
 
 func newAgg(name, sampleType, unit string) *agg {
-	return &agg{name: name, sampleType: sampleType, unit: unit, count: "calls", opLabel: "op", data: map[seriesKey]map[string]*cell{}}
+	return &agg{name: name, sampleType: sampleType, unit: unit, count: "calls", opLabel: "op", data: map[seriesKey]map[string]*cell{}, rest: map[seriesKey]*cell{}}
 }
 
 func stackKey(fs []frame) string {
@@ -128,10 +130,48 @@ func (a *agg) add(k seriesKey, fs []frame, value int64) { a.addN(k, fs, value, 1
 func (a *agg) addN(k seriesKey, fs []frame, value, n int64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	m := a.data[k]
+	c := cellOf(a.data, k, fs)
+	c.value += value
+	c.count += n
+}
+
+// addW adds one unwound event plus its claim on the events of its series that were not unwound
+// (coinClaim, ppsClaim). fs dropFrames: the event takes its share at flush, then both are left out.
+func (a *agg) addW(k seriesKey, fs []frame, value int64, claimNs, claimN float64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	c := cellOf(a.data, k, fs)
+	c.value += value
+	c.count++
+	c.claimNs += claimNs
+	c.claimN += claimN
+}
+
+// addRest adds n events not unwound that took ns in all. Only PID and the labels of k count (restKey),
+// so a caller needs no /proc read per event.
+func (a *agg) addRest(k seriesKey, ns, n int64) {
+	k = restKey(k)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	c := a.rest[k]
+	if c == nil {
+		c = &cell{}
+		a.rest[k] = c
+	}
+	c.value += ns
+	c.count += n
+}
+
+func restKey(k seriesKey) seriesKey {
+	k.Comm, k.Container, k.Start, k.Dur = "", "", 0, 0
+	return k
+}
+
+func cellOf(data map[seriesKey]map[string]*cell, k seriesKey, fs []frame) *cell {
+	m := data[k]
 	if m == nil {
 		m = map[string]*cell{}
-		a.data[k] = m
+		data[k] = m
 	}
 	sk := stackKey(fs)
 	c := m[sk]
@@ -139,8 +179,78 @@ func (a *agg) addN(k seriesKey, fs []frame, value, n int64) {
 		c = &cell{frames: fs}
 		m[sk] = c
 	}
-	c.value += value
-	c.count += n
+	return c
+}
+
+// dropFrames marks unwound events that another probe already counts (addW).
+var dropFrames = []frame{{Fn: "[counted elsewhere]"}}
+
+// notUnwound is the frame of a series' events not unwound when none of its events was.
+var notUnwound = []frame{{Fn: "[not unwound]"}}
+
+// share gives each rest's exact sums to the cells of its series in proportion to their claims, then
+// removes the dropFrames cells with their share. A rest with no claims goes under notUnwound.
+func share(data map[seriesKey]map[string]*cell, rest map[seriesKey]*cell) {
+	by := map[seriesKey][]*cell{}
+	for k, cells := range data {
+		if rk := restKey(k); rest[rk] != nil {
+			for _, c := range cells {
+				if c.claimN > 0 {
+					by[rk] = append(by[rk], c)
+				}
+			}
+		}
+	}
+	for rk, r := range rest {
+		cs := by[rk]
+		if len(cs) == 0 {
+			k := procKey(uint32(rk.PID))
+			rk.Comm, rk.Container = k.Comm, k.Container
+			c := cellOf(data, rk, notUnwound)
+			c.value += r.value
+			c.count += r.count
+			continue
+		}
+		ns, n := make([]float64, len(cs)), make([]float64, len(cs))
+		for i, c := range cs {
+			ns[i], n[i] = c.claimNs, c.claimN
+		}
+		nsPart, nPart := spread(r.value, ns, n), spread(r.count, n, n)
+		for i, c := range cs {
+			c.value += nsPart[i]
+			c.count += nPart[i]
+		}
+	}
+	for k, cells := range data {
+		delete(cells, stackKey(dropFrames))
+		if len(cells) == 0 {
+			delete(data, k)
+		}
+	}
+}
+
+// spread splits total in proportion to w (or to alt, which must not sum to 0, if w does) with cumulative floor rounding:
+// the parts are whole and sum to total exactly.
+func spread(total int64, w, alt []float64) []int64 {
+	var sum float64
+	for _, x := range w {
+		sum += x
+	}
+	if sum == 0 {
+		return spread(total, alt, alt)
+	}
+	out := make([]int64, len(w))
+	var cum float64
+	var prev int64
+	for i, x := range w {
+		cum += x
+		at := total
+		if i < len(w)-1 {
+			at = min(int64(math.Floor(float64(total)*cum/sum)), total)
+		}
+		out[i], prev = at-prev, at
+	}
+	return out
 }
 
 type series struct {
@@ -151,9 +261,10 @@ type series struct {
 // flush turns the sums into one pprof per series and resets them.
 func (a *agg) flush(start time.Time, dur time.Duration) []series {
 	a.mu.Lock()
-	data := a.data
-	a.data = map[seriesKey]map[string]*cell{}
+	data, rest := a.data, a.rest
+	a.data, a.rest = map[seriesKey]map[string]*cell{}, map[seriesKey]*cell{}
 	a.mu.Unlock()
+	share(data, rest)
 
 	var out []series
 	for k, cells := range data {
@@ -281,6 +392,10 @@ func (s *slowest) flush(start time.Time, dur time.Duration) []series {
 	a := newAgg("prioby_slow", "net_wait", "nanoseconds")
 	for _, l := range by {
 		for _, c := range l {
+			if c.k.Comm == "" { // a call not unwound (netCall): its process named here, not per event
+				k := procKey(uint32(c.k.PID))
+				c.k.Comm, c.k.Container = k.Comm, k.Container
+			}
 			a.add(c.k, c.fs, int64(c.k.Dur))
 		}
 	}
