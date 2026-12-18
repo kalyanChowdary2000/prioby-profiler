@@ -202,6 +202,10 @@ export const WAITS = [ // title, wait type, calls type, extra matcher
   ["DNS lookups", "prioby_net:net_wait:nanoseconds:calls:count:delta", "prioby_net:calls:count:calls:count:delta", ',proto="udp",reply=""'],
   ["Calls that failed (no reply, reset, refused)", "prioby_net:net_wait:nanoseconds:calls:count:delta", "prioby_net:calls:count:calls:count:delta", ',reply!=""'],
   ["Waiting for gRPC stream messages", "prioby_net:net_wait:nanoseconds:calls:count:delta", "prioby_net:calls:count:calls:count:delta", ',proto="grpc-stream",reply=""'],
+  // the collector's -lock, -fileio and -runq (off by default)
+  ["Lock waits", "prioby_lock:lock_wait:nanoseconds:calls:count:delta", "prioby_lock:calls:count:calls:count:delta", ""],
+  ["File reads and writes", "prioby_fileio:fileio_wait:nanoseconds:calls:count:delta", "prioby_fileio:calls:count:calls:count:delta", ""],
+  ["Waiting for a CPU (run queue)", "prioby_runq:runq_wait:nanoseconds:calls:count:delta", "prioby_runq:calls:count:calls:count:delta", ""],
 ]
 export const SLOW = "prioby_slow:net_wait:nanoseconds:calls:count:delta" // the 5 slowest calls per process and window
 export const esc = (v) => v.replace(/["\\]/g, "\\$&")

@@ -68,8 +68,10 @@
   tbody tr:hover { background: var(--soft); }
   tr.details > td { background: var(--raise); padding: 16px; }
   tr.go { cursor: pointer; }
-  th.sort { cursor: pointer; user-select: none; } th.sort:hover { color: var(--ink); }
-  th.sort[aria-sort] { color: var(--ink); } th.sort[aria-sort="descending"]::after { content: " ↓"; } th.sort[aria-sort="ascending"]::after { content: " ↑"; }
+  .card thead th { cursor: pointer; user-select: none; } .card thead th:hover { color: var(--ink); }
+  th[aria-sort] { color: var(--ink); } th[aria-sort="descending"]::after { content: " ↓"; } th[aria-sort="ascending"]::after { content: " ↑"; }
+  .layer { display: inline-block; margin-left: 5px; padding: 0 5px; border-radius: 6px; font: 700 10px/16px ui-monospace, Menlo, monospace; color: #fff; vertical-align: 1px; cursor: help; }
+  .layer.L1 { background: #2563eb; } .layer.L3 { background: #0d9488; } .layer.off { background: none; color: var(--mute); border: 1px dashed var(--line); line-height: 14px; }
 
   /* controls */
   form.bar, form.explore { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; margin: 0 0 16px; }
@@ -109,6 +111,7 @@
   .chart1 { margin: 4px 0 14px; }
   .charts.three { grid-template-columns: 1fr 1fr 1fr; }
   .histo { display: flex; align-items: flex-end; gap: 2px; height: 28px; } .histo span { width: 9px; background: var(--k); border-radius: 2px 2px 0 0; }
+  #fns td.fn { min-width: 210px; } .nowrap { white-space: nowrap; }
   .stack.mini { height: 6px; width: 120px; margin: 5px 0 0 auto; border-radius: 3px; gap: 1px; } .stack.mini span { padding: 0; }
   .charts > div, .chart1 { position: relative; min-width: 0; }
   svg.chart { display: block; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); }

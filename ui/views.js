@@ -190,3 +190,13 @@ export function spark(values, color, { w = 120, h = 28, title = "" } = {}) {
   return `<svg class="spark" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" preserveAspectRatio="none" role="img" aria-label="${H(title)}"><title>${H(title)}</title>` +
     `<path d="${line}L${w},${h}L0,${h}Z" fill="${color}" opacity=".14"/><path d="${line}" fill="none" stroke="${color}" stroke-width="1.6" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>`
 }
+
+// A table cell's value for sorting, read from its text as shown ("8.56 s", "0.27 ms", "32,241", "+4.5%", "1.2 GiB",
+// "7 s ago"): a number in base units, or the text in lower case when it does not start with a number.
+const SCALE = { ns: 1, "µs": 1e3, ms: 1e6, s: 1e9, min: 6e10, h: 3.6e12, d: 8.64e13, B: 1, KiB: 1024, MiB: 2 ** 20, GiB: 2 ** 30 }
+export function sortValue(text) {
+  const m = /^\s*([-+−]?[\d,]*\.?\d+)\s*(ns|µs|ms|s|min|h|d|B|KiB|MiB|GiB)?(?!\w)/.exec(text)
+  return m ? Number(m[1].replace(/,/g, "").replace("−", "-")) * (SCALE[m[2]] ?? 1) : text.trim().toLowerCase()
+}
+// numbers before text in either direction (text is mostly "—": nothing there)
+export const bySortValue = (dir) => (a, b) => typeof a === typeof b ? dir * (typeof a === "number" ? a - b : a.localeCompare(b)) : typeof a === "number" ? -1 : 1

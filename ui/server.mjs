@@ -211,17 +211,19 @@ const api = {
   // fsyncCalls), for the sparklines and the peak times, and its live memory when an SDK sends it.
   async apps(q) {
     const r = range(q), by = ["container", "version"], step = `${stepOf(r)}s`, BUCKETS = 40
-    const memType = (await types()).find((t) => t.name === "prioby_memory" && t.sampleType === "inuse_space")
-    const [cpu, net, netCalls, fs, fsCalls, mem] = await Promise.all([
+    const all = await types(), memType = all.find((t) => t.name === "prioby_memory" && t.sampleType === "inuse_space")
+    const asyncType = all.find((t) => t.name === "prioby_async" && t.sampleType === "calls")
+    const [cpu, net, netCalls, fs, fsCalls, mem, sdkCalls] = await Promise.all([
       p.series(CPU + "{}", r, [...by, "node", "container_id"], step), p.series(NET[1] + NETSEL, r, by, step), p.series(NET[2] + NETSEL, r, by, step),
       p.series(FSYNC[1] + "{}", r, by, step), p.series(FSYNC[2] + "{}", r, by, step), memType ? p.series(memType.id + "{}", r, ["container_id"], step) : [],
+      asyncType ? p.series(asyncType.id + "{}", r, ["container_id"], step) : [],
     ])
     const apps = new Map(), key = (l) => `${l.container}\u0000${l.version ?? ""}`, byId = new Map()
     const bucket = (t) => Math.min(BUCKETS - 1, Math.max(0, Math.floor((t - r[0]) / (r[1] - r[0]) * BUCKETS)))
     const add = (a, field, s) => { a[field] += s.total; for (const [t, v] of s.points) a.spark[field][bucket(t)] += v }
     for (const s of cpu) {
       if (!s.labels.container) continue // processes outside containers
-      const a = apps.get(key(s.labels)) ?? { container: s.labels.container, version: s.labels.version ?? "", nodes: [], cpuNs: 0, last: 0, netNs: 0, netCalls: 0, fsyncNs: 0, fsyncCalls: 0, memBytes: null,
+      const a = apps.get(key(s.labels)) ?? { container: s.labels.container, version: s.labels.version ?? "", nodes: [], cpuNs: 0, last: 0, netNs: 0, netCalls: 0, fsyncNs: 0, fsyncCalls: 0, memBytes: null, sdk: false,
         spark: Object.fromEntries(["cpuNs", "netNs", "netCalls", "fsyncNs", "fsyncCalls"].map((f) => [f, new Array(BUCKETS).fill(0)])) }
       if (s.labels.node && !a.nodes.includes(s.labels.node)) a.nodes.push(s.labels.node)
       if (s.labels.container_id) byId.set(s.labels.container_id, a)
@@ -231,7 +233,8 @@ const api = {
     for (const [list, field] of [[net, "netNs"], [netCalls, "netCalls"], [fs, "fsyncNs"], [fsCalls, "fsyncCalls"]])
       for (const s of list) { const a = apps.get(key(s.labels)); if (a) add(a, field, s) }
     // live memory is a snapshot: take each container's latest one, summed over the app's containers
-    for (const s of mem) { const a = byId.get(s.labels.container_id), lastV = s.points.at(-1)?.[1]; if (a && lastV != null) a.memBytes = (a.memBytes ?? 0) + lastV }
+    for (const s of mem) { const a = byId.get(s.labels.container_id), lastV = s.points.at(-1)?.[1]; if (a && lastV != null) { a.memBytes = (a.memBytes ?? 0) + lastV; a.sdk = true } }
+    for (const s of sdkCalls) { const a = byId.get(s.labels.container_id); if (a && s.total) a.sdk = true } // sdk: the app sends SDK data (layer L3)
     return { from: r[0], to: r[1], buckets: BUCKETS, apps: [...apps.values()].sort((x, y) => x.container.localeCompare(y.container) || x.version.localeCompare(y.version)) }
   },
 
@@ -272,7 +275,7 @@ const api = {
     const { query } = await expr(q), calls = await expr(q, "calls", true), fn = q.get("fn")
     if (!fn) throw new Bad("fn: want a function name")
     const r = range(q), label = q.get("label") ?? "dport" // dport (network), operation (the SDK's db calls: "SELECT orders")
-    if (!["dport", "operation", "reply"].includes(label)) throw new Bad("label: want dport, operation or reply")
+    if (!["dport", "operation", "reply", "op"].includes(label)) throw new Bad("label: want dport, operation, reply or op")
     const values = (await p.series(query, r, [label])).sort((a, b) => b.total - a.total).slice(0, 8).map((s) => s.labels[label] ?? "").filter((x) => label !== "dport" || /^\d*$/.test(x))
     const dests = await pool(values.map((value) => async () => {
       const [ns, n] = await Promise.all([samplesOf(withLabel(query, label, esc(value)), r), calls ? samplesOf(withLabel(calls.query, label, esc(value)), r) : null])
@@ -409,7 +412,7 @@ const api = {
 // code (the app page's top 5, `hot`) its waits, all over the last 5 minutes. Built at most once a minute, in the
 // background after the first scrape: each app costs about 15 Parca queries (20 apps took 12 s in the lab, more than
 // Prometheus' 10 s scrape timeout). Numbers older than 5 minutes are not served: the scrape waits, or fails with Parca.
-const KINDS = ["network", "fsync", "db", "http", "grpc", "connect", "dns", "failed", "stream"] // WAITS in order
+const KINDS = ["network", "fsync", "db", "http", "grpc", "connect", "dns", "failed", "stream", "lock", "fileio", "runq"] // WAITS in order
 const metricsCache = { at: 0, text: null, running: null }
 async function metrics() {
   if (Date.now() - metricsCache.at > 60e3)
