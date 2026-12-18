@@ -11,11 +11,18 @@ type half struct {
 	key    seriesKey
 	frames []frame
 	hasStk bool
-	dur    uint64
-	wid    uint64 // stack id of the thread that woke a hand-off thread before this round; 0 if none
-	dport  uint16
+	netEvent
 	hasDur bool
 	at     time.Time
+}
+
+// netEvent is the duration side of a call (net.bpf.c struct event).
+type netEvent struct {
+	dur   uint64
+	wid   uint64 // stack id of the thread that woke a hand-off thread before this round; 0 if none
+	start int64  // unix ns
+	dport uint16
+	kind  uint16 // what was timed and how it ended without a reply (kindLabels)
 }
 
 // wakerBit marks the stack id of a thread that woke a hand-off thread (net.bpf.c WAKER_BIT).
@@ -85,15 +92,15 @@ func (j *joiner) addStack(id uint64, key seriesKey, frames []frame, now time.Tim
 
 // addDur records the duration side; it returns the completed round if the stack
 // already arrived.
-func (j *joiner) addDur(id, dur, wid uint64, dport uint16, now time.Time) (half, bool) {
+func (j *joiner) addDur(id uint64, e netEvent, now time.Time) (half, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if h, ok := j.pending[id]; ok && h.hasStk {
 		delete(j.pending, id)
-		h.dur, h.wid, h.dport, h.hasDur = dur, wid, dport, true
+		h.netEvent, h.hasDur = e, true
 		return *h, true
 	}
-	j.pending[id] = &half{dur: dur, wid: wid, dport: dport, hasDur: true, at: now}
+	j.pending[id] = &half{netEvent: e, hasDur: true, at: now}
 	return half{}, false
 }
 

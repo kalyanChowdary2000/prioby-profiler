@@ -17,6 +17,7 @@ import (
 	"github.com/cilium/ebpf/ringbuf"
 
 	"go.opentelemetry.io/ebpf-profiler/reporter/samples"
+	"go.opentelemetry.io/ebpf-profiler/times"
 	"go.opentelemetry.io/ebpf-profiler/tracer"
 )
 
@@ -111,7 +112,7 @@ func fsyncProbe() *extProbe {
 // unrelated stacks.
 var handoffThreads = []string{"DefaultSocketMa"}
 
-func netProbe(onDur func(id, dur, wid uint64, dport uint16)) *extProbe {
+func netProbe(onDur func(id uint64, e netEvent)) *extProbe {
 	p := &extProbe{meta: typeMeta("net_wait")}
 	p.attach = func(ref *tracer.CollectTrampolineRef) ([]io.Closer, error) {
 		spec, err := loadNet()
@@ -174,6 +175,32 @@ func netProbe(onDur func(id, dur, wid uint64, dport uint16)) *extProbe {
 			}
 			cl = append(cl, l)
 		}
+		// Optional: without one, prioby runs and that kind is not timed.
+		for _, a := range []struct {
+			sym  string
+			ret  bool
+			prg  *ebpf.Program
+			what string
+		}{
+			{"tcp_v4_connect", false, o.ConnectEnter, "TCP connect"}, {"tcp_v6_connect", false, o.ConnectEnter, "TCP connect over IPv6"},
+			{"tcp_set_state", false, o.StateEnter, "TCP connect"},
+			{"udp_sendmsg", false, o.UdpSendEnter, "DNS"}, {"udpv6_sendmsg", false, o.UdpSendEnter, "DNS over IPv6"},
+			{"udp_recvmsg", false, o.RecvEnter, "DNS"}, {"udp_recvmsg", true, o.RecvExit, "DNS"},
+			{"udpv6_recvmsg", false, o.RecvEnter, "DNS over IPv6"}, {"udpv6_recvmsg", true, o.RecvExit, "DNS over IPv6"},
+			{"sk_common_release", false, o.CloseEnter, "DNS"},
+		} {
+			var l link.Link
+			if a.ret {
+				l, err = link.Kretprobe(a.sym, a.prg, nil)
+			} else {
+				l, err = link.Kprobe(a.sym, a.prg, nil)
+			}
+			if err != nil {
+				logf("net: %s probe: %v (%s not timed)", a.sym, err, a.what)
+				continue
+			}
+			cl = append(cl, l)
+		}
 		rd, err := ringbuf.NewReader(o.Events)
 		if err != nil {
 			return cl, err
@@ -188,11 +215,15 @@ func netProbe(onDur func(id, dur, wid uint64, dport uint16)) *extProbe {
 					}
 					return
 				}
-				b := rec.RawSample // struct event: id u64, dur u64, pid u32, dport u16, pad u16, wid u64
-				if len(b) < 32 {
+				b := rec.RawSample // struct event: id u64, dur u64, pid u32, dport u16, kind u16, wid u64, start u64
+				if len(b) < 40 {
 					continue
 				}
-				onDur(binary.LittleEndian.Uint64(b[0:]), binary.LittleEndian.Uint64(b[8:]), binary.LittleEndian.Uint64(b[24:]), binary.LittleEndian.Uint16(b[20:]))
+				onDur(binary.LittleEndian.Uint64(b[0:]), netEvent{
+					dur: binary.LittleEndian.Uint64(b[8:]), wid: binary.LittleEndian.Uint64(b[24:]),
+					dport: binary.LittleEndian.Uint16(b[20:]), kind: binary.LittleEndian.Uint16(b[22:]),
+					start: times.KTime(binary.LittleEndian.Uint64(b[32:])).UnixNano(),
+				})
 			}
 		}()
 		return cl, nil

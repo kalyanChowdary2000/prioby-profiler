@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +51,41 @@ type seriesKey struct {
 	Container string
 	PID       int64
 	DPort     uint16
+	Kind      uint16 // prioby_net: net.bpf.c event kind, as labels phase, proto, reply (kindLabels)
+	Le        uint64 // prioby_net: latency bucket (leOf); 0 = no label
+	Start     int64  // prioby_slow: start (unix ns) and duration of the one call in the series
+	Dur       uint64
+}
+
+// leOf is the latency bucket of a duration: the smallest power of two nanoseconds at or above it,
+// from 2^13 (8 µs) to 2^36 (69 s); longer is math.MaxUint64 (label "+Inf"). 25 values.
+func leOf(d uint64) uint64 {
+	for b := uint64(1 << 13); b <= 1<<36; b <<= 1 {
+		if d <= b {
+			return b
+		}
+	}
+	return math.MaxUint64
+}
+
+// Event kinds (net.bpf.c K_ and END_ values) and their labels.
+const (
+	kindConnect = 0x10
+	kindUDP     = 0x20
+)
+
+var replyNames = [...]string{1: "none", 2: "closed", 3: "reset", 4: "refused", 5: "timeout", 6: "error"}
+
+func kindLabels(kind uint16, l map[string]string) {
+	switch kind & 0xf0 {
+	case kindConnect:
+		l["phase"] = "connect"
+	case kindUDP:
+		l["proto"] = "udp"
+	}
+	if e := kind & 0xf; e != 0 && int(e) < len(replyNames) {
+		l["reply"] = replyNames[e]
+	}
 }
 
 type cell struct {
@@ -169,7 +205,65 @@ func (a *agg) flush(start time.Time, dur time.Duration) []series {
 		if k.DPort != 0 {
 			labels["dport"] = fmt.Sprint(k.DPort)
 		}
+		kindLabels(k.Kind, labels)
+		if k.Le == math.MaxUint64 {
+			labels["le"] = "+Inf"
+		} else if k.Le != 0 {
+			labels["le"] = fmt.Sprint(k.Le)
+		}
+		if k.Start != 0 {
+			labels["start"], labels["duration"] = fmt.Sprint(k.Start), fmt.Sprint(k.Dur)
+		}
 		out = append(out, series{labels: labels, prof: p})
 	}
 	return out
+}
+
+// slowest keeps the n slowest network calls of each process in the window, each written as its own
+// prioby_slow series (labels start, duration, dport, phase, proto, reply) with its stack.
+type slowest struct {
+	mu sync.Mutex
+	n  int
+	by map[int64][]slowCall // pid -> at most n calls, in no order
+}
+
+type slowCall struct {
+	k  seriesKey
+	fs []frame
+}
+
+func newSlowest(n int) *slowest { return &slowest{n: n, by: map[int64][]slowCall{}} }
+
+// add offers a call (k.Start and k.Dur set); it is kept if it is among the n slowest of its process.
+func (s *slowest) add(k seriesKey, fs []frame) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.by[k.PID]
+	if len(l) < s.n {
+		s.by[k.PID] = append(l, slowCall{k, fs})
+		return
+	}
+	m := 0
+	for i := range l {
+		if l[i].k.Dur < l[m].k.Dur {
+			m = i
+		}
+	}
+	if k.Dur > l[m].k.Dur {
+		l[m] = slowCall{k, fs}
+	}
+}
+
+func (s *slowest) flush(start time.Time, dur time.Duration) []series {
+	s.mu.Lock()
+	by := s.by
+	s.by = map[int64][]slowCall{}
+	s.mu.Unlock()
+	a := newAgg("prioby_slow", "net_wait", "nanoseconds")
+	for _, l := range by {
+		for _, c := range l {
+			a.add(c.k, c.fs, int64(c.k.Dur))
+		}
+	}
+	return a.flush(start, dur)
 }
