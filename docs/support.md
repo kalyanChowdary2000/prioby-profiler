@@ -15,6 +15,7 @@ Without Compose: `docker run --rm --pid host --cgroupns host --cap-add BPF --cap
 | OS | Linux | Linux 7.0 (Docker Desktop's VM on a Mac) |
 | Kernel | 5.10 or newer, with BTF (`ls /sys/kernel/btf/vmlinux` lists a file) | 7.0 |
 | Call counting (`-calls`) | 6.6 or newer (`uprobe_multi`); on older kernels prioby runs without it | 7.0 |
+| Connect and DNS timing (`-net`) | kprobes on `tcp_v4_connect`, `tcp_v6_connect`, `tcp_set_state`, `udp_sendmsg`, `udpv6_sendmsg`, `udp_recvmsg`, `udpv6_recvmsg`, `sk_common_release` (all in 5.10). If one cannot attach, prioby logs it and runs without that kind | 7.0 |
 | CPU | arm64 or x86_64 | arm64. x86_64 builds but has not been run on a real host yet |
 | Container runtime | Docker with Compose, or Kubernetes | Docker. Kubernetes: manifests and labels tested in kind; the probes not yet on a real node ([kubernetes.md](kubernetes.md)) |
 | Parca | server v0.30.1 and parca-agent v0.52.1 | those versions only |
@@ -44,6 +45,8 @@ Measured in this repository's lab: one test app per language with known slow fun
 | Bun | app only | app only | counts only | Node SDK under Bun | none |
 
 Client libraries that send from their own thread hide the caller: the wait shows under the library's writer thread. Prioby follows the hand-off for **StackExchange.Redis** (.NET; its socket threads are named `DefaultSocketMa`, kernel 5.16+): the Redis wait shows under the method that made the call, above a `[handed off to another thread]` frame. Other libraries with a writer thread (Lettuce, Netty) are not followed. Neither is Go's `net/http` client (HTTP/1.1): it sends from its `persistConn.writeLoop` goroutine, so the wait shows under `net/http.(*persistConn).writeLoop`, not the function that made the request. Go gRPC is followed.
+
+Network waits also cover TCP connects, DNS lookups and calls that get no reply, each marked by a label ([numbers](numbers.md#kinds-and-failed-calls)). Go's DNS shows under its resolver goroutine (`net.dnsPacketRoundTrip`), not the function that dialled. A process's first network calls after it starts, or after it loads a library (glibc loads its DNS code on the first lookup), can be missed while the profiler reads its code: 197 of 200 lookups were timed in a long-running process, about 1 in 10 in a process that lived a few milliseconds.
 
 CPU by function comes from the stock Parca agent in every language. Call counts (`-calls`) work for compiled code only: Go, Rust, C, C++, and only for functions the compiler did not inline. The SDKs: [docs/sdk/](sdk/README.md).
 

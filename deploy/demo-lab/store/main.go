@@ -164,7 +164,69 @@ func runPaymentBurst() {
 func runDiskStorm() { loop("disk", 8, func() error { return saveOrder() }) }
 func runCPUBurn()   { loop("cpu", 4, func() error { return computeTotals() }) }
 
-var runners = map[string]func(){"spike": runTrafficSpike, "slowdb": runSlowDatabase, "payments": runPaymentBurst, "disk": runDiskStorm, "cpu": runCPUBurn}
+// runFailures: network calls that go wrong, one function each, against a server inside this app that reads a
+// request and then, by its first byte, stays silent (s), closes (c) or resets (r): noReply, peerClosed,
+// peerReset; and connectRefused (a closed port), connectTimeout (an address that never answers), lookupHost (DNS).
+func runFailures() {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				b := make([]byte, 64)
+				if n, _ := c.Read(b); n > 0 && b[0] == 'r' {
+					c.(*net.TCPConn).SetLinger(0) // close with a reset
+				} else if n > 0 && b[0] == 's' {
+					io.Copy(io.Discard, c) // silent until the client gives up
+				}
+				c.Close()
+			}()
+		}
+	}()
+	a := ln.Addr().String()
+	loop("failures", 2, func() error {
+		noReply(a)
+		peerClosed(a)
+		peerReset(a)
+		connectRefused()
+		connectTimeout()
+		lookupHost()
+		return nil
+	})
+}
+
+// ask sends req and waits up to 300 ms for one byte of reply
+func ask(addr, req string) {
+	if c, err := net.Dial("tcp", addr); err == nil {
+		c.SetDeadline(time.Now().Add(300 * time.Millisecond))
+		io.WriteString(c, req)
+		c.Read(make([]byte, 1))
+		c.Close()
+	}
+}
+
+func dial(addr string) {
+	if c, err := net.DialTimeout("tcp", addr, 300*time.Millisecond); err == nil {
+		c.Close()
+	}
+}
+
+func noReply(addr string)    { defer track("noReply", time.Now()); ask(addr, "s") }
+func peerClosed(addr string) { defer track("peerClosed", time.Now()); ask(addr, "c") }
+func peerReset(addr string)  { defer track("peerReset", time.Now()); ask(addr, "r") }
+func connectRefused()        { defer track("connectRefused", time.Now()); dial("127.0.0.1:1") }
+func connectTimeout()        { defer track("connectTimeout", time.Now()); dial("10.255.255.1:9") }
+func lookupHost()            { defer track("lookupHost", time.Now()); net.LookupHost("payments") }
+
+var runners = map[string]func(){"spike": runTrafficSpike, "slowdb": runSlowDatabase, "payments": runPaymentBurst, "disk": runDiskStorm, "cpu": runCPUBurn, "failures": runFailures}
 
 // the steady trickle: about 3 checkouts a second, all the time
 func runBaseline() {

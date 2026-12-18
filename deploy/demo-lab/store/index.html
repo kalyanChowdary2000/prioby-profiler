@@ -62,6 +62,7 @@ const BUTTONS = [
   ["payments", "Payment API burst", "32 parallel calls to the payments service.", "<b>chargePayment</b> network calls per second spike, under <b>runPaymentBurst</b>", "var(--api)"],
   ["disk", "Disk flush storm", "8 workers write orders and fsync each one.", "<b>Disk</b> flushes per second spike under <b>saveOrder</b>", "var(--disk)"],
   ["cpu", "CPU burn", "4 workers recompute totals without a pause.", "<b>CPU</b> % rises; <b>computeTotals</b> tops the CPU list", "var(--cpu)"],
+  ["failures", "Failing calls", "Calls that get no reply, are closed or reset, refused or never connect; and DNS lookups.", "Network waits marked <b>no reply</b>, <b>refused</b> and <b>connect</b>, and <b>DNS</b>, under <b>runFailures</b>", "var(--api)"],
 ]
 const STEPS = [["checkout", "var(--ink)"], ["queryInventory", "var(--db)"], ["chargePayment", "var(--api)"], ["saveOrder", "var(--disk)"], ["computeTotals", "var(--cpu)"]]
 const $ = (s) => document.querySelector(s)

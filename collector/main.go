@@ -26,6 +26,7 @@ import (
 
 type traceReporter struct {
 	fs, net          *agg
+	slow             *slowest
 	j                *joiner
 	fr               *frameStats
 	traces           atomic.Uint64
@@ -43,8 +44,17 @@ func (r *traceReporter) round(h half) {
 		}
 	}
 	k := h.key
-	k.DPort = h.dport
-	r.net.add(k, fs, int64(h.dur))
+	k.DPort, k.Kind = h.dport, h.kind
+	r.netCall(k, fs, h.dur, h.start)
+}
+
+// netCall adds one timed network call (start: unix ns) to prioby_net, in its latency bucket, and
+// offers it to prioby_slow.
+func (r *traceReporter) netCall(k seriesKey, fs []frame, dur uint64, start int64) {
+	k.Le = leOf(dur)
+	r.net.add(k, fs, int64(dur))
+	k.Le, k.Start, k.Dur = 0, start, dur
+	r.slow.add(k, fs)
 }
 
 func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMeta) error {
@@ -120,7 +130,7 @@ func defaultNode() string {
 func run() int {
 	server := flag.String("server", "http://parca:7070", "Parca server base URL (WriteRaw over the HTTP gateway); env PRIOBY_TOKEN, if set, is sent as a bearer token")
 	doFsync := flag.Bool("fsync", false, "enable the fsync probe (profile prioby_fsync)")
-	doNet := flag.Bool("net", false, "enable the outgoing-TCP round probe and, on kernel 6.6+, Go gRPC client calls (profile prioby_net)")
+	doNet := flag.Bool("net", false, "enable the outgoing-TCP round, TCP connect and DNS probe and, on kernel 6.6+, Go gRPC client calls (profiles prioby_net, prioby_slow)")
 	callNames := flag.String("calls", "", "count calls of these native functions, comma-separated, named as Parca shows them (e.g. main.scoreOrders, score_orders); uprobes, kernel >= 6.6 (profile prioby_calls)")
 	every := flag.Duration("flush", 10*time.Second, "how often profiles are written to Parca")
 	node := flag.String("node", defaultNode(), "node label on every profile (default: env NODE_NAME, else the host name)")
@@ -212,7 +222,7 @@ func run() int {
 	}
 	logf("prioby %s: node %q, container labels %s", version, *node, how)
 
-	r := &traceReporter{fs: newAgg("prioby_fsync", "fsync_wait", "nanoseconds"), net: newAgg("prioby_net", "net_wait", "nanoseconds"), j: newJoiner(), fr: newFrameStats()}
+	r := &traceReporter{fs: newAgg("prioby_fsync", "fsync_wait", "nanoseconds"), net: newAgg("prioby_net", "net_wait", "nanoseconds"), slow: newSlowest(5), j: newJoiner(), fr: newFrameStats()}
 	m := &metrics{traces: r.traces.Load, unjoined: r.j.unjoined, node: *node, checks: cs}
 	if *metricsAddr != "" {
 		m.serve(*metricsAddr)
@@ -253,8 +263,8 @@ func run() int {
 		probes = append(probes, fsyncProbe())
 	}
 	if *doNet {
-		probes = append(probes, netProbe(func(id, dur, wid uint64, dport uint16) {
-			if h, ok := r.j.addDur(id, dur, wid, dport, time.Now()); ok {
+		probes = append(probes, netProbe(func(id uint64, e netEvent) {
+			if h, ok := r.j.addDur(id, e, time.Now()); ok {
 				r.round(h)
 			}
 		}))
@@ -272,7 +282,9 @@ func run() int {
 	if *doNet {
 		if h.uprobeMulti != nil {
 			logf("grpc: gRPC calls of Go clients are not timed: %v", h.uprobeMulti)
-		} else if gp, err = newGrpcProbe(func(k seriesKey, fs []frame, dur uint64) { r.net.add(k, fs, int64(dur)) }); err != nil {
+		} else if gp, err = newGrpcProbe(func(k seriesKey, fs []frame, dur uint64) {
+			r.netCall(k, fs, dur, time.Now().UnixNano()-int64(dur)) // sent when the call returns
+		}); err != nil {
 			logf("grpc: %v (gRPC calls of Go clients are not timed)", err)
 			gp = nil
 		} else {
@@ -308,8 +320,8 @@ func run() int {
 			case <-ctx.Done():
 				return
 			case now := <-t.C:
-				r.j.expire(now, 30*time.Second)
-				ss := append(r.fs.flush(last, now.Sub(last)), r.net.flush(last, now.Sub(last))...)
+				r.j.expire(now, 2*time.Minute) // a call that waits longer (or the round before a longer idle gap) loses its stack
+				ss := append(append(r.fs.flush(last, now.Sub(last)), r.net.flush(last, now.Sub(last))...), r.slow.flush(last, now.Sub(last))...)
 				if cc != nil {
 					ss = append(ss, cc.flush(last, now.Sub(last))...)
 					cc.scan() // executables started since the last flush
