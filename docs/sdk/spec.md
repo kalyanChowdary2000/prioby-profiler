@@ -11,7 +11,7 @@ The eBPF collector (L1) names the function behind a wait when the waiting thread
 
 An SDK is an opt-in library, loaded with one line, that reports exactly these three things. Nothing else.
 
-**Must not duplicate the eBPF-only signals** (plan §3.3): fsync timing and counts, wait cause from the kernel stack, DB/network time per port (`prioby_net`), CPU names for native code. An SDK never times a socket or a disk write itself. (The Java SDK's JDBC timing reads JFR's own `jdk.SocketRead` events, kept only when a `java.sql.Statement` `execute*` method is on the stack: the runtime times the read, the SDK attributes it to the query's caller.)
+**Must not duplicate the eBPF-only signals** (plan §3.3): fsync timing and counts, wait cause from the kernel stack, DB/network time per port (`prioby_net`), CPU names for native code. An SDK never times a socket or a disk write itself. (The Java SDK times JDBC `execute*` calls, the query as the app called it, not a socket; on Java 17 to 24 it reads JFR's own `jdk.SocketRead` events, kept only when a `java.sql.Statement` `execute*` method is on the stack: the runtime times the read, the SDK attributes it to the query's caller.)
 
 ## 2. Activation
 
@@ -66,7 +66,7 @@ All new types use `prioby_*` (plan §0). Sample types follow the collector: a va
 | `container_id` | from `/proc/self/cgroup`, same parsing as the collector; empty outside containers |
 | `version` | `PRIOBY_VERSION` if set; the clean source for comparing builds (plan §5.4) |
 | `kind` | `prioby_async` only: `db`, `http` or `grpc` (from the hooked client library) |
-| `operation` | `prioby_async` `kind="db"` only, where the SDK sees the statement (Node, Python): `SELECT orders` (SQL: the statement's first word in capitals, and the table after `FROM`, `INTO` or `UPDATE`, quotes removed, at most 80 characters), `GET` (Redis command), `orders.find` (MongoDB collection and command). Never values or parameters. Bounded: the first 50 different values in a process get their own label, every later one is `other`. Missing when the statement is not text (a prepared-statement object, a connect) |
+| `operation` | `prioby_async` `kind="db"` only, where the SDK sees the statement (Node, Python, Java 25+; a JDBC `PreparedStatement` gets the SQL it was prepared with): `SELECT orders` (SQL: the statement's first word in capitals, and the table after `FROM`, `INTO` or `UPDATE`, quotes removed, at most 80 characters), `GET` (Redis command), `orders.find` (MongoDB collection and command). Never values or parameters. Bounded: the first 50 different values in a process get their own label, every later one is `other`. Missing when the statement is not text (a prepared-statement object, a connect) |
 | `service` | `PRIOBY_SERVICE` if set |
 | `sdk_version` | the SDK's own version (0.1.0) |
 
@@ -84,12 +84,15 @@ No user-supplied free-form labels in v1 (cardinality). `operation` is derived, n
 | Python | `tracemalloc`, 0.2 s of every 10 s | `inuse_space` of objects allocated in the window | always on: 10–17× slower allocation, so duty-cycled |
 | Ruby | `ObjectSpace.trace_object_allocations`, 0.2 s of every 10 s | `inuse_space`, one frame (the owning method) | no stack, only the allocation line |
 | Java | JFR `jdk.ObjectAllocationSample` | `alloc_space` (delta) | allocation rate, not live bytes |
-| .NET | EventPipe GC `AllocationTick` via TraceEvent `TraceLog` | `alloc_space` (delta) | needs two MIT dependencies; no line numbers |
+| .NET | EventPipe GC `AllocationTick` via TraceEvent `TraceLog` | `alloc_space` (delta) | needs two MIT dependencies (a third, Harmony, for call counts); no line numbers |
 
-- **What async each SDK hooks, as built:** Node/Bun `pg`, `mysql2`, `ioredis`, `mongodb`, `fetch`, `http`/`https`, `@grpc/grpc-js` unary; Python `asyncpg`, `psycopg` (async), `aiohttp`, `httpx` (async), `grpcio` unary; Ruby `pg`, `Net::HTTP`; Java `HttpClient.send` (from JFR `jdk.ThreadPark`) and JDBC `Statement.execute*` (from JFR `jdk.SocketRead`), no wrapping; .NET none (the collector names .NET async waits).
-- **Call counts:** opt-in list of function names (`PRIOBY_COUNT=fn1,fn2`), off by default; `prioby_calls` with `calls/count` and `call_time/nanoseconds`, one sample per stack of the counted function (§4). Built in Node and Python (2026-12-18); Ruby, Java and .NET not (Java and .NET would need bytecode changes). How each finds a function by name without the module exporting it:
+- **What async each SDK hooks, as built:** Node/Bun `pg`, `mysql2`, `ioredis`, `mongodb`, `fetch`, `http`/`https`, `@grpc/grpc-js` unary; Python `asyncpg`, `psycopg` (async), `aiohttp`, `httpx` (async), `grpcio` unary; Ruby `pg`, `Net::HTTP`; Java `HttpClient.send` (from JFR `jdk.ThreadPark`) and JDBC `Statement.execute*` (Java 25+: every call, wrapped as the class loads with the JDK's `java.lang.classfile`; Java 17 to 24: from JFR `jdk.SocketRead`, reads over 1 ms); .NET none (the collector names .NET async waits).
+- **Call counts:** opt-in list of function names (`PRIOBY_COUNT=fn1,fn2`), off by default; `prioby_calls` with `calls/count` and `call_time/nanoseconds`, one sample per stack of the counted function (§4). Built in every SDK (2026-12-18): Node, Python 3.12+, Ruby, Java 25+, .NET. Names are trimmed, empty ones dropped; the startup line lists them sorted, as `count NAME NAME` among the hooks. A name is the function's plain name (every function of that name) or `Class.method`; the stack's leaf is the counted function. How each finds a function by name without the module exporting it:
   - **Node:** each of the app's own files (not `node_modules`), CommonJS and ES modules, gets `NAME = timed(NAME)` put at the start of line 1 when it declares `function NAME(` at the start of a line. Declared functions exist before a file's first line runs, so every caller and every route registered with the function gets the timed one. Arrow functions in `const`, methods and nested functions are not reached. Not under Bun.
   - **Python (3.12+):** `sys.monitoring` reports the start of every function once and is switched off for each function whose `co_qualname` (`Repo.save`) or `co_name` (`save`) is not listed; `__main__` and private functions are reached. Python 3.11: not available.
+  - **Ruby:** `Module#method_added` and `singleton_method_added` (prepended to `Module` and `BasicObject`) see each method as it is defined; a listed one gets its own `TracePoint(:call, :return)` aimed at it with `enable(target:)`, so no other method is traced. `:return` also comes when the method raises. Methods defined before the SDK loads are not reached.
+  - **Java (25+):** JFR's `jdk.MethodTrace` event (JEP 520) with a filter naming the methods (`::save`, `com.shop.Repo::save`): the JVM instruments only those, inlined calls too. The SDK makes `main` wait until JFR runs (1–3 s). Java 17–24: `prioby: PRIOBY_COUNT needs Java 25 or newer`, nothing counted.
+  - **.NET:** each of the app's assemblies (not the shared framework), as it loads, is searched by reflection; a listed method (or local function, by its own name) is rewritten by Harmony (MIT) with a prefix and a finalizer. A method returning an unfinished `Task` is timed until the `Task` ends. Generic methods are not reached.
 
 ## 7. Build or reuse (B12)
 
@@ -103,7 +106,7 @@ Evidence, checked 2026-12-16 on the lab apps:
 | Memory, .NET | EventPipe allocation events | MIT (runtime) | Convert → pprof |
 | Memory, Ruby | `ObjectSpace` allocation tracing | Ruby | Convert → pprof |
 | Async attribution | none found that reports the initiating function's stack | — | **Build** |
-| Call counts | none | — | **Built** in Node and Python (§6) |
+| Call counts | Java: JFR `jdk.MethodTrace` (JDK 25); .NET: Harmony 2.4 (method rewriting) | JDK; MIT | **Built** in each SDK (§6), reusing these two |
 | Transport | Pyroscope SDKs push to Pyroscope's own ingest API, which Parca does not have (§3) | — | **Build** (small: §3) |
 
 **Proposed B12 decision:** build the SDKs; reuse only each runtime's heap profiler for memory. Record as a decision in plan §7 after review. The SDKs were built this way; `@datadog/pprof` was not needed (Node's own `node:inspector` heap sampling was enough).

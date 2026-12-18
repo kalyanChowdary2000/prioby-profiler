@@ -25,22 +25,25 @@ import jdk.jfr.consumer.RecordingStream;
 
 /**
  * Prioby SDK for Java (docs/sdk/spec.md). Load with {@code -javaagent:prioby.jar}; does nothing unless
- * PRIOBY_SDK_ENABLED=1. No bytecode changes: everything comes from JFR, in-process (RecordingStream, JDK 14+).
+ * PRIOBY_SDK_ENABLED=1. Everything is read from JFR, in-process (RecordingStream, JDK 14+).
  * Never stops the app: any failure (no jdk.jfr module, unreachable server) is caught and logged.
  * - prioby_async kind=http: java.net.http.HttpClient.send parks the calling thread until the reply; jdk.ThreadPark
  *   events whose stack holds HttpClientImpl.send give the waiting method and the wait.
- * - prioby_async kind=db: JDBC. jdk.SocketRead events (reads over 1 ms) whose stack holds an execute* method of a
- *   java.sql.Statement: the driver reads the reply in the calling thread; JFR stamps the read, the SDK times no socket.
+ * - prioby_async kind=db: JDBC. Java 25+: every execute* call, timed by a wrapper put around it as the class loads
+ *   (Jdbc, the JDK's own java.lang.classfile), with an operation label ("SELECT orders"). Java 17-24: jdk.SocketRead
+ *   events (reads over 1 ms) whose stack holds an execute* method of a java.sql.Statement, no operation label.
  * - prioby_memory: jdk.ObjectAllocationSample (throttled allocation samples with stacks, JDK 16+), alloc_space.
- * shortcut: HttpClient.send and JDBC only (sendAsync with no later wait and other clients are not covered); JDBC calls
- * are reads that waited 1 ms or more, so a query answered faster is not seen; no operation label (JFR does not see the
- * SQL); no call counts (spec §6).
+ * - prioby_calls (PRIOBY_COUNT=fn1,fn2, Java 25+): JFR's jdk.MethodTrace event (JEP 520) for the methods named.
+ * shortcut: HttpClient.send and JDBC only (sendAsync with no later wait and other clients are not covered); before
+ * Java 25, JDBC calls are reads that waited 1 ms or more, so a query answered faster is not seen.
  */
 public final class Agent {
     static final String VERSION = "0.1.0"; // also in build.sh (jar manifest)
     static final String HTTP_SEND = "jdk.internal.net.http.HttpClientImpl.send";
     static final Object LOCK = new Object();
-    static Map<String, long[]> async = new HashMap<>(); // kind \0 stack key -> {ns, calls}
+    static final int OPS_MAX = 50; // operation labels per process (cardinality)
+    static final java.util.Set<String> ops = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    static Map<String, long[]> async = new HashMap<>(); // kind \0 operation \0 stack key -> {ns, calls}; kind "call": PRIOBY_COUNT
     static Map<String, long[]> alloc = new HashMap<>(); // stack key -> {bytes}
     static Map<String, List<String[]>> frames = new HashMap<>(); // stack key -> frames, leaf first
     static long since = System.currentTimeMillis();
@@ -53,11 +56,18 @@ public final class Agent {
         try { start(); } catch (Throwable t) { System.err.println("prioby: not started: " + t); } // e.g. a JRE without jdk.jfr
     }
 
-    static void start() {
+    static void start() throws Exception {
         String server = env("PRIOBY_SERVER", "http://parca:7070");
         long every = (long) (1000 * Double.parseDouble(env("PRIOBY_FLUSH", "10")));
-        Jfr.start();
-        System.err.println("prioby: sdk " + VERSION + " on, sending to " + server + "; hooks: HttpClient.send, JDBC; memory: on");
+        java.util.TreeSet<String> count = new java.util.TreeSet<>();
+        for (String n : env("PRIOBY_COUNT", "").split(",")) if (n.trim().matches("[\\w$.]+")) count.add(n.trim());
+        boolean java25 = Runtime.version().feature() >= 25, exact = false;
+        if (java25 && ModuleLayer.boot().findModule("java.sql").isPresent()) {
+            try { Class.forName("prioby.Jdbc").getMethod("install", Instrumentation.class).invoke(null, inst); exact = true; } catch (Throwable x) { warn("jdbc: " + x); }
+        }
+        if (!count.isEmpty() && !java25) { System.err.println("prioby: PRIOBY_COUNT needs Java 25 or newer"); count.clear(); }
+        Jfr.start(exact, count);
+        System.err.println("prioby: sdk " + VERSION + " on, sending to " + server + "; hooks: HttpClient.send, JDBC" + (count.isEmpty() ? "" : ", count " + String.join(" ", count)) + "; memory: on");
         Thread t = new Thread(() -> {
             while (true) {
                 try { Thread.sleep(every); flush(server); } catch (InterruptedException ie) { return; } catch (Throwable x) { warn("flush: " + x); }
@@ -70,33 +80,63 @@ public final class Agent {
     /** Everything that names a jdk.jfr type, in its own class: on a JVM without the jdk.jfr module only this class
      *  fails to load (inside start's try), not Agent itself, which the JVM must load to call premain. */
     static final class Jfr {
-        static void start() {
+        static void start(boolean exactJdbc, java.util.Set<String> count) throws InterruptedException {
+            java.util.concurrent.CountDownLatch running = new java.util.concurrent.CountDownLatch(1);
+            jdk.jfr.FlightRecorder.addListener(new jdk.jfr.FlightRecorderListener() {
+                @Override public void recordingStateChanged(jdk.jfr.Recording r) { if (r.getState() == jdk.jfr.RecordingState.RUNNING) running.countDown(); }
+            });
             RecordingStream rs = new RecordingStream();
             rs.enable("jdk.ThreadPark").withThreshold(Duration.ofMillis(1)).withStackTrace();
-            rs.enable("jdk.SocketRead").withThreshold(Duration.ofMillis(1)).withStackTrace();
             rs.enable("jdk.ObjectAllocationSample").with("throttle", "150/s").withStackTrace();
             rs.onEvent("jdk.ThreadPark", e -> {
                 if (e.getStackTrace() == null || "prioby-flush".equals(threadName(e))) return;
                 boolean http = false;
                 for (RecordedFrame f : e.getStackTrace().getFrames()) if (name(f).equals(HTTP_SEND)) { http = true; break; }
-                if (http) add(async, "http\0", e, e.getDuration().toNanos(), 1);
+                if (http) add(false, "http\0\0", e, e.getDuration().toNanos(), 1, null);
             });
-            rs.onEvent("jdk.SocketRead", e -> {
-                if (e.getStackTrace() == null) return;
-                for (RecordedFrame f : e.getStackTrace().getFrames()) {
-                    if (f.isJavaFrame() && f.getMethod().getName().startsWith("execute") && statement(f.getMethod().getType().getName())) {
-                        add(async, "db\0", e, e.getDuration().toNanos(), 1);
-                        return;
+            if (exactJdbc) { // Jdbc's wrapper: one event per call, threshold 0
+                rs.enable("prioby.JdbcQuery").withThreshold(Duration.ZERO).withStackTrace();
+                rs.onEvent("prioby.JdbcQuery", e -> {
+                    String op = e.getString("operation");
+                    if (e.getStackTrace() != null) add(false, "db\0" + (op == null ? "" : op) + "\0", e, e.getDuration().toNanos(), 1, null);
+                });
+            } else {
+                rs.enable("jdk.SocketRead").withThreshold(Duration.ofMillis(1)).withStackTrace();
+                rs.onEvent("jdk.SocketRead", e -> {
+                    if (e.getStackTrace() == null) return;
+                    for (RecordedFrame f : e.getStackTrace().getFrames()) {
+                        if (f.isJavaFrame() && f.getMethod().getName().startsWith("execute") && statement(f.getMethod().getType().getName())) {
+                            add(false, "db\0\0", e, e.getDuration().toNanos(), 1, null);
+                            return;
+                        }
                     }
+                });
+            }
+            if (!count.isEmpty()) { // JEP 520: JFR instruments the methods the filter names; "::save" is every method save
+                StringBuilder filter = new StringBuilder();
+                for (String n : count) {
+                    int dot = n.lastIndexOf('.');
+                    String cls = dot < 0 ? "" : n.substring(0, dot);
+                    filter.append(filter.length() > 0 ? ";" : "").append(cls.contains(".") ? cls : "").append("::").append(n.substring(dot + 1));
                 }
-            });
+                rs.enable("jdk.MethodTrace").with("filter", filter.toString()).withThreshold(Duration.ZERO).withStackTrace();
+                rs.onEvent("jdk.MethodTrace", e -> {
+                    jdk.jfr.consumer.RecordedMethod m = e.getValue("method");
+                    String cls = m.getType().getName(), mn = m.getName(), local = cls.substring(cls.lastIndexOf('.') + 1);
+                    if (e.getStackTrace() == null || !(count.contains(mn) || count.contains(cls + "." + mn) || count.contains(local + "." + mn)
+                            || count.contains(local.substring(local.lastIndexOf('$') + 1) + "." + mn))) return; // "::save" also brings other classes' save
+                    add(false, "call\0\0", e, e.getDuration().toNanos(), 1, new String[]{cls + "." + mn, cls, "0"}); // the stack is the caller's
+                });
+            }
             rs.onEvent("jdk.ObjectAllocationSample", e -> {
-                if (e.getStackTrace() != null) add(alloc, "", e, e.getLong("weight"), 0);
+                if (e.getStackTrace() != null) add(true, "", e, e.getLong("weight"), 0, null);
             });
             // not rs.startAsync(): its thread is not a daemon, so the JVM would never exit after main returns
             Thread jfr = new Thread(() -> { try { rs.start(); } catch (Throwable x) { warn("jfr: " + x); } }, "prioby-jfr");
             jfr.setDaemon(true);
             jfr.start();
+            // JFR takes 1-3 s to start; calls before that are not seen. With PRIOBY_COUNT, main waits, so every call counts
+            if (!count.isEmpty() && !running.await(10, java.util.concurrent.TimeUnit.SECONDS)) warn("count: JFR not started after 10 s");
         }
 
         static final Map<String, Boolean> statements = new HashMap<>(); // class name -> implements java.sql.Statement (JFR thread only)
@@ -125,11 +165,12 @@ public final class Agent {
             return f.getMethod().getType().getName() + "." + f.getMethod().getName();
         }
 
-        static void add(Map<String, long[]> into, String kind, RecordedEvent e, long v, long calls) {
+        static void add(boolean mem, String kind, RecordedEvent e, long v, long calls, String[] leaf) {
             List<String[]> fs = new ArrayList<>();
             StringBuilder key = new StringBuilder(kind);
+            if (leaf != null) { fs.add(leaf); key.append(leaf[0]).append('\n'); }
             for (RecordedFrame f : e.getStackTrace().getFrames()) { // leaf first, like pprof
-                if (!f.isJavaFrame()) continue;
+                if (!f.isJavaFrame() || f.getMethod().getType().getName().equals("prioby.Jdbc")) continue;
                 String[] fr = {name(f), f.getMethod().getType().getName(), String.valueOf(Math.max(0, f.getLineNumber()))};
                 fs.add(fr);
                 key.append(fr[0]).append(':').append(fr[2]).append('\n');
@@ -137,7 +178,7 @@ public final class Agent {
             String k = key.toString();
             synchronized (LOCK) {
                 frames.putIfAbsent(k, fs);
-                long[] a = into.computeIfAbsent(k, x -> new long[2]);
+                long[] a = (mem ? alloc : async).computeIfAbsent(k, x -> new long[2]);
                 a[0] += v;
                 a[1] += calls;
             }
@@ -153,10 +194,15 @@ public final class Agent {
             async = new HashMap<>(); alloc = new HashMap<>(); frames = new HashMap<>(); since = now;
         }
         List<String> series = new ArrayList<>();
-        Map<String, Map<String, long[]>> byKind = new TreeMap<>();
-        for (Map.Entry<String, long[]> c : as.entrySet()) byKind.computeIfAbsent(c.getKey().substring(0, c.getKey().indexOf('\0')), k -> new HashMap<>()).put(c.getKey(), c.getValue());
-        for (Map.Entry<String, Map<String, long[]>> k : byKind.entrySet()) series.add(series(labels("prioby_async", k.getKey()), pprof(new String[][]{{"async_wait", "nanoseconds"}, {"calls", "count"}}, new String[]{"calls", "count"}, k.getValue(), fs, start, now - start, 2)));
-        if (!al.isEmpty()) series.add(series(labels("prioby_memory", null), pprof(new String[][]{{"alloc_space", "bytes"}}, new String[]{"space", "bytes"}, al, fs, start, now - start, 1)));
+        Map<String, Map<String, long[]>> byKind = new TreeMap<>(); // one series per kind and operation
+        for (Map.Entry<String, long[]> c : as.entrySet()) byKind.computeIfAbsent(c.getKey().substring(0, c.getKey().indexOf('\0', c.getKey().indexOf('\0') + 1)), k -> new HashMap<>()).put(c.getKey(), c.getValue());
+        for (Map.Entry<String, Map<String, long[]>> k : byKind.entrySet()) {
+            String[] ko = k.getKey().split("\0", -1);
+            series.add(ko[0].equals("call")
+                    ? series(labels("prioby_calls", null, null), pprof(new String[][]{{"call_time", "nanoseconds"}, {"calls", "count"}}, new String[]{"calls", "count"}, k.getValue(), fs, start, now - start, 2))
+                    : series(labels("prioby_async", ko[0], ko[1]), pprof(new String[][]{{"async_wait", "nanoseconds"}, {"calls", "count"}}, new String[]{"calls", "count"}, k.getValue(), fs, start, now - start, 2)));
+        }
+        if (!al.isEmpty()) series.add(series(labels("prioby_memory", null, null), pprof(new String[][]{{"alloc_space", "bytes"}}, new String[]{"space", "bytes"}, al, fs, start, now - start, 1)));
         if (series.isEmpty()) return;
         byte[] body = ("{\"series\":[" + String.join(",", series) + "]}").getBytes(StandardCharsets.UTF_8);
         HttpURLConnection c = (HttpURLConnection) URI.create(server + "/api/profiles/writeraw").toURL().openConnection();
@@ -173,7 +219,7 @@ public final class Agent {
         c.disconnect();
     }
 
-    static Map<String, String> labels(String name, String kind) {
+    static Map<String, String> labels(String name, String kind, String op) {
         Map<String, String> l = new TreeMap<>(); // sorted by name
         l.put("__name__", name);
         String comm = read("/proc/self/comm").trim();
@@ -181,6 +227,7 @@ public final class Agent {
         l.put("pid", String.valueOf(ProcessHandle.current().pid()));
         l.put("sdk_version", VERSION);
         if (kind != null) l.put("kind", kind);
+        if (op != null && !op.isEmpty()) l.put("operation", op);
         // cgroup v2 with a private namespace hides the id in /proc/self/cgroup; Docker's /etc/hostname mount still names it
         Matcher m = Pattern.compile("[0-9a-f]{64}").matcher(read("/proc/self/cgroup"));
         Matcher m2 = Pattern.compile("containers/([0-9a-f]{64})/").matcher(read("/proc/self/mountinfo"));
@@ -286,6 +333,33 @@ public final class Agent {
         return out.toByteArray();
     }
 
+    static final Pattern SQL_VERB = Pattern.compile("^(?:\\s|--[^\\n]*\\n?|/\\*[\\s\\S]*?\\*/)*([A-Za-z]+)");
+    static final Map<String, Pattern> SQL_TABLE = new HashMap<>();
+    static {
+        String name = "([\\w$.\"`\\[\\]]+)";
+        for (String v : new String[]{"SELECT", "DELETE"}) SQL_TABLE.put(v, Pattern.compile("\\bFROM\\s+" + name, Pattern.CASE_INSENSITIVE));
+        for (String v : new String[]{"INSERT", "REPLACE"}) SQL_TABLE.put(v, Pattern.compile("\\bINTO\\s+" + name, Pattern.CASE_INSENSITIVE));
+        SQL_TABLE.put("UPDATE", Pattern.compile("^\\s*(?:ONLY\\s+)?" + name, Pattern.CASE_INSENSITIVE));
+    }
+
+    /** "SELECT orders": the statement's first word and the table after FROM, INTO or UPDATE (as Node and Python). No values. */
+    static String sqlOp(String q) {
+        Matcher m = SQL_VERB.matcher(q);
+        if (!m.find()) return "";
+        String verb = m.group(1).toUpperCase(java.util.Locale.ROOT);
+        Matcher t = SQL_TABLE.containsKey(verb) ? SQL_TABLE.get(verb).matcher(q.substring(m.end())) : null;
+        String op = t != null && t.find() ? verb + " " + t.group(1).replaceAll("[\"`\\[\\]]", "") : verb;
+        return op.length() > 80 ? op.substring(0, 80) : op;
+    }
+
+    /** The operation label: the first OPS_MAX different ones in the process get their own, later ones "other". */
+    static String operation(String sql) {
+        String o = sqlOp(sql);
+        if (o.isEmpty() || ops.contains(o)) return o;
+        synchronized (ops) { if (ops.size() < OPS_MAX) { ops.add(o); return o; } }
+        return "other";
+    }
+
     static String env(String k, String d) {
         String v = System.getenv(k);
         return v == null || v.isEmpty() ? d : v;
@@ -302,7 +376,7 @@ public final class Agent {
     }
 
     /** Self-check: java -cp prioby.jar prioby.Agent */
-    public static void main(String[] a) {
+    public static void main(String[] a) throws Exception {
         ByteArrayOutputStream o = new ByteArrayOutputStream();
         varint(300, o);
         byte[] b = o.toByteArray();
@@ -311,15 +385,42 @@ public final class Agent {
         Map<String, List<String[]>> fs = Map.of("k", List.<String[]>of(new String[]{"App.getShippingQuote", "App", "80"}));
         String p = new String(pprof(new String[][]{{"async_wait", "nanoseconds"}, {"calls", "count"}}, new String[]{"calls", "count"}, cells, fs, 1000, 10000, 2), StandardCharsets.ISO_8859_1);
         if (!p.contains("App.getShippingQuote") || !p.contains("async_wait")) throw new AssertionError("pprof");
+        check(sqlOp("/* x */ select a from \"public\".\"orders\" where id = $1"), "SELECT public.orders");
+        check(sqlOp("INSERT INTO items(a) VALUES (?)"), "INSERT items");
+        check(sqlOp("  UPDATE `carts` SET n = 1"), "UPDATE carts");
+        check(sqlOp("BEGIN"), "BEGIN");
+        check(sqlOp("{call x()}"), "");
         if ("1".equals(System.getenv("PRIOBY_SDK_ENABLED"))) { // run by build.sh as an app with the agent on: let some uploads fail
             List<String> keep = new ArrayList<>();
-            for (long t = System.currentTimeMillis(); System.currentTimeMillis() - t < 1500; ) keep.add(String.valueOf(System.nanoTime()));
+            for (long t = System.currentTimeMillis(); System.currentTimeMillis() - t < 3000; ) keep.add(String.valueOf(System.nanoTime()));
             if (System.getProperty("prioby.check.jdbc") != null) JdbcCheck.run(); // not with --limit-modules: needs java.sql
+            if (System.getProperty("prioby.check.count") != null) CountCheck.run();
         }
         System.out.println("self-check ok");
     }
 
-    /** A java.sql.Statement (a proxy) whose execute* waits 30 ms for a local server's reply, as a driver does. */
+    static void check(Object got, Object want) {
+        if (!want.equals(got)) throw new AssertionError("got " + got + ", want " + want);
+    }
+
+    /** Sums of what was recorded so far, per "kind operation" (kind "call": PRIOBY_COUNT): {ns, calls}, only for stacks holding {@code under}. */
+    static Map<String, long[]> recorded(String under) throws InterruptedException {
+        Thread.sleep(2500); // JFR hands events over about once a second
+        Map<String, long[]> out = new TreeMap<>();
+        synchronized (LOCK) {
+            for (Map.Entry<String, long[]> e : async.entrySet()) {
+                if (frames.get(e.getKey()).stream().noneMatch(f -> f[0].equals(under))) continue;
+                String[] ko = e.getKey().split("\0", 3);
+                long[] v = out.computeIfAbsent((ko[0] + " " + ko[1]).trim(), k -> new long[2]);
+                v[0] += e.getValue()[0];
+                v[1] += e.getValue()[1];
+            }
+        }
+        return out;
+    }
+
+    /** java.sql proxies: a Statement whose execute of "... orders" waits 30 ms for a local server's reply, as a driver
+     *  does, and answers anything else at once; a Connection whose prepareStatement gives one that answers at once. */
     static final class JdbcCheck {
         static void run() {
             try (java.net.ServerSocket srv = new java.net.ServerSocket(0)) {
@@ -331,25 +432,63 @@ public final class Agent {
                 db.setDaemon(true);
                 db.start();
                 java.net.Socket c = new java.net.Socket("127.0.0.1", srv.getLocalPort());
-                java.sql.Statement st = (java.sql.Statement) java.lang.reflect.Proxy.newProxyInstance(Agent.class.getClassLoader(), new Class<?>[]{java.sql.Statement.class}, (p, m, a) -> {
-                    c.getOutputStream().write(1);
-                    return c.getInputStream().read() >= 0;
+                java.sql.Statement st = proxy(java.sql.Statement.class, (p, m, a) -> {
+                    if (a != null && a[0] instanceof String q && q.contains("orders")) { c.getOutputStream().write(1); c.getInputStream().read(); }
+                    return m.getReturnType() == int.class ? 1 : true;
                 });
-                loadOrders(st);
-                Thread.sleep(2500); // JFR hands events over about once a second
-                long calls = 0;
-                synchronized (LOCK) {
-                    for (Map.Entry<String, long[]> e : async.entrySet()) {
-                        if (e.getKey().startsWith("db\0") && frames.get(e.getKey()).stream().anyMatch(f -> f[0].equals("prioby.Agent$JdbcCheck.loadOrders"))) calls += e.getValue()[1];
-                    }
+                java.sql.Connection conn = proxy(java.sql.Connection.class, (p, m, a) -> proxy(java.sql.PreparedStatement.class, (p2, m2, a2) -> true));
+                loadOrders(st, conn);
+                Map<String, long[]> got = recorded("prioby.Agent$JdbcCheck.loadOrders");
+                if (Runtime.version().feature() < 25) { // jdk.SocketRead: only the reads over 1 ms, no operation
+                    if (got.size() != 1 || got.get("db")[1] != 3) throw new AssertionError("jdbc: want 3 calls under loadOrders: " + got.keySet());
+                } else { // every call, with its operation; 3 + 100 + 2 + 60 calls
+                    long[] sel = got.get("db SELECT orders");
+                    if (sel == null || sel[1] != 3 || sel[0] < 90_000_000L) throw new AssertionError("jdbc: SELECT orders: " + got.keySet());
+                    check(got.get("db UPDATE carts")[1], 100L);
+                    check(got.get("db INSERT items")[1], 2L);
+                    check(got.get("db other")[1], 60L - (OPS_MAX - 3));
+                    check(got.size(), OPS_MAX + 1);
                 }
-                if (calls != 3) throw new AssertionError("jdbc: " + calls + " calls under loadOrders, want 3: " + async.keySet());
                 System.out.println("jdbc ok");
             } catch (Exception x) { throw new AssertionError("jdbc", x); }
         }
 
-        static void loadOrders(java.sql.Statement st) throws Exception {
+        @SuppressWarnings("unchecked")
+        static <T> T proxy(Class<T> c, java.lang.reflect.InvocationHandler h) {
+            return (T) java.lang.reflect.Proxy.newProxyInstance(Agent.class.getClassLoader(), new Class<?>[]{c}, (p, m, a) ->
+                    m.getName().equals("hashCode") ? System.identityHashCode(p) : m.getName().equals("equals") ? p == a[0] : h.invoke(p, m, a));
+        }
+
+        static void loadOrders(java.sql.Statement st, java.sql.Connection conn) throws Exception {
             for (int i = 0; i < 3; i++) st.execute("SELECT * FROM orders");
+            for (int i = 0; i < 100; i++) st.executeUpdate("UPDATE carts SET n = 1"); // answered at once: every one counts
+            for (int i = 0; i < 2; i++) conn.prepareStatement("INSERT INTO items VALUES (?)").execute(); // the SQL from prepareStatement
+            for (int i = 0; i < 60; i++) st.execute("select * from t" + i); // more than 50 operations
+        }
+    }
+
+    /** PRIOBY_COUNT=priced,slow,fails,Repo.save,nothere (build.sh): 1000 + 1 + 1 + 3 calls, at least 20 ms. */
+    static final class CountCheck {
+        static int priced(int n) { return n * 2; }
+        static void slow() throws InterruptedException { Thread.sleep(20); }
+        static void fails() { throw new IllegalStateException(); }
+        static final class Repo { int save() { return 1; } }
+
+        static void run() throws Exception {
+            long sum = 0;
+            for (int i = 0; i < 1000; i++) sum += priced(i); // JIT-compiled and inlined on the way: still counted
+            slow();
+            try { fails(); } catch (IllegalStateException x) { /* counted too */ }
+            for (int i = 0; i < 3; i++) sum += new Repo().save();
+            long[] c = recorded("prioby.Agent$CountCheck.run").get("call");
+            if (c == null || c[1] != 1005 || c[0] < 20_000_000L || sum == 0) throw new AssertionError("count: " + (c == null ? "none" : c[1] + " calls, " + c[0] + " ns"));
+            for (String fn : new String[]{"priced", "slow", "fails", "Repo.save"}) {
+                synchronized (LOCK) {
+                    if (frames.values().stream().noneMatch(f -> f.get(0)[0].equals("prioby.Agent$CountCheck" + (fn.equals("Repo.save") ? "$Repo.save" : "." + fn))))
+                        throw new AssertionError("count: no stack with " + fn + " as its leaf");
+                }
+            }
+            System.out.println("count ok");
         }
     }
 }

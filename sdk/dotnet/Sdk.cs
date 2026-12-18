@@ -1,8 +1,10 @@
 // prioby_memory for .NET: GC AllocationTick events (one per ~100 KB allocated, with the allocating stack) from a live
 // EventPipe session on this process, resolved to method names by TraceEvent's TraceLog. Value: alloc_space (bytes).
-// shortcut: memory only. Async waits are not hooked: the collector already names .NET async DB/HTTP waits
-// (NOTES P1/P7); no call counts yet (spec §6).
+// prioby_calls (PRIOBY_COUNT=fn1,fn2): calls and time of the app's methods with these names, wrapped by Harmony.
+// shortcut: async waits are not hooked: the collector already names .NET async DB/HTTP waits (NOTES P1/P7).
+using System.Diagnostics;
 using System.Diagnostics.Tracing;
+using System.Reflection;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
@@ -10,6 +12,7 @@ using System.Text.RegularExpressions;
 using Microsoft.Diagnostics.NETCore.Client;
 using Microsoft.Diagnostics.Tracing.Etlx;
 using Microsoft.Diagnostics.Tracing.Parsers;
+using HarmonyLib;
 
 namespace Prioby;
 
@@ -18,6 +21,7 @@ public static class Sdk
     public const string Version = "0.1.0"; // also in Prioby.csproj
     static readonly object Lock = new();
     static Dictionary<string, (List<string> Frames, long Bytes)> alloc = new();
+    static Dictionary<string, (List<string> Frames, long Ns, long Calls)> calls = new(); // PRIOBY_COUNT, per stack
     static DateTime since = DateTime.UtcNow;
     static DateTime warned;
 
@@ -25,6 +29,7 @@ public static class Sdk
     {
         var server = Env("PRIOBY_SERVER", "http://parca:7070");
         var every = TimeSpan.FromSeconds(double.Parse(Env("PRIOBY_FLUSH", "10"), System.Globalization.CultureInfo.InvariantCulture));
+        var count = Env("PRIOBY_COUNT", "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Distinct().Order(StringComparer.Ordinal).ToArray();
         var client = new DiagnosticsClient(Environment.ProcessId);
         var keywords = ClrTraceEventParser.Keywords.GC | ClrTraceEventParser.Keywords.Jit | ClrTraceEventParser.Keywords.Loader;
         var session = client.StartEventPipeSession(new[] { new EventPipeProvider("Microsoft-Windows-DotNETRuntime", EventLevel.Verbose, (long)keywords) }, requestRundown: false);
@@ -60,17 +65,22 @@ public static class Sdk
                 try { Flush(http, server); } catch (Exception e) { Warn($"writeraw: {e.Message}"); } // drop the batch
             }
         }) { IsBackground = true, Name = "prioby-flush" }.Start();
-        Console.Error.WriteLine($"prioby: sdk {Version} on, sending to {server}; hooks: none (the collector names .NET waits); memory: on");
+        try { if (count.Length > 0) Count.Start(count); }
+        catch (Exception e) { Warn($"count not started: {e.Message}"); count = []; }
+        Console.Error.WriteLine($"prioby: sdk {Version} on, sending to {server}; hooks: {(count.Length > 0 ? "count " + string.Join(' ', count) : "none")} (the collector names .NET waits); memory: on");
     }
 
     static void Flush(HttpClient http, string server)
     {
         Dictionary<string, (List<string> Frames, long Bytes)> data;
         DateTime start, now = DateTime.UtcNow;
-        lock (Lock) { data = alloc; start = since; alloc = new(); since = now; }
-        if (data.Count == 0) return;
-        var prof = Pprof(new[] { ("alloc_space", "bytes") }, ("space", "bytes"), data.Values.Select(v => (v.Frames, new[] { v.Bytes })), start, now - start);
-        var body = JsonSerializer.Serialize(new { series = new[] { Series(Labels("prioby_memory"), prof) } });
+        Dictionary<string, (List<string> Frames, long Ns, long Calls)> counted;
+        lock (Lock) { data = alloc; counted = calls; start = since; alloc = new(); calls = new(); since = now; }
+        var series = new List<object>();
+        if (counted.Count > 0) series.Add(Series(Labels("prioby_calls"), Pprof(new[] { ("call_time", "nanoseconds"), ("calls", "count") }, ("calls", "count"), counted.Values.Select(v => (v.Frames, new[] { v.Ns, v.Calls })), start, now - start)));
+        if (data.Count > 0) series.Add(Series(Labels("prioby_memory"), Pprof(new[] { ("alloc_space", "bytes") }, ("space", "bytes"), data.Values.Select(v => (v.Frames, new[] { v.Bytes })), start, now - start)));
+        if (series.Count == 0) return;
+        var body = JsonSerializer.Serialize(new { series });
         using var r = http.PostAsync(server + "/api/profiles/writeraw", new StringContent(body, Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
         if (!r.IsSuccessStatusCode) Warn($"writeraw: {(int)r.StatusCode}");
     }
@@ -139,6 +149,109 @@ public static class Sdk
         Bytes(11, pt, out_);
         U(12, 1, out_);
         return out_.ToArray();
+    }
+
+    /// <summary>
+    /// PRIOBY_COUNT=fn1,fn2: every method of the app's own assemblies (not the shared framework) whose name is listed,
+    /// plain (Save, or a local function's name) or with its type (Repo.Save, Shop.Repo.Save), as each assembly loads.
+    /// Harmony (MIT) rewrites it with a prefix and a finalizer, which runs on return and on throw; for a method that
+    /// returns an unfinished Task, the time runs until the Task ends. Patched methods are not inlined into callers.
+    /// shortcut: generic methods and methods of generic types are not counted.
+    /// </summary>
+    public static class Count
+    {
+        static HashSet<string> names = new();
+        static readonly HashSet<Assembly> seen = new(); // an assembly loading during Start could come twice: patch once
+        static readonly Harmony harmony = new("prioby.count");
+        static readonly string shared = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(typeof(object).Assembly.Location)))!;
+        static readonly HarmonyMethod prefix = new(typeof(Count).GetMethod(nameof(Prefix), BindingFlags.Static | BindingFlags.NonPublic));
+        static readonly HarmonyMethod finalizer = new(typeof(Count).GetMethod(nameof(Finalizer), BindingFlags.Static | BindingFlags.NonPublic));
+        static readonly HarmonyMethod finalizerVoid = new(typeof(Count).GetMethod(nameof(FinalizerVoid), BindingFlags.Static | BindingFlags.NonPublic));
+        static readonly Regex local = new(@"g__([^|]+)\|"); // a local function's compiled name: <Main>g__Priced|0_0
+
+        public static void Start(IEnumerable<string> listed)
+        {
+            names = listed.ToHashSet();
+            AppDomain.CurrentDomain.AssemblyLoad += (_, e) => In(e.LoadedAssembly);
+            foreach (var a in AppDomain.CurrentDomain.GetAssemblies()) In(a); // the app's own: loaded before the hook runs
+        }
+
+        static void In(Assembly a)
+        {
+            try
+            {
+                // self-contained apps carry the framework beside the app: skip it by name as well as by folder
+                if (a.IsDynamic || a.Location.Length == 0 || a.Location.StartsWith(shared) || a == typeof(Sdk).Assembly || a == typeof(Harmony).Assembly
+                    || a.GetName().Name is "mscorlib" or "netstandard" || a.GetName().Name!.StartsWith("System.") || a.GetName().Name!.StartsWith("Microsoft.")) return;
+                lock (seen) if (!seen.Add(a)) return;
+                Type?[] types;
+                try { types = a.GetTypes(); } catch (ReflectionTypeLoadException e) { types = e.Types; }
+                foreach (var t in types)
+                {
+                    if (t == null || t.ContainsGenericParameters) continue;
+                    foreach (var m in t.GetMethods(BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
+                        if (!m.IsAbstract && !m.ContainsGenericParameters && Listed(t, m)) Patch(m);
+                }
+            }
+            catch (Exception e) { Warn($"count: {a.GetName().Name}: {e.Message}"); }
+        }
+
+        static bool Listed(Type t, MethodInfo m)
+        {
+            var n = local.Match(m.Name) is { Success: true } l ? l.Groups[1].Value : m.Name;
+            return names.Contains(n) || names.Contains(t.Name + "." + n) || names.Contains(t.FullName?.Replace('+', '.') + "." + n);
+        }
+
+        static void Patch(MethodInfo m)
+        {
+            try { harmony.Patch(m, prefix: prefix, finalizer: m.ReturnType == typeof(void) ? finalizerVoid : finalizer); }
+            catch (Exception e) { Warn($"count: {m.DeclaringType?.Name}.{m.Name} not counted: {e.Message}"); }
+        }
+
+        static void Prefix(out long __state) => __state = Stopwatch.GetTimestamp();
+
+        static void FinalizerVoid(MethodBase __originalMethod, long __state) => Add(__originalMethod, __state, null);
+
+        static void Finalizer(MethodBase __originalMethod, long __state, object? __result) => Add(__originalMethod, __state, __result as Task);
+
+        // never throws into the app
+        static void Add(MethodBase m, long t0, Task? task)
+        {
+            try
+            {
+                var t1 = Stopwatch.GetTimestamp(); // before the stack is taken: the SDK's own time is not the call's
+                var frames = new List<string> { Name(m) }; // the counted method is the leaf, its callers above it
+                foreach (var f in new StackTrace(2, false).GetFrames())
+                {
+                    if (f.GetMethod() is not { DeclaringType: { } dt } fm || dt.Assembly == typeof(Sdk).Assembly || dt.Assembly == typeof(Harmony).Assembly) continue;
+                    if (frames.Count == 1 && fm.Name.StartsWith("DMD<")) continue; // Harmony's replacement of the counted method
+                    if (frames.Count == 64) break;
+                    frames.Add(Name(fm));
+                }
+                if (task == null || task.IsCompleted) Record(frames, t1 - t0);
+                else task.ContinueWith(_ => Record(frames, Stopwatch.GetTimestamp() - t0), TaskContinuationOptions.ExecuteSynchronously);
+            }
+            catch (Exception e) { Warn($"count: {e.Message}"); }
+        }
+
+        static void Record(List<string> frames, long ticks)
+        {
+            var ns = (long)(ticks * (1e9 / Stopwatch.Frequency));
+            var key = string.Join('\n', frames);
+            lock (Lock)
+            {
+                calls.TryGetValue(key, out var e);
+                calls[key] = (e.Frames ?? frames, e.Ns + ns, e.Calls + 1);
+            }
+        }
+
+        static string Name(MethodBase m) => $"{m.DeclaringType?.FullName?.Replace('+', '.')}.{m.Name}";
+
+        /// <summary>{calls, ns} recorded since the last upload, per counted method (the self-check app reads this).</summary>
+        public static Dictionary<string, (long Calls, long Ns)> Recorded()
+        {
+            lock (Lock) return calls.Values.GroupBy(v => v.Frames[0]).ToDictionary(g => g.Key, g => (g.Sum(v => v.Calls), g.Sum(v => v.Ns)));
+        }
     }
 
     static string Env(string k, string d) => Environment.GetEnvironmentVariable(k) is { Length: > 0 } v ? v : d;
