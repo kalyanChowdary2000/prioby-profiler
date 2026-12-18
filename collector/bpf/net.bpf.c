@@ -14,6 +14,9 @@
 // Hand-off threads (a client library's own writer thread, named in the handoff map): the thread
 // that woke one through a futex just before its send is unwound too, so the round is charged to
 // the caller that queued the request (waker id in the event; the collector joins both stacks).
+// Budget (sample.h): a coin at each round's start decides whether its stack is unwound (cfg 0 for TCP
+// rounds and wakers, 1 connect, 2 DNS); a hand-off round follows its waker's coin. A round not
+// unwound is still emitted, its id marked ID_NOSTACK, and the collector sums it exactly.
 // Also timed, each marked in the event's kind: a round that got no reply (emitted at close, with how
 // the socket ended), TCP connect (SYN to established or failure), and DNS: UDP rounds to port 53.
 #include "vmlinux.h"
@@ -22,6 +25,7 @@
 #include <bpf/bpf_core_read.h>
 #include <bpf/bpf_endian.h>
 #include "sock.h"
+#include "sample.h"
 
 char LICENSE[] SEC("license") = "GPL";
 
@@ -125,7 +129,7 @@ struct {
 } wakes SEC(".maps");
 
 #define WAKE_NS 2000000ULL // a send this soon after the wake belongs to that waker (measured: 16-1000 us)
-#define WAKER_BIT (1ULL << 47) // marks a waker's stack id; the per-CPU counter stays below it
+#define WAKER_BIT (1ULL << 47) // marks a waker's stack id (id layout: sample.h)
 
 // h2_frame: a plausible HTTP/2 frame header (RFC 9113 section 4.1, 6); *len gets its payload length.
 static __always_inline int h2_frame(const __u8 *h, __u32 *len)
@@ -269,7 +273,7 @@ static __always_inline void emit(const struct round *r, __u64 end, __u16 how)
   bpf_ringbuf_submit(e, 0);
 }
 
-// next_id: a new stack id, written as the trampoline's value; 0 if the maps are missing.
+// next_id: a new stack id, written as the trampoline's value unless ID_NOSTACK; 0 if the maps are missing.
 static __always_inline __u64 next_id(__u64 bits)
 {
   int k    = 0;
@@ -279,8 +283,10 @@ static __always_inline __u64 next_id(__u64 bits)
     return 0;
   *c += 1;
   // cpu in the top bits keeps ids unique across the per-CPU counters; never 0.
-  *v = ((__u64)bpf_get_smp_processor_id() << 48) | bits | *c;
-  return *v;
+  __u64 id = ((__u64)bpf_get_smp_processor_id() << 48) | bits | (*c & ID_COUNTER);
+  if (!(bits & ID_NOSTACK))
+    *v = id;
+  return id;
 }
 
 // waker_of: the stack id of the thread that just woke this hand-off thread, 0 if none.
@@ -295,24 +301,27 @@ static __always_inline __u64 waker_of(void)
   return id;
 }
 
-// begin stores a new call in map and unwinds the current stack with its id.
-static __always_inline int begin(struct pt_regs *ctx, void *map, __u64 key, struct round *r)
+// begin stores a new call in map and, if its coin (or its waker's: wid) says so, unwinds the current
+// stack with its id.
+static __always_inline int begin(struct pt_regs *ctx, void *map, __u64 key, struct round *r, __u64 wid)
 {
-  r->id = next_id(0);
+  __u64 bits = wid ? wid & (ID_NOSTACK | 63ULL << ID_S_SHIFT) : coin_bits(r->kind >> 4);
+  r->wid     = bits & ID_NOSTACK ? 0 : wid;
+  r->id      = next_id(bits);
   if (!r->id)
     return 0;
   r->start = bpf_ktime_get_ns();
   r->last  = 0;
   bpf_map_update_elem(map, &key, r, BPF_ANY);
-  bpf_tail_call(ctx, &progs, 0);
+  if (!(bits & ID_NOSTACK))
+    bpf_tail_call(ctx, &progs, 0);
   return 0;
 }
 
 // Starts a new round and unwinds the current (send-side) stack with its id.
 static __always_inline int start_round(struct pt_regs *ctx, __u64 key, struct round *r)
 {
-  r->wid = waker_of();
-  return begin(ctx, &rounds, key, r);
+  return begin(ctx, &rounds, key, r, waker_of());
 }
 
 // A futex wake of a hand-off thread by another thread of the same process: unwind the waker,
@@ -344,11 +353,12 @@ int BPF_KPROBE(wake_enter, void *wake_q, struct futex_q___task *q)
   struct wake *w = bpf_map_lookup_elem(&wakes, &tid);
   if (w && now - w->at < WAKE_NS)
     return 0;
-  struct wake n = {.at = now, .id = next_id(WAKER_BIT)};
+  struct wake n = {.at = now, .id = next_id(WAKER_BIT | coin_bits(0))};
   if (!n.id)
     return 0;
-  bpf_map_update_elem(&wakes, &tid, &n, BPF_ANY);
-  bpf_tail_call(ctx, &progs, 0);
+  bpf_map_update_elem(&wakes, &tid, &n, BPF_ANY); // a waker not unwound is kept too: its round follows it
+  if (!(n.id & ID_NOSTACK))
+    bpf_tail_call(ctx, &progs, 0);
   return 0;
 }
 
@@ -441,7 +451,7 @@ int BPF_KPROBE(connect_enter, struct sock *sk)
   if (cur && bpf_ktime_get_ns() - cur->start < 1000000)
     return 0; // tcp_v6_connect passing a v4-mapped address to tcp_v4_connect: one connect
   struct round n = {.pid = pid, .kind = K_CONNECT};
-  return begin(ctx, &conns, key, &n);
+  return begin(ctx, &conns, key, &n, 0);
 }
 
 SEC("kprobe/tcp_set_state")

@@ -129,6 +129,11 @@ func netProbe(onDur func(id uint64, e netEvent)) *extProbe {
 			return nil, fmt.Errorf("load net: %w", err)
 		}
 		cl := []io.Closer{&o}
+		for _, s := range netStreams {
+			if err := s.bind(o.Cfg); err != nil {
+				return cl, fmt.Errorf("net sampling: %w", err)
+			}
+		}
 		if err := ref.InsertInto(o.Progs, 0); err != nil {
 			return cl, err
 		}
@@ -205,7 +210,7 @@ func netProbe(onDur func(id uint64, e netEvent)) *extProbe {
 				return
 			}
 			onDur(binary.LittleEndian.Uint64(b[0:]), netEvent{
-				dur: binary.LittleEndian.Uint64(b[8:]), wid: binary.LittleEndian.Uint64(b[24:]),
+				dur: binary.LittleEndian.Uint64(b[8:]), pid: binary.LittleEndian.Uint32(b[16:]), wid: binary.LittleEndian.Uint64(b[24:]),
 				dport: binary.LittleEndian.Uint16(b[20:]), kind: binary.LittleEndian.Uint16(b[22:]),
 				start: times.KTime(binary.LittleEndian.Uint64(b[32:])).UnixNano(),
 			})

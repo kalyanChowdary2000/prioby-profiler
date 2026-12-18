@@ -19,6 +19,8 @@ type half struct {
 // netEvent is the duration side of a call (net.bpf.c struct event).
 type netEvent struct {
 	dur   uint64
+	pid   uint32
+	s     uint   // its coin: it was unwound with probability 2^-s (idShift)
 	wid   uint64 // stack id of the thread that woke a hand-off thread before this round; 0 if none
 	start int64  // unix ns
 	dport uint16
@@ -28,8 +30,14 @@ type netEvent struct {
 	line   string
 }
 
-// wakerBit marks the stack id of a thread that woke a hand-off thread (net.bpf.c WAKER_BIT).
-const wakerBit = 1 << 47
+// Stack ids of net.bpf.c and in.bpf.c (bpf/sample.h): cpu bits 48-63, wakerBit, noStackBit, the
+// coin's s in bits 40-45, a counter in bits 0-39.
+const (
+	wakerBit   = 1 << 47 // the stack id of a thread that woke a hand-off thread (net.bpf.c WAKER_BIT)
+	noStackBit = 1 << 46 // not unwound (ID_NOSTACK): only the duration side exists, never joined
+)
+
+func idShift(id uint64) uint { return uint(id >> 40 & 63) }
 
 // handedOff is the marker frame between a waker's stack and the hand-off thread's.
 const handedOff = "[handed off to another thread]"
