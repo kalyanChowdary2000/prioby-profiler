@@ -265,21 +265,26 @@ func run() int {
 	interp.CUDA.Disabled = true
 	// Our probes fire inside a C method (IO#fsync, PG::Connection#exec): native resume would drop every Ruby frame (NOTES.md, Ruby track).
 	interp.Ruby.SkipNativeResume = true
+	pidns := tracer.PIDNamespaceTranslationModeNone
+	if h.pidNested {
+		pidns = tracer.PIDNamespaceTranslationModeAuto // the same as parca-agent --pid-namespace-translation-mode=auto
+	}
 	trc, err := tracer.NewTracer(ctx, &tracer.Config{
-		ExecutableReporter:        noExec{},
-		TraceReporter:             r,
-		InterpretersConfig:        interp,
-		Intervals:                 times.New(5*time.Second, 5*time.Second, time.Minute),
-		SamplesPerSecond:          19, // unused: perf sampling is never attached
-		FilterErrorFrames:         true,
-		FilterIdleFrames:          true,
-		KernelVersionCheck:        true,
-		TraceBufferSizeMultiplier: 1,
+		ExecutableReporter:          noExec{},
+		TraceReporter:               r,
+		InterpretersConfig:          interp,
+		Intervals:                   times.New(5*time.Second, 5*time.Second, time.Minute),
+		SamplesPerSecond:            19, // unused: perf sampling is never attached
+		FilterErrorFrames:           true,
+		FilterIdleFrames:            true,
+		KernelVersionCheck:          true,
+		TraceBufferSizeMultiplier:   1,
+		PIDNamespaceTranslationMode: pidns,
 	})
 	if err != nil {
 		logf("load tracer: %v", err)
 		if strings.Contains(err.Error(), "system analysis request was not handled") {
-			logf("this happens when the node's PIDs are not the kernel's own: kind, k3d, minikube with the Docker driver, Docker in Docker; the stock Parca agent fails the same way. Run on a real host or VM")
+			logf("this happens when the node's PIDs are not the kernel's own (kind, k3d, Docker in Docker) and were not detected as such; the stock Parca agent needs --pid-namespace-translation-mode=auto there")
 		}
 		return 1
 	}
@@ -336,6 +341,8 @@ func run() int {
 	if *doNet {
 		if h.uprobeMulti != nil {
 			logf("grpc: gRPC calls of Go clients are not timed: %v", h.uprobeMulti)
+		} else if h.pidNested { // its events carry the kernel's PIDs, which /proc here does not show: calls would be lost or mislabelled
+			logf("grpc: gRPC calls of Go clients are not timed in a nested PID namespace (kind); HTTP calls are timed as network rounds")
 		} else if gp, err = newGrpcProbe(func(k seriesKey, fs []frame, dur uint64) {
 			r.netCall(k, fs, dur, time.Now().UnixNano()-int64(dur)) // sent when the call returns
 		}); err != nil {

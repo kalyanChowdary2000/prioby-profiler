@@ -41,7 +41,7 @@ The collector and the agent see every process on the host, in every container. Y
 | A Kubernetes cluster | [Section 4](#4-kubernetes): four `kubectl apply` steps | 15 minutes |
 | A Parca server and agents already | [existing-parca.md](existing-parca.md): add the collector and three relabel rules | 10 minutes |
 
-Before any of them, check the host: Linux 5.10 or newer with BTF (`ls /sys/kernel/btf/vmlinux` lists a file), arm64 or x86_64. Not supported: kind, k3d, minikube with the Docker driver, Docker in Docker, GKE Autopilot, Fargate. Details: [support.md](support.md).
+Before any of them, check the host: Linux 5.10 or newer with BTF (`ls /sys/kernel/btf/vmlinux` lists a file), arm64 or x86_64. Not supported: GKE Autopilot, Fargate; kind and other nodes whose PIDs are not the kernel's own only with a collector newer than v1.0.0 ([kubernetes.md](kubernetes.md#kind)). Details: [support.md](support.md).
 
 Apps that run directly on the host, outside any container, are profiled too: they appear under their process name (the `comm` label) in **Explore**. The Apps list, the app page and Compare list containers only, because they group by the `container` label.
 
@@ -120,7 +120,7 @@ All settings (`NODE_NAME`, `UI_PORT`, `PARCA_BIND`, `OFF_CPU`, `CPU_HZ`, `PRIOBY
 
 ## 4. Kubernetes
 
-> **Status:** the manifests apply cleanly and the labels were tested in a kind cluster. The probes have **not yet been run on a real node** (kind's nodes cannot load the eBPF profiler, for the stock agent too). The manifests use the published images. [kubernetes.md](kubernetes.md#status).
+> **Status:** tested end to end in a one-node kind cluster (2026-12-18) with a collector newer than v1.0.0; **not yet on a real node**. [kubernetes.md](kubernetes.md#status).
 
 ### What runs where
 

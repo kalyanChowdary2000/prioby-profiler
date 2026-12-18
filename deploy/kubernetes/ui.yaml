@@ -44,6 +44,7 @@ spec:
           ports: [{ name: http, containerPort: 7171 }]
           securityContext:
             runAsNonRoot: true
+            runAsUser: 1000 # the image's user "node": runAsNonRoot needs a number to verify
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }

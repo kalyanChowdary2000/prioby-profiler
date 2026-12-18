@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/cilium/ebpf/features"
 )
@@ -21,6 +22,7 @@ type host struct {
 	osrelease, status, arch string
 	exists                  func(string) bool
 	pid1Self                bool // the collector is PID 1: it runs in its own PID namespace
+	pidNested               bool // the host's PID namespace is not the kernel's first (kind, k3d, Docker in Docker)
 	uprobeMulti             error
 }
 
@@ -33,8 +35,16 @@ func readHost() host {
 		arch:        runtime.GOARCH,
 		exists:      func(p string) bool { _, err := os.Stat(p); return err == nil },
 		pid1Self:    os.Getpid() == 1,
+		pidNested:   nestedPIDNS(),
 		uprobeMulti: features.HaveBPFLinkUprobeMulti(),
 	}
+}
+
+// nestedPIDNS reports whether our PID namespace is not the kernel's first one (inode
+// PROC_PID_INIT_INO): then the PIDs the kernel gives eBPF are not the ones in /proc.
+func nestedPIDNS() bool {
+	var st syscall.Stat_t
+	return syscall.Stat("/proc/self/ns/pid", &st) == nil && st.Ino != 0xEFFFFFFC
 }
 
 // kernelVersion parses "6.8.0-45-generic" to 6, 8.
@@ -69,7 +79,11 @@ func hostChecks(h host, wantCalls bool) []check {
 	cs = append(cs, check{name: "tracefs", fatal: true,
 		ok:     h.exists("/sys/kernel/tracing/events") || h.exists("/sys/kernel/debug/tracing/events"),
 		detail: "mount the host's /sys/kernel/debug (Docker: -v /sys/kernel/debug:/sys/kernel/debug)"})
-	cs = append(cs, check{name: "host PID namespace", fatal: true, ok: !h.pid1Self,
+	pidns := "host PID namespace"
+	if h.pidNested {
+		pidns += " (nested, as in kind: PIDs are translated)"
+	}
+	cs = append(cs, check{name: pidns, fatal: true, ok: !h.pid1Self,
 		detail: "run with the host's PIDs (Docker: --pid=host; Kubernetes: hostPID: true), or no app is seen"})
 	admin := hasCap(h.status, capSysAdmin)
 	for _, c := range []struct {

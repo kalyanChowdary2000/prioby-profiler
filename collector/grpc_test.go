@@ -61,14 +61,11 @@ func TestReadGoExe(t *testing.T) {
 	if f := e.funcs[0]; len(f.rets) == 0 || f.rets[0] <= f.entry || e.pie {
 		t.Fatalf("entry %#x, returns %v, pie %v", f.entry, f.rets, e.pie)
 	}
-	sym := e.tab.LookupFunc("main.listenPorts")
-	if sym == nil {
-		sym = e.tab.LookupFunc(fn)
-	}
+	f := e.funcs[0]
 	// the first frame is an exact address; later ones are return addresses (looked up one byte before)
-	got := e.frames([]uint64{sym.Entry + 4, sym.Entry + 1}, 0)
-	if got[0].Fn != sym.Name || got[1].Fn != sym.Name {
-		t.Fatalf("frames = %+v, want %s twice", got, sym.Name)
+	got := e.frames([]uint64{f.addr + 4, f.addr + 1}, 0)
+	if (got[0].Fn != fn && got[0].Fn != "main.listenPorts") || got[1].Fn != got[0].Fn || got[0].Line == 0 {
+		t.Fatalf("frames = %+v, want listenPorts twice", got)
 	}
 }
 
