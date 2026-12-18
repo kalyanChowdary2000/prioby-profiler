@@ -344,6 +344,7 @@ async function apps() {
 const SIGNALS = [ // key in out.waits order, label, color, source
   ["net", "Network", "var(--net)", "Prioby"], ["disk", "Disk", "var(--disk)", "Prioby"], ["db", "DB call", "var(--wait)", "SDK"],
   ["http", "HTTP call", "#f2a600", "SDK"], ["grpc", "gRPC call", "#6a4ce2", "SDK"],
+  ["connect", "Connecting", "#008a17", "Prioby"], ["dns", "DNS", "#ee7fac", "Prioby"], ["fail", "Failed calls", "#ec4647", "Prioby"],
 ]
 async function app(q) {
   const container = q.get("container"), version = q.get("version") ?? "", asked = q.get("match") // none: the server picks your code
@@ -400,7 +401,7 @@ async function app(q) {
   const groups = [...byFn.values()].map((g, i) => ({ ...g, id: `ld${i}`, total: measured(g.by), own: Math.min(ownOf(g), measured(g.by)) })) // two queries a moment apart: never more than its total.sort((x, y) => y.total - x.total)
   const kinds = ["cpu", ...SIGNALS.map((s) => s[0])], cols = kinds.filter((k) => rows.some((r) => r.k === k))
   const max = Math.max(0, ...groups.map((g) => g.total)), colorOf = Object.fromEntries([["cpu", "var(--cpu)"], ...SIGNALS.map(([k, , c]) => [k, c])])
-  const whyNone = { cpu: "no CPU samples", net: "no database or service calls seen", disk: "no disk flushes (fsync) seen", db: "async DB calls need the Prioby SDK (Node.js, Python, Ruby, Java, .NET)", http: "async HTTP calls need the Prioby SDK", grpc: "Go gRPC calls are under Network (with no port); other languages need the Prioby SDK" }
+  const whyNone = { cpu: "no CPU samples", net: "no database or service calls seen", disk: "no disk flushes (fsync) seen", db: "async DB calls need the Prioby SDK (Node.js, Python, Ruby, Java, .NET)", http: "async HTTP calls need the Prioby SDK", grpc: "Go gRPC calls are under Network (with no port); other languages need the Prioby SDK", connect: "no TCP connects timed (needs a collector with connect timing)", dns: "no DNS lookups timed (needs a collector with DNS timing)", fail: "no failed calls: every call got its reply" }
   const unitOf = { cpu: "calls", ...Object.fromEntries(Object.entries(VERBS).map(([k, v]) => [k, v[1]])) }
   const cell = (r) => !r ? `<td class="n muted">—</td>` : `<td class="n">${amount(r.ns, "nanoseconds")}${r.calls ? `<div class="small muted">${int(r.calls)} ${unitOf[r.k]} × <b>${perCall(r.ns, r.calls, "nanoseconds")}</b></div>` : ""}</td>`
   appSignals = signalsOf(out)
@@ -426,6 +427,15 @@ async function app(q) {
     trs.sort((x, y) => Number(y.dataset[k || "total"] ?? 0) - Number(x.dataset[k || "total"] ?? 0)).forEach((tr) => { tr.hidden = k && !tr.dataset.kinds.split(" ").includes(k); body.append(tr) })
   }))
   later.push(() => { if (fnKind?.container === container && fnKind.k) $(`#fkind [data-kind="${fnKind.k}"]:not([disabled])`)?.click() })
+  // the slowest single calls of the range, each with its function: filled in after the page shows
+  if (Q.slow) {
+    h += `<div id="slowcalls"></div>`
+    later.push(async () => {
+      const calls = await get("slow", { query: Q.slow, match }).then((x) => x.calls, () => [])
+      const el = $("#slowcalls")
+      if (el && calls.length) el.innerHTML = `<h2>Slowest calls</h2><p class="lead">The single slowest calls in this time range, with when they started and the function of yours that made them.</p>` + slowTable(calls, container, version)
+    })
+  }
   for (const [type, m] of mem) {
     const qy = Q["memory " + type]
     h += `<h2>Memory per function <span class="muted small">from the SDK</span></h2>` + rateChart(qy, m.live ? "Memory in use over time" : "Memory allocated over time") +
@@ -462,8 +472,10 @@ const sliceTime = (i, from, to, n) => { const t = (x) => new Date(x).toLocaleTim
 // with the collector's -calls, else estimated from its steps, else "not counted"), how long one run takes, what one
 // run spends its time on (each database port and service apart, disk flushes, CPU), whether that is normal, who calls
 // it, which lines wait, and when it ran.
-const KIND_LABEL = { cpu: "CPU", net: "Network", disk: "Disk flushes", db: "DB call", http: "HTTP call", grpc: "gRPC call" }
-const VERBS = { net: ["waiting on databases and services", "round trips"], disk: ["waiting on disk flushes", "flushes"], db: ["in async database calls (SDK)", "calls"], http: ["in async HTTP calls (SDK)", "calls"], grpc: ["in gRPC calls (SDK)", "calls"] }
+const KIND_LABEL = { cpu: "CPU", net: "Network", disk: "Disk flushes", db: "DB call", http: "HTTP call", grpc: "gRPC call", connect: "Connecting", dns: "DNS", fail: "Failed calls" }
+const VERBS = { net: ["waiting on databases and services", "round trips"], disk: ["waiting on disk flushes", "flushes"], db: ["in async database calls (SDK)", "calls"], http: ["in async HTTP calls (SDK)", "calls"], grpc: ["in gRPC calls (SDK)", "calls"],
+  connect: ["connecting to databases and services", "connects"], dns: ["waiting on DNS lookups", "lookups"], fail: ["in calls that failed (no reply, reset, refused)", "failed calls"] }
+const REPLY = { none: "no reply (it gave up)", closed: "closed by the other side", reset: "connection reset", refused: "connection refused", timeout: "connect timed out", error: "network error" }
 const PORTS = { 5432: "Postgres", 3306: "MySQL", 6379: "Redis", 27017: "MongoDB", 9042: "Cassandra", 11211: "Memcached", 9092: "Kafka", 5672: "RabbitMQ", 9200: "Elasticsearch", 443: "HTTPS", 80: "HTTP", 50051: "gRPC" }
 const portName = (p) => p === "" ? "gRPC calls (Go, no port)" : PORTS[p] ? `${PORTS[p]} :${p}` : `service on :${p}`
 // the signals of an app (from /api/app): CPU, then each wait the app can have
@@ -484,6 +496,12 @@ function estimateRuns(parts) {
   return counts.length === 1 || votes >= 2 ? best : null
 }
 const span = (ms) => ms >= 6e4 ? `${fmt(ms / 6e4, ms % 6e4 ? 1 : 0)} min` : `${ms / 1e3} s`
+// a latency histogram: one bar per bucket, its height the share of calls
+const histo = (l) => { const max = Math.max(...l.buckets.map((b) => b.calls)); return `<div class="histo">${l.buckets.map((b) => `<span style="--k:${l.sig.color};height:${Math.max(2, 26 * b.calls / max).toFixed(0)}px" title="${b.le ? `${amount(b.le / 2, "nanoseconds")} to ${amount(b.le, "nanoseconds")}` : "longer"}: ${int(b.calls)} calls"></span>`).join("")}</div>` }
+// what a slow call was: its kind and where to
+const callWhat = (c) => c.reply ? `${c.phase === "connect" ? "connect, " : ""}${REPLY[c.reply] ?? c.reply}` : c.proto === "udp" ? "DNS lookup" : c.phase === "connect" ? "connect" : c.dport ? "round trip" : "gRPC call"
+const slowTable = (calls, container, version) => table([["When"], ["Function"], ["What"], ["To"], ["Took", "n"]], calls.map((c) => `<tr><td>${new Date(c.start).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</td>
+  <td class="fn">${c.fn ? `<a class="mono" href="${fnHref(container, version, c.fn)}">${H(c.fn)}</a>` : "—"}</td><td>${H(callWhat(c))}</td><td>${c.proto === "udp" ? "DNS :53" : c.dport ? H(portName(c.dport)) : "gRPC"}</td><td class="n"><b>${amount(c.ns, "nanoseconds")}</b></td></tr>`))
 const median = (v) => { const s = [...v].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : null }
 async function fnPage(q) {
   const container = q.get("container"), version = q.get("version") ?? "", fn = q.get("fn")
@@ -500,14 +518,18 @@ async function fnPage(q) {
   ]) } catch (e) { return crumb + `<p class="err">${H(e.message)}</p>` }
   const parts = st.parts.map((p, i) => ({ ...p, sig: sigs[i] })).filter((p) => p.total > 0)
   if (!parts.length) return crumb + `<p class="muted">${H(fn)} did not run in this time range. Try a longer time range at the top right.</p>`
-  const net = parts.find((p) => p.sig.k === "net"), db = parts.find((p) => p.sig.k === "db")
+  const net = parts.find((p) => p.sig.k === "net"), db = parts.find((p) => p.sig.k === "db"), fail = parts.find((p) => p.sig.k === "fail")
   // over time per signal (30 slices of whole 10 s windows), and the network split by destination port
-  const [per, dests, ops, callTime] = await Promise.all([
+  const [per, dests, ops, callTime, fails, lat, slow] = await Promise.all([
     Promise.all(parts.map((p) => get("function", { query: p.sig.query, calls: p.sig.k === "cpu" ? "" : p.sig.callsQ ?? "", fn, slices: 30 }).then((f) => ({ ...p, f }), () => null))).then((l) => l.filter(Boolean)), // a signal that fails is left out
     net ? get("dests", { query: net.sig.query, calls: net.sig.callsQ ?? "", fn }).then((d) => d.dests).catch(() => []) : [],
     db ? get("dests", { query: db.sig.query, calls: db.sig.callsQ ?? "", fn, label: "operation" }).then((d) => d.dests.filter((x) => x.value)).catch(() => []) : [],
     // exact time per run: the SDK's PRIOBY_COUNT times each counted call (prioby_calls call_time)
     Q.calls ? get("function", { query: Q.calls.replace("prioby_calls:calls:count:", "prioby_calls:call_time:nanoseconds:"), fn, slices: 4 }).catch(() => null) : null,
+    fail ? get("dests", { query: fail.sig.query, calls: fail.sig.callsQ ?? "", fn, label: "reply" }).then((d) => d.dests.filter((x) => x.value)).catch(() => []) : [],
+    // how long one call takes: the collector's latency buckets (le), per network kind
+    Promise.all(parts.filter((p) => ["net", "connect", "dns"].includes(p.sig.k) && p.sig.callsQ).map((p) => get("latency", { query: p.sig.query, calls: p.sig.callsQ, fn }).then((l) => ({ ...l, sig: p.sig }), () => null))).then((l) => l.filter((x) => x?.calls)),
+    Q.slow ? get("slow", { query: Q.slow, fn, match: out.match ?? "" }).then((x) => x.calls).catch(() => []) : [],
   ])
   if (!per.length) return crumb + `<p class="err">Parca did not answer for ${H(fn)}. Try again, or a shorter time range.</p>`
   // the SDK's async db/http calls of a function that also has network round trips are the same waits seen twice
@@ -534,7 +556,8 @@ async function fnPage(q) {
   const rows = [
     ...(dests.length ? dests.map((d) => ({ label: portName(d.port), color: "var(--net)", ns: d.ns, calls: d.calls, unit: d.port === "" ? "calls" : "round trips" })) : net ? [{ label: "Network", color: "var(--net)", ns: net.total, calls: net.calls, unit: "round trips" }] : []),
     ...(ops.length ? ops.map((o) => ({ label: `DB: ${o.value}`, color: db.sig.color, ns: o.ns, calls: o.calls, unit: "calls", dup: !!net })) : []),
-    ...per.filter((p) => p.sig.k !== "cpu" && p.sig.k !== "net" && !(ops.length && p.sig.k === "db")).map((p) => ({ label: p.sig.label, color: p.sig.color, ns: p.total, calls: p.calls, unit: p.sig.unit, dup: net && (p.sig.k === "db" || p.sig.k === "http") })),
+    ...fails.map((f) => ({ label: `Failed: ${REPLY[f.value] ?? f.value}`, color: fail.sig.color, ns: f.ns, calls: f.calls, unit: "failed calls" })),
+    ...per.filter((p) => p.sig.k !== "cpu" && p.sig.k !== "net" && !(ops.length && p.sig.k === "db") && !(fails.length && p.sig.k === "fail")).map((p) => ({ label: p.sig.label, color: p.sig.color, ns: p.total, calls: p.calls, unit: p.sig.unit, dup: net && (p.sig.k === "db" || p.sig.k === "http") })),
     ...(cpu ? [{ label: "CPU (sampled)", color: "var(--cpu)", ns: cpu.total, calls: null, unit: "" }] : []),
   ]
   const dominant = rows.filter((r) => !r.dup).sort((a, b) => b.ns - a.ns)[0]
@@ -555,6 +578,10 @@ async function fnPage(q) {
       rows.map((r) => `<tr${r.dup ? ' class="muted"' : ""}><td><span class="kind" style="--k:${r.color}"><i></i>${H(r.label)}</span>${r.dup ? ` <span class="small">(the same waits as Network, seen by the SDK; not added)</span>` : ""}</td><td class="n">${r.calls ? `${int(r.calls)} <span class="muted small">${r.unit}</span>` : "—"}</td>
         <td class="n"><b>${r.calls ? perCall(r.ns, r.calls, "nanoseconds") : "—"}</b></td>${runs ? `<td class="n">${amount(r.ns / runs, "nanoseconds")}</td>` : ""}<td class="n">${amount(r.ns, "nanoseconds")}</td><td class="n">${r.dup ? "—" : bar(r.ns, total, pct(r.ns / total), r.color)}</td></tr>`))
   if (!cpu && waits.length) h += `<p class="small muted">No CPU samples for this function: it hardly runs on the CPU, or the Parca agent cannot name it (.NET managed code).</p>`
+  if (lat.length) h += `<h2>How long one call takes</h2><p class="lead">Every call is timed and counted in a bucket (a bucket holds the calls between half its limit and its limit), so p99 is "99 of 100 calls took at most this". Averages hide the slow ones; these do not.</p>` +
+    table([["Kind"], ["Calls", "n"], ["p50", "n"], ["p95", "n"], ["p99", "n"], ["Calls by time"]], lat.map((l) => `<tr><td><span class="kind" style="--k:${l.sig.color}"><i></i>${H(l.sig.label)}</span></td><td class="n">${int(l.calls)}</td>
+      <td class="n">≤ ${amount(l.p50, "nanoseconds")}</td><td class="n">≤ ${amount(l.p95, "nanoseconds")}</td><td class="n"><b>≤ ${amount(l.p99, "nanoseconds")}</b></td><td>${histo(l)}</td></tr>`))
+  if (slow.length) h += `<h2>Its slowest calls</h2>` + slowTable(slow, container, version) + `<p class="small muted">The 5 slowest calls of each process in each 10-second window, kept with their start time.</p>`
   // over time
   h += `<h2>Over time</h2><div class="charts three" id="fncharts"><div class="a"></div><div class="b"></div><div class="c"></div></div>`
   later.push(() => {

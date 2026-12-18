@@ -252,7 +252,7 @@ const api = {
   async steps(q) {
     const fn = q.get("fn"), queries = q.getAll("query"), calls = q.getAll("calls")
     if (!fn) throw new Bad("fn: want a function name")
-    if (!queries.length || queries.length > 8) throw new Bad("query: want 1 to 8 queries")
+    if (!queries.length || queries.length > 16) throw new Bad("query: want 1 to 16 queries")
     const r = range(q)
     const parts = await Promise.all(queries.map(async (s, i) => {
       const { query, type } = await expr(new URLSearchParams({ query: s }))
