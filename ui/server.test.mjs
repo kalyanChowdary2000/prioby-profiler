@@ -131,7 +131,7 @@ test("table sort reads the numbers as shown", async () => {
   const { sortValue, bySortValue } = await import("./views.js")
   const near = (x, y) => assert.ok(Math.abs(x - y) < 1e-6 * y, `${x} ≈ ${y}`)
   near(sortValue("8.56 s"), 8.56e9); near(sortValue("0.27 ms\n32,241 calls"), 0.27e6); assert.equal(sortValue("512.0 µs"), 512e3)
-  assert.equal(sortValue("32,241"), 32241); assert.equal(sortValue("+4.5%"), 4.5); assert.equal(sortValue("−3.0%"), -3); assert.equal(sortValue("1.0 GiB"), 2 ** 30)
+  near(sortValue("594.5 ms1,598 calls × 0.37 ms"), 594.5e6); assert.equal(sortValue("32,241"), 32241); assert.equal(sortValue("+4.5%"), 4.5); assert.equal(sortValue("−3.0%"), -3); assert.equal(sortValue("1.0 GiB"), 2 ** 30)
   assert.equal(sortValue("36 min ago"), 36 * 6e10); assert.equal(sortValue("5e7f49b11bdb"), "5e7f49b11bdb"); assert.equal(sortValue(" — "), "—")
   assert.deepEqual([sortValue("2 ms"), "—", sortValue("1 s"), sortValue("900 µs")].sort(bySortValue(-1)), [1e9, 2e6, 900e3, "—"])
 })

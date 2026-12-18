@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Layer badges and sortable tables.** Each app shows **L1** (kernel, no code change) and **L3** when it sends SDK data; `/api/apps` gives `sdk`. Click any column title to sort a table.
 - **New kinds of wait** (collector flags `-lock`, `-fileio`, `-runq`, off by default): lock waits (futex), file reads and writes (`op=read|write`), and time ready to run but waiting for a CPU, per function (`prioby_lock`, `prioby_fileio`, `prioby_runq`). Short waits are summed without a stack. Go `sync.Mutex` waits are not seen (goroutines park).
 - **Network kinds:** every network call carries `proto` (tcp, udp, grpc, grpc-stream, http) and `reply` (none, closed, reset, refused, timeout, error). The page shows Network, Connecting, DNS, Failed calls and gRPC streams apart. Data written before this change has no `proto` and does not show under Network.
 - **Latency percentiles:** the collector counts every call in a power-of-two latency bucket (`le`); the function page shows p50, p95, p99 and the buckets (`/api/latency`).

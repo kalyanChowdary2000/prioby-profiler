@@ -248,7 +248,7 @@ function onSetupClicks() {
 // The plan's layers: L1 the kernel (Prioby's collector and the stock agent: no code change), L3 the SDK (one line in
 // the app). L2, a faster CPU sampling rate, is an agent setting the data does not show, so it has no badge.
 const LAYER = { L1: "L1 kernel: Prioby's eBPF collector and the Parca agent. No code change.", L3: "L3 SDK: async calls and memory, sent by the Prioby SDK inside the app." }
-const layer = (l, on = true) => `<span class="layer ${l}${on ? "" : " off"}" title="${on ? LAYER[l] : "No SDK data from this app. Node.js, Python, Ruby, Java and .NET apps add it with one line (docs/sdk)."}">${l}</span>`
+const layer = (l) => `<span class="layer ${l}" title="${LAYER[l]}">${l}</span>`
 const layerOfKind = (k) => SIGNALS.find((s) => s[0] === k)?.[3] === "SDK" ? "L3" : "L1"
 // Click a column title to sort a table by it, again to reverse (the Apps table keeps its own sort).
 function onTableSort() {
@@ -294,7 +294,7 @@ function appsTable() {
   const rows = list.map((a) => {
     const link = href("app", { container: a.container, version: a.version })
     return `<tr class="go" data-href="${link}" data-name="${H(a.container.toLowerCase())}"${f && !a.container.toLowerCase().includes(f) ? " hidden" : ""}>
-      <td><span class="dot${a.live ? " on" : ""}" title="${a.live ? "live: data in the last 2 minutes" : "no data in the last 2 minutes"}"></span><a href="${link}"><b>${H(a.container)}</b></a> ${a.version ? `<span class="tag">${H(a.version)}</span>` : ""}${layer("L1")}${layer("L3", a.sdk)}</td>
+      <td><span class="dot${a.live ? " on" : ""}" title="${a.live ? "live: data in the last 2 minutes" : "no data in the last 2 minutes"}"></span><a href="${link}"><b>${H(a.container)}</b></a> ${a.version ? `<span class="tag">${H(a.version)}</span>` : ""}<span class="layers">${layer("L1")}${a.sdk ? layer("L3") : ""}</span></td>
       <td class="n">${bar(a.cpuPct, mx.cpu, cpuText(a.cpuPct), "var(--cpu)")}</td>
       <td class="n">${a.memBytes == null ? `<span class="muted" title="Memory comes from the Prioby SDK (Node.js, Python, Ruby, Java, .NET)">—</span>` : bar(a.memBytes, mx.mem, amount(a.memBytes, "bytes"), "var(--mem)")}</td>
       <td class="n">${rate(a.netRate)}</td><td class="n">${ms(a.netPer)}</td><td class="n">${rate(a.diskRate)}</td><td class="n">${ms(a.diskPer)}</td>
@@ -351,7 +351,7 @@ async function apps() {
     ${tile({ color: "var(--wait)", label: "Time spent waiting", big: `<b>${wait ? amount(wait, "nanoseconds") : "none"}</b>`, sub: waiter?.wait ? `most: ${H(waiter.container)}` : "databases, services, disk", link: waiter?.wait ? href("app", { container: waiter.container, version: waiter.version }) : null, sparkline: spark(sum(list.map((a) => a.series.wait)), "var(--wait)", { w: 200, h: 30, title: "Waiting over the range" }) })}
     ${busiest ? tile({ color: "var(--disk)", label: "Busiest app", big: `<b class="fn">${H(busiest.container)}</b>`, sub: `${cpuText(busiest.cpuPct)} CPU · open it →`, link: href("app", { container: busiest.container, version: busiest.version }) }) : ""}</div>
     <div class="introbar"><h2 style="margin:0">Activity monitor</h2><button type="button" class="iconbtn" id="intro">${intro ? "Hide intro" : "Show getting started"}</button></div>
-    <p class="lead">Every container on your hosts, one row per build. ${layer("L1")} the kernel measured it, no code change; ${layer("L3")} the app also sends SDK data. Sort by CPU, memory, network, disk or time waiting (or click any column), and click an app to see what it is doing.</p>
+    <p class="lead">Every container on your hosts, one row per build. ${layer("L1")} the kernel measured it, no code change; ${layer("L3")} the app also sends SDK data (Node.js, Python, Ruby, Java, .NET: one line, docs/sdk). Sort by CPU, memory, network, disk or time waiting (or click any column), and click an app to see what it is doing.</p>
     <div class="toolbar">${appsSeg()}<input id="appq" type="search" placeholder="Filter apps" aria-label="Filter apps by name" size="22" value="${H(appsState.filter)}">
     ${own ? `<label class="check"><input type="checkbox" id="own"${showOwn ? " checked" : ""}> Show Prioby's own containers (${own})</label>` : ""}</div>
     <div id="apptable">${appsTable()}</div>`

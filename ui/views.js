@@ -195,7 +195,7 @@ export function spark(values, color, { w = 120, h = 28, title = "" } = {}) {
 // "7 s ago"): a number in base units, or the text in lower case when it does not start with a number.
 const SCALE = { ns: 1, "µs": 1e3, ms: 1e6, s: 1e9, min: 6e10, h: 3.6e12, d: 8.64e13, B: 1, KiB: 1024, MiB: 2 ** 20, GiB: 2 ** 30 }
 export function sortValue(text) {
-  const m = /^\s*([-+−]?[\d,]*\.?\d+)\s*(ns|µs|ms|s|min|h|d|B|KiB|MiB|GiB)?(?!\w)/.exec(text)
+  const m = /^\s*([-+−]?[\d,]*\.?\d+)\s*(ns|µs|ms|s|min|h|d|B|KiB|MiB|GiB)?(?![A-Za-zµ])/.exec(text)
   return m ? Number(m[1].replace(/,/g, "").replace("−", "-")) * (SCALE[m[2]] ?? 1) : text.trim().toLowerCase()
 }
 // numbers before text in either direction (text is mostly "—": nothing there)

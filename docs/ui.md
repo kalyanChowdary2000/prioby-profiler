@@ -14,7 +14,7 @@ Pick the time range at the top right: 5 minutes to 7 days. **Live** refreshes th
 
 At the top: what Prioby does, the install commands (Docker, your own Parca, Kubernetes, with a copy button), and the headline numbers for the time range, each with its activity over the range: apps watched and how many are live, CPU in use, calls and flushes timed, time spent waiting, and the busiest app. **Hide intro** folds the top away.
 
-Below, the **activity monitor**: every container the Parca agent profiles in the time range, one row per build (the `version` label). Sort by **CPU**, **Memory**, **Network**, **Disk** or **Waiting** with the buttons, or click any column. For each: % CPU (100% is one core, on average over the range), live memory (from the SDK; "—" without it), network calls per second and time per call, disk flushes per second and time per flush, total time waiting, a line of its activity over the range, and when its last data came. A green dot means data in the last 2 minutes. Type in the filter box to find an app; click a row to open it. Prioby's and Parca's own containers are hidden; a checkbox shows them.
+Below, the **activity monitor**: every container the Parca agent profiles in the time range, one row per build (the `version` label). Each app carries its layers: **L1** (the kernel: Prioby's collector and the Parca agent, no code change) and **L3** when it also sends SDK data (async calls or memory). L2, a faster CPU sampling rate, is an agent setting the data does not show, so it has no badge. Sort by **CPU**, **Memory**, **Network**, **Disk** or **Waiting** with the buttons, or click any column. For each: % CPU (100% is one core, on average over the range), live memory (from the SDK; "—" without it), network calls per second and time per call, disk flushes per second and time per flush, total time waiting, a line of its activity over the range, and when its last data came. A green dot means data in the last 2 minutes. Type in the filter box to find an app; click a row to open it. Prioby's and Parca's own containers are hidden; a checkbox shows them.
 
 ![Apps page](img/ui-apps.png)
 
@@ -156,3 +156,5 @@ UI_USER=ops UI_PASSWORD='<a long password>' UI_TOKEN='<a long random token>' doc
 ```
 
 The login is new after v1.0.0: until the next release, build the page from source (`-f deploy/compose.build.yml`). Parca's own port has no login either: [install.md](install.md#protect-parca).
+
+Click a column title in any table to sort by it, again to reverse; times sort by their size (5.97 s above 604 ms).
