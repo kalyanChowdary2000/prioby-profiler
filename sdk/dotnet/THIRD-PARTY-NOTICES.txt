@@ -1,7 +1,7 @@
 Prioby SDK for .NET: third-party notices
 
 The Prioby SDK for .NET (Prioby.dll) is licensed under the Apache License 2.0 (see LICENSE).
-Its build folder also contains the following libraries from Microsoft, under the MIT License:
+Its build folder also contains the following libraries, under the MIT License:
 
 1. Microsoft.Diagnostics.NETCore.Client 0.2.750501
    Copyright (c) Microsoft Corporation. All rights reserved.
@@ -14,6 +14,13 @@ Its build folder also contains the following libraries from Microsoft, under the
    License: MIT (https://licenses.nuget.org/MIT)
    This package also places Dia2Lib.dll, TraceReloggerLib.dll and, in the x86, amd64 and arm64 folders,
    KernelTraceControl.dll and msdia140.dll in the build folder. They are used on Windows only.
+
+3. Lib.Harmony 2.4.2 (0Harmony.dll), used for PRIOBY_COUNT
+   Copyright (c) 2017 Andreas Pardeike
+   Source: https://github.com/pardeike/Harmony
+   License: MIT (https://licenses.nuget.org/MIT)
+   0Harmony.dll includes MonoMod (https://github.com/MonoMod/MonoMod, MIT License, Copyright (c) 0x0ade and
+   contributors).
 
 The other System.* and Microsoft.Extensions.* files in the build folder are .NET libraries that these two
 packages depend on (https://github.com/dotnet/runtime, MIT License, Copyright (c) .NET Foundation and Contributors).

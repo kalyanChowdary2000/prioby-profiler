@@ -9,10 +9,12 @@
 # - prioby_memory: live bytes by allocating method, from ObjectSpace allocation tracing, on for TRACE_S of every flush
 #   interval (tracing slows allocation ~3x, NOTES "P15"). Value: bytes of objects allocated in that window and still
 #   alive at its end. One frame per sample: ObjectSpace keeps the allocation line, not the stack.
-# shortcut: hooks pg and Net::HTTP only; no call counts yet (spec §6).
+# - prioby_calls (PRIOBY_COUNT=fn1,fn2): calls and time of the methods with these names.
+# shortcut: hooks pg and Net::HTTP only.
 require "json"
 require "net/http"
 require "objspace"
+require "set"
 require "zlib"
 
 module Prioby
@@ -58,6 +60,54 @@ module Prioby
     def new(*a, **k, &b) = Prioby.record("db") { super(*a, **k, &b) }
   end
 
+  # PRIOBY_COUNT: each listed method, as it is defined, gets its own TracePoint aimed at it (enable(target:)), so no
+  # other method pays anything. shortcut: methods defined before the SDK loads, and classes whose own method_added
+  # does not call super, are not counted
+  module CountAdded
+    private
+
+    def method_added(name)
+      Prioby.count_method(self, name, false)
+      super
+    end
+  end
+
+  module CountSingletonAdded
+    private
+
+    def singleton_method_added(name)
+      Prioby.count_method(self, name, true)
+      super
+    end
+  end
+
+  MODULE_NAME = Module.instance_method(:name)
+
+  def count_method(owner, name, singleton)
+    return unless @count&.include?(".#{name}") # every method definition comes here: the cheap test first
+    n = name.to_s
+    cls = Module === owner ? MODULE_NAME.bind_call(owner).to_s : "" # not owner.name: a class may define its own
+    return unless @count.include?(n) || @count.include?("#{cls}.#{n}") || @count.include?("#{cls.split("::").last}.#{n}")
+    tp = TracePoint.new(:call, :return) { |t| counted(t.event) }
+    tp.enable(target: singleton ? owner.method(name) : owner.instance_method(name))
+    @count_tps << tp
+  rescue StandardError, ScriptError => e
+    warn_once("count #{n}: #{e.message}")
+  end
+
+  # a TracePoint block must never raise into the app; :return also comes when the method raises
+  def counted(event)
+    starts = (Thread.current[:prioby_count] ||= [])
+    if event == :call
+      starts << [caller_locations(1, 64).reject { |l| l.path&.start_with?(HERE) }.map { |l| [l.label, l.path.to_s, l.lineno] }, now_ns]
+    elsif (s = starts.pop)
+      ns = now_ns - s[1]
+      @lock.synchronize { e = @agg[["call", s[0]]]; e[0] += ns; e[1] += 1 }
+    end
+  rescue StandardError => e
+    warn_once("count: #{e.message}")
+  end
+
   module HTTP
     def start(*a, &b) = b ? Prioby.record("http") { super(*a, &b) } : super # block form: connect + requests + finish
     def request(*a, &b) = Prioby.record("http") { super(*a, &b) }
@@ -82,6 +132,14 @@ module Prioby
       nil # the app does not use it
     rescue StandardError, ScriptError => e # a library version we do not know: skip it, never stop the app
       warn_once("#{name} not hooked: #{e.message}")
+    end
+    names = ENV.fetch("PRIOBY_COUNT", "").split(",").map(&:strip).reject(&:empty?)
+    unless names.empty?
+      @count = names.to_set.merge(names.map { |x| ".#{x.split(".").last}" })
+      @count_tps = []
+      Module.prepend(CountAdded)
+      BasicObject.prepend(CountSingletonAdded)
+      hooked << "count #{names.sort.join(" ")}"
     end
     hooked
   end
@@ -136,7 +194,11 @@ module Prioby
     by_kind = Hash.new { |h, k| h[k] = [] }
     data.each { |(kind, frames), v| by_kind[kind] << [frames, v] }
     out = by_kind.map do |kind, cells|
-      series(labels("prioby_async", "kind" => kind), types: [%w[async_wait nanoseconds], %w[calls count]], period: %w[calls count], cells: cells, start: start, dur: now - start)
+      if kind == "call"
+        series(labels("prioby_calls"), types: [%w[call_time nanoseconds], %w[calls count]], period: %w[calls count], cells: cells, start: start, dur: now - start)
+      else
+        series(labels("prioby_async", "kind" => kind), types: [%w[async_wait nanoseconds], %w[calls count]], period: %w[calls count], cells: cells, start: start, dur: now - start)
+      end
     end
     mem = memory_cells
     # duration 0: Parca stores it as a snapshot (gauge), not a delta
@@ -322,6 +384,36 @@ if $PROGRAM_NAME == __FILE__ # self-check: ruby sdk/ruby/lib/prioby.rb
     raise "fork app: #{err}" unless st.success?
     raise "labels: #{got.first}" unless !got.empty? && got.all? { |a, l| a == "Bearer t0k" && l["service"] == "check" && l["sdk_version"] == Prioby::VERSION }
     raise "forked child #{out.strip} sent nothing: #{got.map { |_, l| l["pid"] }}" unless got.any? { |_, l| l["pid"] == out.strip }
+    # PRIOBY_COUNT: 1000 + 1 + 1 + 3 + 1 calls (a top-level method, a slow one, one that raises, an instance method of a
+    # class, a singleton method), at least 20 ms; nothing for a name that is never defined or a method not listed
+    got.clear
+    app = <<~APP
+      def priced(n) = n * 2
+      def slow = sleep(0.02)
+      def fails = raise("no")
+      def other = 1
+      module Shop; class Repo; def save = 1; def self.find = 1; end; end
+      def run
+        1000.times { |i| priced(i) }
+        slow
+        begin; fails; rescue; end
+        3.times { Shop::Repo.new.save }
+        Shop::Repo.find
+        other
+      end
+      run
+      agg = Prioby.instance_variable_get(:@agg).select { |(k, _), _| k == "call" }
+      by = Hash.new(0)
+      agg.each { |(_, fs), (_, n)| raise "caller: \#{fs.map(&:first)}" unless fs.any? { |f| f[0].end_with?("run") }; by[fs[0][0].sub(/^.*[#.]/, "")] += n }
+      ns = agg.sum { |_, (t, _)| t }
+      puts by.sort.to_h, ns >= 20_000_000
+      Prioby.flush(Prioby.instance_variable_get(:@server)) # PRIOBY_FLUSH=60: a timed flush would empty @agg before it is read
+    APP
+    out, err, st = run.({ "PRIOBY_SERVER" => "http://127.0.0.1:#{srv.addr[1]}", "PRIOBY_FLUSH" => "60", "PRIOBY_COUNT" => "priced, slow,fails,Repo.save,Repo.find,nothere" }, app)
+    raise "count app: #{err}" unless st.success? && err.include?("hooks: net-http, count Repo.find Repo.save fails nothere priced slow;")
+    want = { "fails" => 1, "find" => 1, "priced" => 1000, "save" => 3, "slow" => 1 }
+    raise "count: #{out}" unless out == "#{want}\ntrue\n"
+    raise "no prioby_calls sent: #{got.map { |_, l| l["__name__"] }}" unless got.any? { |_, l| l["__name__"] == "prioby_calls" && !l.key?("kind") }
   end
   puts "self-check ok"
 elsif ENV["PRIOBY_SDK_ENABLED"] == "1"

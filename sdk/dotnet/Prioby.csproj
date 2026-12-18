@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PackageId>Prioby</PackageId>
-    <Description>Prioby SDK for .NET: allocation stacks (prioby_memory) from an in-process EventPipe session, sent to Parca. Load with DOTNET_STARTUP_HOOKS.</Description>
+    <Description>Prioby SDK for .NET: allocation stacks (prioby_memory) from an in-process EventPipe session, and call counts of named methods (prioby_calls, PRIOBY_COUNT), sent to Parca. Load with DOTNET_STARTUP_HOOKS.</Description>
     <Authors>Prioby</Authors>
     <RepositoryUrl>https://github.com/kalyanChowdary2000/prioby-profiler</RepositoryUrl>
     <PackageProjectUrl>https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/docs/sdk/dotnet.md</PackageProjectUrl>
@@ -19,5 +19,7 @@
     <!-- MIT; live EventPipe session on the app's own process, with stacks -->
     <PackageReference Include="Microsoft.Diagnostics.NETCore.Client" Version="0.2.750501" />
     <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.2" />
+    <!-- MIT; PRIOBY_COUNT: wraps the methods named there -->
+    <PackageReference Include="Lib.Harmony" Version="2.4.2" />
   </ItemGroup>
 </Project>

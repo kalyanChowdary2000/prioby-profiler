@@ -13,7 +13,7 @@ The collector names waits from the kernel. Two things are not visible from the k
 
 Go and Rust have no SDK: their memory comes from their own pprof endpoints, which Parca scrapes.
 
-**Status:** version 0.1.0, named `prioby` on npm, PyPI and RubyGems, `Prioby` on NuGet and `io.github.kalyanchowdary2000:prioby` on Maven Central. The release workflow publishes them; until a registry shows the package, install from this repository. No SDK has a runtime dependency except .NET (two MIT libraries from Microsoft, listed in `sdk/dotnet/THIRD-PARTY-NOTICES.txt`). Each SDK folder has the Apache-2.0 `LICENSE`.
+**Status:** version 0.1.0, named `prioby` on npm, PyPI and RubyGems, `Prioby` on NuGet and `io.github.kalyanchowdary2000:prioby` on Maven Central. The release workflow publishes them; until a registry shows the package, install from this repository. No SDK has a runtime dependency except .NET (three MIT libraries: two from Microsoft and Harmony, listed in `sdk/dotnet/THIRD-PARTY-NOTICES.txt`). Each SDK folder has the Apache-2.0 `LICENSE`.
 
 ## Is it on?
 
@@ -37,7 +37,7 @@ After that the SDK writes only when something fails, at most one line a minute, 
 | `PRIOBY_VERSION` | unset | The app's build version, sent as the `version` label (compare before and after a release) |
 | `PRIOBY_TOKEN` | unset | Sent as `Authorization: Bearer <token>` with every upload, for a proxy in front of Parca. Parca itself does not check it. Use `https://` in `PRIOBY_SERVER` when you set it |
 | `PRIOBY_FLUSH` | `10` | Seconds between uploads |
-| `PRIOBY_COUNT` | unset | Node and Python (3.12+) only: function names, comma-separated, whose calls and time are counted exactly (`prioby_calls`). See [node.md](node.md#count-calls-of-your-functions), [python.md](python.md#count-calls-of-your-functions) |
+| `PRIOBY_COUNT` | unset | Function names, comma-separated (`priced,Repo.save`), whose calls and time are counted exactly (`prioby_calls`). Node, Python 3.12+, Ruby, Java 25+, .NET. See [node.md](node.md#count-calls-of-your-functions), [python.md](python.md#count-calls-of-your-functions), [ruby.md](ruby.md#count-calls-of-your-methods), [java.md](java.md#count-calls-of-your-methods), [dotnet.md](dotnet.md#count-calls-of-your-methods) |
 
 Every upload has a 10 second time limit; a failed upload is not retried.
 
@@ -102,4 +102,4 @@ Requests served in 45 s by the same app with the SDK off and on, under the same 
 The Prioby page's **SDK data** lists every app that sends SDK data; open one for its async waits and memory per function, with the call paths ([ui.md](../ui.md)). In **Explore**, pick the profile and filter by label.
 
 
-Profile types: `prioby_async` (`async_wait` nanoseconds and `calls`, per `kind` = `db`, `http` or `grpc`; `db` series from Node and Python also carry `operation`, e.g. `SELECT orders`, `GET`, `orders.find`, at most 50 values per process and then `other`), `prioby_memory` (see the table above) and, with `PRIOBY_COUNT`, `prioby_calls` (`calls` count and `call_time` nanoseconds). Each series has the labels `comm`, `pid`, `container_id`, `sdk_version`, and `service` and `version` when set, like the collector's, so you can select one app or one container, for example `prioby_async:async_wait:nanoseconds:calls:count:delta{service="shop",kind="http"}`. New data shows up a few seconds after each upload.
+Profile types: `prioby_async` (`async_wait` nanoseconds and `calls`, per `kind` = `db`, `http` or `grpc`; `db` series from Node, Python and Java 25+ also carry `operation`, e.g. `SELECT orders`, `GET`, `orders.find`, at most 50 values per process and then `other`), `prioby_memory` (see the table above) and, with `PRIOBY_COUNT`, `prioby_calls` (`calls` count and `call_time` nanoseconds). Each series has the labels `comm`, `pid`, `container_id`, `sdk_version`, and `service` and `version` when set, like the collector's, so you can select one app or one container, for example `prioby_async:async_wait:nanoseconds:calls:count:delta{service="shop",kind="http"}`. New data shows up a few seconds after each upload.
