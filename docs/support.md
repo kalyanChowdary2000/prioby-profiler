@@ -33,7 +33,7 @@ Measured in this repository's lab: one test app per language with known slow fun
 
 | Language | Database wait | Network wait | Disk (fsync) | Async waits | Memory |
 |---|---|---|---|---|---|
-| Go | named | app only; gRPC calls named (kernel 6.6+) | named | — | Go's own pprof endpoint (stock Parca scrape) |
+| Go | named | named for gRPC (unary and stream receives) and `net/http` client requests (kernel 6.6+); other TCP: app only | named | — | Go's own pprof endpoint (stock Parca scrape) |
 | Rust | named (blocking and async) | named (blocking); app only (async) | named | — | the app's pprof endpoint, if it has one |
 | Java | named | app only by Prioby; named by the stock agent's off-CPU data | named | Java SDK: HTTP | Java SDK |
 | .NET | named (blocking and async) | named | named | not needed | .NET SDK |
@@ -43,7 +43,17 @@ Measured in this repository's lab: one test app per language with known slow fun
 | Node.js | app only | app only | named | Node SDK (pg, fetch, http/https, grpc-js) | Node SDK |
 | Bun | app only | app only | counts only | Node SDK under Bun | none |
 
-Client libraries that send from their own thread hide the caller: the wait shows under the library's writer thread. Prioby follows the hand-off for **StackExchange.Redis** (.NET; its socket threads are named `DefaultSocketMa`, kernel 5.16+): the Redis wait shows under the method that made the call, above a `[handed off to another thread]` frame. Other libraries with a writer thread (Lettuce, Netty) are not followed. Neither is Go's `net/http` client (HTTP/1.1): it sends from its `persistConn.writeLoop` goroutine, so the wait shows under `net/http.(*persistConn).writeLoop`, not the function that made the request. Go gRPC is followed.
+Client libraries that send from their own thread hide the caller: the wait shows under the library's writer thread. Prioby follows the hand-off for **StackExchange.Redis** (.NET; its socket threads are named `DefaultSocketMa`, kernel 5.16+): the Redis wait shows under the method that made the call, above a `[handed off to another thread]` frame. Other libraries with a writer thread (Lettuce, Netty) are not followed. Go's `net/http` client sends from its own `persistConn.writeLoop` goroutine too; on kernel 6.6+ Prioby times each request on the goroutine that made it instead (below), and drops the writer goroutines' rounds for that process (HTTP/1.1 `writeLoop`, HTTP/2 `doRequest`), so a request is not counted twice.
+
+**Go client calls, per calling function** (kernel 6.6+, `uprobe_multi`; Go 1.17+ on amd64 and 1.18+ on arm64, the register ABI; regular and PIE executables, stripped or not, cgo or not). Prioby finds these functions in every Go executable and times each call under the stack of the goroutine that made it, in `prioby_net` with a `proto` label:
+
+| `proto` | Function timed | One call is | `dport` |
+|---|---|---|---|
+| `grpc` | `google.golang.org/grpc.(*ClientConn).Invoke` | one unary call | none |
+| `grpc-stream` | `google.golang.org/grpc.(*clientStream).RecvMsg` | one wait for the next message of a client, server or bidi stream (`stream.Recv`, `CloseAndRecv`): the time the caller is blocked. Opening the stream and sending are not timed; a stream that sits idle between messages shows that idle time | none |
+| `http` | `net/http.(*Transport).roundTrip` | one `http.Client` request, from the call to the response headers (connecting, retries and redirect hops included; reading the body is not) | the URL's port (80 or 443 by default) |
+
+TCP rounds carry no `proto` label. Functions the compiler inlined, gRPC over a custom transport, and Go older than 1.17 on amd64 are not timed (Prioby checks the function's first instruction before attaching, and skips it otherwise). Stacks are cut at 127 frames.
 
 CPU by function comes from the stock Parca agent in every language. Call counts (`-calls`) work for compiled code only: Go, Rust, C, C++, and only for functions the compiler did not inline. The SDKs: [docs/sdk/](sdk/README.md).
 

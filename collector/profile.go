@@ -50,6 +50,7 @@ type seriesKey struct {
 	Container string
 	PID       int64
 	DPort     uint16
+	Proto     string // calls timed per Go caller: grpc, grpc-stream, http; "" for TCP rounds
 }
 
 type cell struct {
@@ -168,6 +169,9 @@ func (a *agg) flush(start time.Time, dur time.Duration) []series {
 		}
 		if k.DPort != 0 {
 			labels["dport"] = fmt.Sprint(k.DPort)
+		}
+		if k.Proto != "" {
+			labels["proto"] = k.Proto
 		}
 		out = append(out, series{labels: labels, prof: p})
 	}

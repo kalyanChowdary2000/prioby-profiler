@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -30,6 +31,19 @@ type traceReporter struct {
 	fr               *frameStats
 	traces           atomic.Uint64
 	handoffs, missed atomic.Uint64 // rounds charged to the waking thread; wakers' stacks that did not arrive
+	gp               *grpcProbe    // nil: Go HTTP requests are not timed per caller
+}
+
+// httpWriters send the requests of Go's net/http client from goroutines of their own (HTTP/1.1, HTTP/2).
+var httpWriters = []string{"net/http.(*persistConn).writeLoop", "net/http.(*http2clientStream).doRequest"}
+
+func hasFrame(fs []frame, fns []string) bool {
+	for _, f := range fs {
+		if slices.Contains(fns, f.Fn) {
+			return true
+		}
+	}
+	return false
 }
 
 // round adds a joined network round, under its waker's stack if a hand-off thread sent it.
@@ -43,6 +57,9 @@ func (r *traceReporter) round(h half) {
 		}
 	}
 	k := h.key
+	if r.gp != nil && hasFrame(fs, httpWriters) && r.gp.timesHTTP(uint32(k.PID)) {
+		return // the same request is timed under its caller (grpc.go)
+	}
 	k.DPort = h.dport
 	r.net.add(k, fs, int64(h.dur))
 }
@@ -120,7 +137,7 @@ func defaultNode() string {
 func run() int {
 	server := flag.String("server", "http://parca:7070", "Parca server base URL (WriteRaw over the HTTP gateway); env PRIOBY_TOKEN, if set, is sent as a bearer token")
 	doFsync := flag.Bool("fsync", false, "enable the fsync probe (profile prioby_fsync)")
-	doNet := flag.Bool("net", false, "enable the outgoing-TCP round probe and, on kernel 6.6+, Go gRPC client calls (profile prioby_net)")
+	doNet := flag.Bool("net", false, "enable the outgoing-TCP round probe and, on kernel 6.6+, Go client calls per caller: gRPC unary calls, gRPC stream receives, net/http requests (profile prioby_net, label proto)")
 	callNames := flag.String("calls", "", "count calls of these native functions, comma-separated, named as Parca shows them (e.g. main.scoreOrders, score_orders); uprobes, kernel >= 6.6 (profile prioby_calls)")
 	every := flag.Duration("flush", 10*time.Second, "how often profiles are written to Parca")
 	node := flag.String("node", defaultNode(), "node label on every profile (default: env NODE_NAME, else the host name)")
@@ -278,6 +295,7 @@ func run() int {
 		} else {
 			defer gp.Close()
 			gp.scan()
+			r.gp = gp // before the trace loop below, which completes the rounds
 		}
 	}
 
