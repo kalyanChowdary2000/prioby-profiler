@@ -191,8 +191,25 @@ func fastDelta(last, now fastVal) fastVal {
 	return fastVal{now.Count - last.Count, now.Ns - last.Ns}
 }
 
+// goIdle: a futex wait of the Go runtime on a note, not a lock: a thread parked with no work (stopm), sysmon's
+// sleep, waits for every P to stop (notesleep, notetsleep, notetsleepg; futexsleep is inlined in Go 1.26).
+// Contention on the runtime's own locks (lock2) stays a lock.
+func goIdle(fs []frame) bool {
+	idle := false
+	for _, f := range fs {
+		switch f.Fn {
+		case "runtime.lock2":
+			return false
+		case "runtime.notesleep", "runtime.notetsleep", "runtime.notetsleepg":
+			idle = true
+		}
+	}
+	return idle
+}
+
 func lockProbe() *waitProbe {
-	return newWaitProbe("prioby_lock", "lock_wait", nil, lockMin, loadLock, []hook{
+	// label lock: futex (idle Go runtime threads dropped: goIdle, main.go); go-mutex (grpc.go)
+	w := newWaitProbe("prioby_lock", "lock_wait", []string{"futex"}, lockMin, loadLock, []hook{
 		{"kprobe", "do_futex", "futex_enter", ""},
 		{"kretprobe", "do_futex", "futex_exit", ""},
 		{"kprobe", "sys_futex_waitv", "waitv_enter", "futex_waitv is not timed (kernel 5.16+)"},
@@ -208,6 +225,8 @@ func lockProbe() *waitProbe {
 		}
 		return nil
 	})
+	w.agg.opLabel = "lock"
+	return w
 }
 
 func fileioProbe() *waitProbe {

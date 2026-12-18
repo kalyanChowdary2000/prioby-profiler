@@ -1,8 +1,9 @@
 // prioby (named fwcollector before D27): a companion to stock Parca. It runs the OTel eBPF profiler's tracer
 // (Parca's fork) WITHOUT perf sampling, adds its own kprobes for fsync, outgoing TCP rounds,
 // lock waits, file reads and writes and run-queue delay, lets the tracer unwind and name the
-// stacks, and writes the result to the Parca server's WriteRaw API as prioby_fsync, prioby_net,
-// prioby_lock, prioby_fileio and prioby_runq profiles.
+// stacks, times Go waits per goroutine with uprobes, and writes the result to the Parca server's
+// WriteRaw API as prioby_fsync, prioby_net, prioby_lock, prioby_fileio, prioby_runq, prioby_chan
+// and prioby_gc profiles.
 package main
 
 import (
@@ -34,6 +35,7 @@ type traceReporter struct {
 	fr               *frameStats
 	traces           atomic.Uint64
 	handoffs, missed atomic.Uint64 // rounds charged to the waking thread; wakers' stacks that did not arrive
+	idleN, idleNs    atomic.Uint64 // futex waits of idle Go runtime threads, dropped (goIdle)
 	gp               *grpcProbe    // nil: Go HTTP requests are not timed per caller
 }
 
@@ -104,7 +106,13 @@ func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMe
 			r.traces.Add(1)
 			v, op := w.value(m.ContextValues[0])
 			k.Op = op
-			w.agg.add(k, toFrames(t), v)
+			fs := toFrames(t)
+			if op == "futex" && goIdle(fs) { // not contention, and nearly all of a Go app's futex time (docs/numbers.md)
+				r.idleN.Add(1)
+				r.idleNs.Add(uint64(v))
+				return nil
+			}
+			w.agg.add(k, fs, v)
 		}
 	}
 	return nil
@@ -160,7 +168,9 @@ func run() int {
 	server := flag.String("server", "http://parca:7070", "Parca server base URL (WriteRaw over the HTTP gateway); env PRIOBY_TOKEN, if set, is sent as a bearer token")
 	doFsync := flag.Bool("fsync", false, "enable the fsync probe (profile prioby_fsync)")
 	doNet := flag.Bool("net", false, "enable the outgoing-TCP round, TCP connect and DNS probe and, on kernel 6.6+, Go client calls per caller: gRPC unary calls, gRPC stream receives, net/http requests (profiles prioby_net with label proto, prioby_slow)")
-	doLock := flag.Bool("lock", false, "time lock waits (futex) per stack (profile prioby_lock)")
+	doLock := flag.Bool("lock", false, "time lock waits per stack: futex waits (label lock=futex; idle Go runtime threads left out) and, on kernel 6.6+, Go sync.Mutex and RWMutex waits (lock=go-mutex) (profile prioby_lock)")
+	doChan := flag.Bool("chan", false, "time Go channel waits (blocked send, receive, select) per goroutine stack, kernel 6.6+; goroutines idle on a channel (worker loops) show their whole idle time (profile prioby_chan)")
+	doGC := flag.Bool("gc", false, "time Go GC stop-the-world pauses per process, kernel 6.6+, Go 1.21+ (profile prioby_gc)")
 	doFileio := flag.Bool("fileio", false, "time reads and writes of regular files per stack (profile prioby_fileio, label op)")
 	doRunq := flag.Bool("runq", false, "time CPU run-queue delay, from wakeup to running, per stack (profile prioby_runq)")
 	callNames := flag.String("calls", "", "count calls of these native functions, comma-separated, named as Parca shows them (e.g. main.scoreOrders, score_orders); uprobes, kernel >= 6.6 (profile prioby_calls)")
@@ -231,8 +241,8 @@ func run() int {
 		}
 		return 0
 	}
-	if !*doFsync && !*doNet && !*doLock && !*doFileio && !*doRunq && len(calls) == 0 {
-		logf("nothing to do: pass -fsync, -net, -lock, -fileio, -runq and/or -calls")
+	if !*doFsync && !*doNet && !*doLock && !*doFileio && !*doRunq && !*doChan && !*doGC && len(calls) == 0 {
+		logf("nothing to do: pass -fsync, -net, -lock, -fileio, -runq, -chan, -gc and/or -calls")
 		return 2
 	}
 	cs := hostChecks(h, len(calls) > 0)
@@ -337,16 +347,47 @@ func run() int {
 		logf("probe %s attached", p.meta.SampleTypes[0].Type)
 	}
 
-	var gp *grpcProbe
+	// Go calls and waits timed per goroutine (grpc.go): uprobe_multi, kernel 6.6+
+	var kinds []int
 	if *doNet {
+		kinds = append(kinds, kindInvoke, kindRecv, kindHTTP)
+	}
+	if *doLock {
+		kinds = append(kinds, kindMutex)
+	}
+	if *doChan {
+		kinds = append(kinds, kindChan)
+	}
+	if *doGC {
+		kinds = append(kinds, kindGC)
+	}
+	chans, gcs := newAgg("prioby_chan", "chan_wait", "nanoseconds"), newAgg("prioby_gc", "gc_pause", "nanoseconds")
+	gcs.count = "pauses"
+	gcFrame := []frame{{Fn: "[GC stop-the-world]"}}
+	var gp *grpcProbe
+	if len(kinds) > 0 {
 		if h.uprobeMulti != nil {
-			logf("grpc: gRPC calls of Go clients are not timed: %v", h.uprobeMulti)
+			logf("grpc: Go gRPC and HTTP calls, mutex and channel waits and GC pauses are not timed: %v", h.uprobeMulti)
 		} else if h.pidNested { // its events carry the kernel's PIDs, which /proc here does not show: calls would be lost or mislabelled
-			logf("grpc: gRPC calls of Go clients are not timed in a nested PID namespace (kind); HTTP calls are timed as network rounds")
-		} else if gp, err = newGrpcProbe(func(k seriesKey, fs []frame, dur uint64) {
-			r.netCall(k, fs, dur, time.Now().UnixNano()-int64(dur)) // sent when the call returns
+			logf("grpc: Go gRPC calls, mutex and channel waits and GC pauses are not timed in a nested PID namespace (kind); HTTP calls are timed as network rounds")
+		} else if gp, err = newGrpcProbe(goFuncsOf(kinds...), func(k seriesKey, fs []frame, dur uint64) {
+			switch kind := k.Proto; kind {
+			case "go-mutex":
+				k.Proto, k.Op = "", kind
+				r.waits["lock_wait"].agg.add(k, fs, int64(dur))
+			case "chan":
+				if userWait(fs) {
+					k.Proto = ""
+					chans.add(k, fs, int64(dur))
+				}
+			case "gc":
+				k.Proto = ""
+				gcs.add(k, gcFrame, int64(dur))
+			default:
+				r.netCall(k, fs, dur, time.Now().UnixNano()-int64(dur)) // sent when the call returns
+			}
 		}); err != nil {
-			logf("grpc: %v (gRPC calls of Go clients are not timed)", err)
+			logf("grpc: %v (Go gRPC and HTTP calls, mutex and channel waits and GC pauses are not timed)", err)
 			gp = nil
 		} else {
 			defer gp.Close()
@@ -387,6 +428,7 @@ func run() int {
 				for _, w := range waits {
 					ss = append(ss, w.flush(last, now.Sub(last))...)
 				}
+				ss = append(append(ss, chans.flush(last, now.Sub(last))...), gcs.flush(last, now.Sub(last))...)
 				if cc != nil {
 					ss = append(ss, cc.flush(last, now.Sub(last))...)
 					cc.scan() // executables started since the last flush
@@ -402,6 +444,9 @@ func run() int {
 					logf("frames (type=total/unnamed; native names come from the server): %s", r.fr.summary())
 					if n, miss := r.handoffs.Load(), r.missed.Load(); n+miss > 0 {
 						logf("hand-off threads: %d rounds charged to the waking thread, %d without its stack", n, miss)
+					}
+					if n := r.idleN.Swap(0); n > 0 {
+						logf("lock: dropped %d futex waits (%.1f s) of idle Go runtime threads", n, float64(r.idleNs.Swap(0))/1e9)
 					}
 					lastStats = now
 				}

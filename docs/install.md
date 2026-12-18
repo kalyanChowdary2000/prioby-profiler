@@ -94,7 +94,9 @@ Check: `docker exec prioby /prioby -check -server http://<parca-host>:7070`, the
 | `-server` | `http://parca:7070` | Parca server base URL |
 | `-fsync` | off | fsync probe → `prioby_fsync` |
 | `-net` | off | outgoing-TCP round probe → `prioby_net` |
-| `-lock` | off | lock waits (futex) per stack → `prioby_lock` |
+| `-lock` | off | lock waits per stack → `prioby_lock`: futex waits (`lock="futex"`; Go's idle runtime threads left out) and, on kernel 6.6+, Go `sync.Mutex`/`RWMutex` waits (`lock="go-mutex"`) |
+| `-chan` | off | Go channel waits (send, receive, `select`) per goroutine stack, kernel 6.6+ → `prioby_chan`; includes idle workers' waits |
+| `-gc` | off | Go GC stop-the-world pauses per process, kernel 6.6+, Go 1.21+ → `prioby_gc` |
 | `-fileio` | off | reads and writes of regular files per stack → `prioby_fileio` (label `op`) |
 | `-runq` | off | CPU run-queue delay, from wakeup to running, per stack → `prioby_runq` |
 | `-calls` | off | count calls of these native functions → `prioby_calls` (see below) |
@@ -108,7 +110,7 @@ Check: `docker exec prioby /prioby -check -server http://<parca-host>:7070`, the
 
 Environment: `PRIOBY_TOKEN` is sent as a bearer token with every write. `SSL_CERT_FILE` points at your own CA for an `https://` server (the image carries the public CAs).
 
-At start prioby runs the same checks as `-check` and logs each line that is not `ok`. Exit codes: 1 = this host cannot run it (a `FAIL` line says why), or the tracer stopped (so `restart: on-failure` and Kubernetes restart it); 2 = a bad flag, or none of `-fsync`, `-net`, `-lock`, `-fileio`, `-runq`, `-calls`.
+At start prioby runs the same checks as `-check` and logs each line that is not `ok`. Exit codes: 1 = this host cannot run it (a `FAIL` line says why), or the tracer stopped (so `restart: on-failure` and Kubernetes restart it); 2 = a bad flag, or none of `-fsync`, `-net`, `-lock`, `-chan`, `-gc`, `-fileio`, `-runq`, `-calls`.
 
 When Parca cannot be reached, prioby keeps up to 30 unsent windows (5 minutes at `-flush 10s`) and sends them, oldest first, once it can; older windows are dropped and counted. In the lab, a 46 s outage lost nothing: 199 of 200 fsync calls made during it arrived (the first call of a new process can be missed).
 

@@ -76,3 +76,39 @@ func TestStaleEvents(t *testing.T) {
 		t.Errorf("staleEvents = %q", got)
 	}
 }
+
+func TestGoIdle(t *testing.T) {
+	fr := func(fns ...string) []frame {
+		var fs []frame
+		for _, f := range fns {
+			fs = append(fs, frame{Fn: f})
+		}
+		return fs
+	}
+	for _, c := range []struct {
+		fs   []frame
+		want bool
+	}{
+		{fr("__arm64_sys_futex", "runtime.futex", "runtime.futexsleep", "runtime.notesleep", "runtime.mPark", "runtime.stopm", "runtime.findRunnable"), true},
+		{fr("runtime.futex", "runtime.futexsleep", "runtime.notetsleep_internal", "runtime.notetsleep", "runtime.sysmon"), true},
+		{fr("runtime.futex", "runtime.futexsleep", "runtime.semasleep", "runtime.lock2", "main.work"), false}, // the runtime's own lock
+		{fr("__arm64_sys_futex", "runtime.futex", "runtime.notesleep", "runtime.stopm", "runtime.findRunnable", "runtime.park_m"), true}, // Go 1.26: futexsleep inlined
+		{fr("runtime.futex", "runtime.lock2", "runtime.lock", "runtime.mheap.alloc"), false},
+		{fr("__arm64_sys_futex", "0x8f1eb", "lock_stock"), false},
+	} {
+		if got := goIdle(c.fs); got != c.want {
+			t.Errorf("goIdle(%v) = %v, want %v", c.fs, got, c.want)
+		}
+	}
+}
+
+// prioby_gc counts pauses, not calls; prioby_lock's op is the label lock.
+func TestAggNames(t *testing.T) {
+	a := newAgg("prioby_gc", "gc_pause", "nanoseconds")
+	a.count, a.opLabel = "pauses", "lock"
+	a.add(seriesKey{PID: 1, Op: "go-mutex"}, []frame{{Fn: "[GC stop-the-world]"}}, 5)
+	ss := a.flush(time.Now(), time.Second)
+	if len(ss) != 1 || ss[0].prof.PeriodType.Type != "pauses" || ss[0].prof.SampleType[1].Type != "pauses" || ss[0].labels["lock"] != "go-mutex" {
+		t.Fatalf("got %+v %+v", ss[0].labels, ss[0].prof.SampleType)
+	}
+}

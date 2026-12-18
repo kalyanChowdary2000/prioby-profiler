@@ -370,6 +370,7 @@ const SIGNALS = [ // key in out.waits order, label, color, source
   ["connect", "Connecting", "#008a17", "Prioby"], ["dns", "DNS", "#ee7fac", "Prioby"], ["fail", "Failed calls", "#ec4647", "Prioby"],
   ["stream", "gRPC streams", "#6a4ce2", "Prioby"],
   ["lock", "Lock waits", "#d97706", "Prioby"], ["fileio", "File I/O", "#0e7490", "Prioby"], ["runq", "CPU queue", "#64748b", "Prioby"],
+  ["chan", "Channel waits", "#9d174d", "Prioby"], // GC pauses (the last of WAITS) have no function: a line on the app page
 ]
 async function app(q) {
   const container = q.get("container"), version = q.get("version") ?? "", asked = q.get("match") // none: the server picks your code
@@ -411,6 +412,15 @@ async function app(q) {
   pk("var(--wait)", "Slowest network calls", S.netPer, (v) => `${ms(v)} per call`, A.netPer)
   pk("var(--disk)", "Most disk flushes", S.disk, rate, avgOf(S.disk))
   if (peaks.length) h += `<h2>Peak times</h2><div class="peaks">${peaks.join("")}</div>`
+  // Go GC pauses (-gc): every goroutine stops, so they belong to the process, not to a function
+  const gcT = keys.find((t) => t.startsWith("GC pauses"))
+  if (gcT && knownTypes?.has(Q[gcT].split("{")[0])) {
+    h += `<p class="small muted" id="gcline"></p>`
+    later.push(async () => {
+      const g = await get("function", { query: Q[gcT], calls: Q[gcT + " calls"], fn: "[GC stop-the-world]", slices: 4 }).catch(() => null), el = document.getElementById("gcline")
+      if (el && g?.total) el.innerHTML = `Go GC pauses (every goroutine stopped): <b>${amount(g.total, "nanoseconds")}</b> over ${int(g.calls)} pauses, ${perCall(g.total, g.calls, "nanoseconds")} each.`
+    })
+  }
   // every function, every signal, one list
   const rows = [
     ...SIGNALS.flatMap(([k, label, color, source], i) => waitsOf(i).map((r) => ({ k, label, color, source, fn: r.fn, ns: r.a.ns, calls: r.a.calls, query: Q[keys[i]], callsQ: Q[keys[i] + " calls"] }))),
@@ -430,7 +440,7 @@ async function app(q) {
   const cols = present.filter((k) => ["cpu", "net", "disk"].includes(k)), rest = present.filter((k) => !cols.includes(k))
   const otherCell = (g) => { const ks = rest.filter((k) => g.by[k]); return ks.length ? `<td class="n">${ks.map((k) => `<div class="small nowrap" title="${g.by[k].calls ? `${int(g.by[k].calls)} ${unitOf[k]} × ${perCall(g.by[k].ns, g.by[k].calls, "nanoseconds")}` : ""}"><span class="kind" style="--k:${colorOf[k]}"><i></i>${KIND_LABEL[k]}</span> ${amount(g.by[k].ns, "nanoseconds")}</div>`).join("")}</td>` : `<td class="n muted">—</td>` }
   const max = Math.max(0, ...groups.map((g) => g.total)), colorOf = Object.fromEntries([["cpu", "var(--cpu)"], ...SIGNALS.map(([k, , c]) => [k, c])])
-  const whyNone = { cpu: "no CPU samples", net: "no database or service calls seen", disk: "no disk flushes (fsync) seen", db: "async DB calls need the Prioby SDK (Node.js, Python, Ruby, Java, .NET)", http: "async HTTP calls need the Prioby SDK", grpc: "Go gRPC calls are under Network (with no port); other languages need the Prioby SDK", connect: "no TCP connects timed (needs a collector with connect timing)", dns: "no DNS lookups timed (needs a collector with DNS timing)", fail: "no failed calls: every call got its reply", stream: "no Go gRPC streams read", lock: "lock waits need the collector's -lock (off by default); a Go mutex parks the goroutine, not the thread, so it is not seen", fileio: "file reads and writes need the collector's -fileio (off by default)", runq: "CPU queue waits need the collector's -runq (off by default)" }
+  const whyNone = { cpu: "no CPU samples", net: "no database or service calls seen", disk: "no disk flushes (fsync) seen", db: "async DB calls need the Prioby SDK (Node.js, Python, Ruby, Java, .NET)", http: "async HTTP calls need the Prioby SDK", grpc: "Go gRPC calls are under Network (with no port); other languages need the Prioby SDK", connect: "no TCP connects timed (needs a collector with connect timing)", dns: "no DNS lookups timed (needs a collector with DNS timing)", fail: "no failed calls: every call got its reply", stream: "no Go gRPC streams read", lock: "lock waits need the collector's -lock (off by default)", fileio: "file reads and writes need the collector's -fileio (off by default)", runq: "CPU queue waits need the collector's -runq (off by default)", chan: "channel waits need the collector's -chan (off by default, Go only)" }
   const unitOf = { cpu: "calls", ...Object.fromEntries(Object.entries(VERBS).map(([k, v]) => [k, v[1]])) }
   const cell = (r) => !r ? `<td class="n muted">—</td>` : `<td class="n">${amount(r.ns, "nanoseconds")}${r.calls ? `<div class="small muted">${int(r.calls)} ${unitOf[r.k]} × <b>${perCall(r.ns, r.calls, "nanoseconds")}</b></div>` : ""}</td>`
   appSignals = signalsOf(out)
@@ -476,7 +486,7 @@ async function app(q) {
 }
 // a function's measured time over its kinds: CPU and waits; the SDK's async db/http calls are the network's waits
 // seen again when it has network waits, so they are not added twice; a gRPC stream's wait includes its idle time
-const measured = (by) => Object.entries(by).reduce((t, [k, r]) => t + ((by.net && (k === "db" || k === "http")) || k === "stream" ? 0 : r.ns ?? r), 0)
+const measured = (by) => Object.entries(by).reduce((t, [k, r]) => t + ((by.net && (k === "db" || k === "http")) || k === "stream" || k === "chan" ? 0 : r.ns ?? r), 0)
 // the load line of each function row: its time measured in each slice; one /api/fnseries call per signal
 async function loadLines(groups, rows) {
   const sigs = new Map()
@@ -501,10 +511,10 @@ const sliceTime = (i, from, to, n) => { const t = (x) => new Date(x).toLocaleTim
 // with the collector's -calls, else estimated from its steps, else "not counted"), how long one run takes, what one
 // run spends its time on (each database port and service apart, disk flushes, CPU), whether that is normal, who calls
 // it, which lines wait, and when it ran.
-const KIND_LABEL = { cpu: "CPU", net: "Network", disk: "Disk flushes", db: "DB call", http: "HTTP call", grpc: "gRPC call", connect: "Connecting", dns: "DNS", fail: "Failed calls", stream: "gRPC streams", lock: "Lock waits", fileio: "File I/O", runq: "CPU queue" }
+const KIND_LABEL = { cpu: "CPU", net: "Network", disk: "Disk flushes", db: "DB call", http: "HTTP call", grpc: "gRPC call", connect: "Connecting", dns: "DNS", fail: "Failed calls", stream: "gRPC streams", lock: "Lock waits", fileio: "File I/O", runq: "CPU queue", chan: "Channel waits" }
 const VERBS = { net: ["waiting on databases and services", "calls"], disk: ["waiting on disk flushes", "flushes"], db: ["in async database calls (SDK)", "calls"], http: ["in async HTTP calls (SDK)", "calls"], grpc: ["in gRPC calls (SDK)", "calls"],
   connect: ["connecting to databases and services", "connects"], dns: ["waiting on DNS lookups", "lookups"], fail: ["in calls that failed (no reply, reset, refused)", "failed calls"], stream: ["waiting for gRPC stream messages (idle time included)", "messages"],
-  lock: ["waiting on locks", "waits"], fileio: ["reading and writing files", "reads and writes"], runq: ["ready to run, waiting for a CPU", "waits"] }
+  lock: ["waiting on locks", "waits"], fileio: ["reading and writing files", "reads and writes"], runq: ["ready to run, waiting for a CPU", "waits"], chan: ["waiting on Go channels (idle workers included)", "waits"] }
 const REPLY = { none: "no reply (it gave up)", closed: "closed by the other side", reset: "connection reset", refused: "connection refused", timeout: "connect timed out", error: "network error" }
 const PORTS = { 5432: "Postgres", 3306: "MySQL", 6379: "Redis", 27017: "MongoDB", 9042: "Cassandra", 11211: "Memcached", 9092: "Kafka", 5672: "RabbitMQ", 9200: "Elasticsearch", 443: "HTTPS", 80: "HTTP", 50051: "gRPC" }
 const portName = (p) => p === "" ? "gRPC calls (Go, no port)" : PORTS[p] ? `${PORTS[p]} :${p}` : `service on :${p}`
@@ -571,7 +581,7 @@ async function fnPage(q) {
   ])
   if (!per.length) return crumb + `<p class="err">Parca did not answer for ${H(fn)}. Try again, or a shorter time range.</p>`
   // the SDK's async db/http calls of a function that also has network round trips are the same waits seen twice
-  const summed = per.filter((p) => !(net && (p.sig.k === "db" || p.sig.k === "http")) && p.sig.k !== "stream")
+  const summed = per.filter((p) => !(net && (p.sig.k === "db" || p.sig.k === "http")) && p.sig.k !== "stream" && p.sig.k !== "chan")
   const total = summed.reduce((t, p) => t + p.total, 0)
   const exact = counted?.total > 0 ? counted.total : null, est = exact ? null : estimateRuns(parts), runs = exact ?? est
   const timedRun = exact && callTime?.total > 0 ? callTime.total / exact : null // each run timed start to end
@@ -591,7 +601,7 @@ async function fnPage(q) {
   const kOf = Object.fromEntries(Object.keys(out.waits).map((t, i) => [t, SIGNALS[i][0]]))
   const tot = Object.fromEntries(Object.keys(out.waits).map((t) => [t, Object.values(out.self?.[t] ?? {}).reduce((x, y) => x + y, 0)]))
   const appNet = Object.entries(tot).some(([t, v]) => kOf[t] === "net" && v > 0)
-  const appWait = Object.entries(tot).reduce((s, [t, v]) => s + ((appNet && (kOf[t] === "db" || kOf[t] === "http")) || kOf[t] === "stream" ? 0 : v), 0)
+  const appWait = Object.entries(tot).reduce((s, [t, v]) => s + ((appNet && (kOf[t] === "db" || kOf[t] === "http")) || kOf[t] === "stream" || kOf[t] === "chan" ? 0 : v), 0)
   const fnWait = summed.filter((p) => p.sig.k !== "cpu").reduce((t, p) => t + p.total, 0)
   const cpuShare = cpu && out.cpuTotalNs.a ? cpu.total / out.cpuTotalNs.a : 0, waitShare = appWait ? Math.min(1, fnWait / appWait) : 0
   const file = fileOf(fn, per), lines = waits.flatMap((p) => p.f.lines.map(([l, v]) => ({ l, v, sig: p.sig }))).filter((x) => x.l && x.v >= total * 0.005 && file && !(goroot(file) && !stdGo(fn)))
@@ -658,7 +668,7 @@ async function fnPage(q) {
   // flame graph of the stacks through it
   h += `<details class="flame" id="fnflame"><summary>Flame graph: every path through it (${H((mainW ?? per[0]).sig.label)})</summary><div class="body"></div></details>`
   later.push(() => { const d = $("#fnflame"); d.addEventListener("toggle", async () => { if (!d.open || d.dataset.done) return; d.dataset.done = 1; const b = d.querySelector(".body"); b.innerHTML = `<div class="loading">Loading…</div>`; flameBox(b, { query: (mainW ?? per[0]).sig.query, fn }, { search: fn }) }) })
-  h += `<p class="small muted notsee">Measured: CPU (sampled every 1/19 s); every network call (TCP round trips, Go gRPC and HTTP calls, connects, DNS lookups, failed calls) with its latency bucket; disk flushes (fsync); the SDK's async calls; and, when the collector runs with -lock, -fileio and -runq, lock waits, file reads and writes, and waiting for a CPU. Not measured: sleeps, Go mutex and channel waits (Go parks the goroutine, not the thread), io_uring, and calls whose process lived only a few milliseconds.</p>`
+  h += `<p class="small muted notsee">Measured: CPU (sampled every 1/19 s); every network call (TCP round trips, Go gRPC and HTTP calls, connects, DNS lookups, failed calls) with its latency bucket; disk flushes (fsync); the SDK's async calls; and, when the collector runs with -lock, -fileio, -runq, -chan and -gc, lock waits (Go mutexes too), file reads and writes, waiting for a CPU, Go channel waits (shown, not added: idle workers wait on channels) and Go GC pauses. Not measured: sleeps, io_uring, and calls whose process lived only a few milliseconds.</p>`
   return h
 }
 

@@ -206,6 +206,9 @@ export const WAITS = [ // title, wait type, calls type, extra matcher
   ["Lock waits", "prioby_lock:lock_wait:nanoseconds:calls:count:delta", "prioby_lock:calls:count:calls:count:delta", ""],
   ["File reads and writes", "prioby_fileio:fileio_wait:nanoseconds:calls:count:delta", "prioby_fileio:calls:count:calls:count:delta", ""],
   ["Waiting for a CPU (run queue)", "prioby_runq:runq_wait:nanoseconds:calls:count:delta", "prioby_runq:calls:count:calls:count:delta", ""],
+  // Go only (-chan, -gc): channel waits include idle workers; GC pauses stop every goroutine (one frame per process)
+  ["Channel waits (Go)", "prioby_chan:chan_wait:nanoseconds:calls:count:delta", "prioby_chan:calls:count:calls:count:delta", ""],
+  ["GC pauses (Go)", "prioby_gc:gc_pause:nanoseconds:pauses:count:delta", "prioby_gc:pauses:count:pauses:count:delta", ""],
 ]
 export const SLOW = "prioby_slow:net_wait:nanoseconds:calls:count:delta" // the 5 slowest calls per process and window
 export const esc = (v) => v.replace(/["\\]/g, "\\$&")

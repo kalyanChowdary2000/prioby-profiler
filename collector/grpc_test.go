@@ -21,24 +21,63 @@ func TestListenPorts(t *testing.T) {
 	}
 }
 
-func TestRetOffsetsArm64(t *testing.T) {
+func TestScanCodeArm64(t *testing.T) {
 	code := []byte{
 		0xfd, 0x7b, 0xbf, 0xa9, // stp x29, x30, [sp, #-16]!
 		0xc0, 0x03, 0x5f, 0xd6, // ret
-		0x1f, 0x20, 0x03, 0xd5, // nop
+		0xfe, 0xff, 0xff, 0x97, // bl -8: 0x1000 (the target)
+		0x02, 0x00, 0x00, 0x94, // bl +8: elsewhere
 		0xc0, 0x03, 0x5f, 0xd6, // ret
 	}
-	got, err := retOffsets(elf.EM_AARCH64, code)
-	if err != nil || !reflect.DeepEqual(got, []uint64{4, 12}) {
-		t.Fatalf("retOffsets = %v, %v; want [4 12]", got, err)
+	rets, calls, after, err := scanCode(elf.EM_AARCH64, code, 0x1000, 0x1000)
+	if err != nil || !reflect.DeepEqual(rets, []uint64{4, 16}) || !reflect.DeepEqual(calls, []uint64{8}) || !reflect.DeepEqual(after, []uint64{12}) {
+		t.Fatalf("scanCode = %v %v %v, %v; want [4 16] [8] [12]", rets, calls, after, err)
 	}
 }
 
-func TestRetOffsetsAmd64(t *testing.T) {
-	code := []byte{0x48, 0x89, 0xe5, 0xc3, 0x90, 0xc3} // mov rbp, rsp; ret; nop; ret
-	got, err := retOffsets(elf.EM_X86_64, code)
-	if err != nil || !reflect.DeepEqual(got, []uint64{3, 5}) {
-		t.Fatalf("retOffsets = %v, %v; want [3 5]", got, err)
+func TestScanCodeAmd64(t *testing.T) {
+	code := []byte{
+		0x48, 0x89, 0xe5, // mov rbp, rsp
+		0xc3,                         // ret
+		0xe8, 0xf7, 0xff, 0xff, 0xff, // call -9: 0x1000 (the target)
+		0xe8, 0x00, 0x00, 0x00, 0x00, // call +0: elsewhere
+		0x90, 0xc3, // nop; ret
+	}
+	rets, calls, after, err := scanCode(elf.EM_X86_64, code, 0x1000, 0x1000)
+	if err != nil || !reflect.DeepEqual(rets, []uint64{3, 15}) || !reflect.DeepEqual(calls, []uint64{4}) || !reflect.DeepEqual(after, []uint64{9}) {
+		t.Fatalf("scanCode = %v %v %v, %v; want [3 15] [4] [9]", rets, calls, after, err)
+	}
+}
+
+// The test binary has the runtime's channel and GC functions: each is found with what is probed in it.
+func TestReadGoExeRuntime(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := readGoExe(self, goFuncsOf(kindMutex, kindChan, kindGC))
+	if err != nil || e == nil {
+		t.Fatalf("readGoExe = %v, %v", e, err)
+	}
+	n := map[int]int{}
+	for _, f := range e.funcs {
+		n[f.kind]++
+		if f.what == atPark && (len(f.parks) == 0 || len(f.parks) != len(f.resumes)) {
+			t.Errorf("kind %d: parks %v, resumes %v", f.kind, f.parks, f.resumes)
+		}
+	}
+	// chansend, chanrecv, selectgo; stop and start the world; internal/sync's Mutex and the two RWMutex ones (Go 1.24+)
+	if n[kindChan] != 3 || n[kindGC] != 2 || n[kindMutex] != 3 {
+		t.Fatalf("functions per kind %v, want chan 3, gc 2, mutex 3", n)
+	}
+}
+
+func TestUserWait(t *testing.T) {
+	if userWait([]frame{{Fn: "runtime.chanrecv"}, {Fn: "runtime.chanrecv1"}, {Fn: "runtime.ensureSigM.func1"}}) {
+		t.Error("a wait of the runtime's own goroutine counted")
+	}
+	if !userWait([]frame{{Fn: "runtime.selectgo"}, {Fn: "main.waitEither"}}) {
+		t.Error("the program's wait left out")
 	}
 }
 
@@ -49,12 +88,12 @@ func TestReadGoExe(t *testing.T) {
 		t.Fatal(err)
 	}
 	const fn = "github.com/kalyanChowdary2000/prioby-profiler/collector.listenPorts"
-	e, err := readGoExe(self, "main.listenPorts")
+	e, err := readGoExe(self, []goProbeFn{{fn: "main.listenPorts"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if e == nil { // go test names the package by its import path
-		if e, err = readGoExe(self, fn); err != nil || e == nil {
+		if e, err = readGoExe(self, []goProbeFn{{fn: fn}}); err != nil || e == nil {
 			t.Fatalf("listenPorts not found in %s: %v", self, err)
 		}
 	}
@@ -134,7 +173,7 @@ func main() { fmt.Println(reflect.ValueOf(work).Pointer()); work() }
 	if _, err := fmt.Fscan(out, &addr); err != nil {
 		t.Fatal(err)
 	}
-	e, err := readGoExe(dir+"/pie", "main.work")
+	e, err := readGoExe(dir+"/pie", []goProbeFn{{fn: "main.work"}})
 	if err != nil || e == nil || !e.pie {
 		t.Fatalf("readGoExe = %+v, %v; want a PIE with main.work", e, err)
 	}
@@ -159,6 +198,8 @@ func TestGoEntry(t *testing.T) {
 		want bool
 	}{
 		{elf.EM_AARCH64, []byte{0x90, 0x0b, 0x40, 0xf9, 0xf1, 0x43, 0x00, 0xd1}, true},                        // MOVD 16(R28), R16
+		{elf.EM_AARCH64, []byte{0x90, 0x0f, 0x40, 0xf9}, true},                                                // MOVD 24(R28), R16 (system stack)
+		{elf.EM_X86_64, []byte{0x49, 0x3b, 0x66, 0x18, 0x76, 0x20}, true},                                     // CMPQ SP, 0x18(R14)
 		{elf.EM_X86_64, []byte{0x4c, 0x8d, 0x64, 0x24, 0xf0, 0x4d, 0x3b, 0x66, 0x10}, true},                   // LEAQ -0x10(SP), R12; CMPQ R12, 0x10(R14)
 		{elf.EM_X86_64, []byte{0x4c, 0x8d, 0xa4, 0x24, 0xa8, 0xfe, 0xff, 0xff, 0x4d, 0x3b, 0x66, 0x10}, true}, // LEAQ -0x158(SP), R12; ...
 		{elf.EM_X86_64, []byte{0x49, 0x3b, 0x66, 0x10, 0x76, 0x20}, true},                                     // CMPQ SP, 0x10(R14)

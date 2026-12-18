@@ -56,7 +56,7 @@ type seriesKey struct {
 	Start     int64  // prioby_slow: start (unix ns) and duration of the one call in the series
 	Dur       uint64
 	Proto     string // calls timed per Go caller: grpc, grpc-stream, http; "" for TCP rounds
-	Op        string // prioby_fileio: read or write
+	Op        string // prioby_fileio: read or write; prioby_lock: futex or go-mutex (label agg.opLabel)
 }
 
 // leOf is the latency bucket of a duration: the smallest power of two nanoseconds at or above it,
@@ -102,11 +102,13 @@ type agg struct {
 	name       string // __name__ label, e.g. prioby_net
 	sampleType string // e.g. wait
 	unit       string // e.g. nanoseconds
+	count      string // the count's sample and period type: calls, or pauses (prioby_gc)
+	opLabel    string // the label of seriesKey.Op: op, or lock (prioby_lock)
 	data       map[seriesKey]map[string]*cell
 }
 
 func newAgg(name, sampleType, unit string) *agg {
-	return &agg{name: name, sampleType: sampleType, unit: unit, data: map[seriesKey]map[string]*cell{}}
+	return &agg{name: name, sampleType: sampleType, unit: unit, count: "calls", opLabel: "op", data: map[seriesKey]map[string]*cell{}}
 }
 
 func stackKey(fs []frame) string {
@@ -152,13 +154,13 @@ func (a *agg) flush(start time.Time, dur time.Duration) []series {
 
 	var out []series
 	for k, cells := range data {
-		st := []*profile.ValueType{{Type: a.sampleType, Unit: a.unit}, {Type: "calls", Unit: "count"}}
+		st := []*profile.ValueType{{Type: a.sampleType, Unit: a.unit}, {Type: a.count, Unit: "count"}}
 		if a.sampleType == "calls" { // prioby_calls: the value is the call count already
 			st = st[:1]
 		}
 		p := &profile.Profile{
 			SampleType:    st,
-			PeriodType:    &profile.ValueType{Type: "calls", Unit: "count"},
+			PeriodType:    &profile.ValueType{Type: a.count, Unit: "count"},
 			Period:        1,
 			TimeNanos:     start.UnixNano(),
 			DurationNanos: dur.Nanoseconds(),
@@ -223,7 +225,7 @@ func (a *agg) flush(start time.Time, dur time.Duration) []series {
 			labels["start"], labels["duration"] = fmt.Sprint(k.Start), fmt.Sprint(k.Dur)
 		}
 		if k.Op != "" {
-			labels["op"] = k.Op
+			labels[a.opLabel] = k.Op
 		}
 		out = append(out, series{labels: labels, prof: p})
 	}

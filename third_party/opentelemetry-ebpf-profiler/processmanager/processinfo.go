@@ -646,6 +646,10 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 	oldProcessContext := info.processContext
 	if updateProcessMeta {
 		oldProcessContext = processcontext.Info{}
+		// prioby: and so does the old image's libc. Kept, its TSD layout (Merge keeps the first) went to
+		// the new image's interpreters: every container's process is first seen as runc init, so a Python
+		// app started after the collector had no Python frames. The new libc's mappings are new (ASLR).
+		info.libcInfo = nil
 	}
 	var numInterpreters int
 	collectAnonymousMappings := false
