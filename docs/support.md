@@ -39,7 +39,7 @@ Measured in this repository's lab: one test app per language with known slow fun
 |---|---|---|---|---|---|
 | Go | named | named for gRPC (unary and stream receives) and `net/http` client requests (kernel 6.6+); other TCP: app only | named | — | Go's own pprof endpoint (stock Parca scrape) |
 | Rust | named (blocking and async) | named (blocking); app only (async) | named | — | the app's pprof endpoint, if it has one |
-| Java | named | app only by Prioby; named by the stock agent's off-CPU data | named | Java SDK: HTTP | Java SDK |
+| Java | named | app only by Prioby; named by the stock agent's off-CPU data (sampled: the app page's Off-CPU section) | named | Java SDK: HTTP | Java SDK |
 | .NET | named (blocking and async) | named | named | not needed | .NET SDK |
 | .NET, self-contained or single-file | named by Prioby (its profiler finds the runtime inside the app); the stock agent's CPU shows addresses | the same | the same | not needed | .NET SDK |
 | Python | named (blocking and asyncio) | named; gRPC (`grpcio`) only with the SDK | named | named without the SDK in the lab (asyncio); the SDK adds asyncpg, psycopg, aiohttp, httpx, grpcio | Python SDK |

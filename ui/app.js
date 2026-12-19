@@ -33,8 +33,8 @@ const table = (head, rows, empty = "No data in this time range.") => rows.length
 const OWN_CODE_HINT = `Rows are the functions with the most time, runtime and kernel frames included. Type a pattern in <b>Only functions matching</b> to keep your own code: <code>^main\\.</code> (Go), a package or class name (<code>shop</code>).`
 const MEMORY = [
   ["Node.js", "inuse_space", "bytes still alive, sampled about once per 32 KiB allocated"],
-  ["Python", "inuse_space", "bytes still alive of the objects allocated during 0.2 s of every 10 s"],
-  ["Ruby", "inuse_space", "bytes still alive of the objects allocated during 0.2 s of every 10 s; one frame per sample"],
+  ["Python", "window_inuse_space", "with PRIOBY_MEMORY=1 (off by default): bytes still alive of the objects allocated during 0.2 s of every 10 s; not the process's memory"],
+  ["Ruby", "window_inuse_space", "with PRIOBY_MEMORY=1 (off by default): bytes still alive of the objects allocated during 0.2 s of every 10 s, one frame per sample; not the process's memory"],
   ["Java", "alloc_space", "bytes allocated (the allocation rate), not what is still alive"],
   [".NET", "alloc_space", "bytes allocated (the allocation rate), not what is still alive"],
   ["Bun", "—", "no memory data: Bun has no sampling heap profiler"],
@@ -44,8 +44,12 @@ const TYPE_NAMES = {
   "prioby_net:net_wait": "Waits on the database and other services (Prioby)", "prioby_net:calls": "Network calls (Prioby)",
   "prioby_fsync:fsync_wait": "Disk flush waits (Prioby)", "prioby_fsync:calls": "Disk flushes (Prioby)",
   "prioby_calls:calls": "Function calls (Prioby -calls)", "prioby_async:async_wait": "Async waits (Prioby SDK)", "prioby_async:calls": "Async calls (Prioby SDK)",
-  "prioby_memory:inuse_space": "Live memory (Prioby SDK)", "prioby_memory:alloc_space": "Memory allocated (Prioby SDK)", "prioby_ping:wait": "Health check (ignore)", "prioby_ping:calls": "Health check (ignore)",
+  "prioby_memory:inuse_space": "Live memory (Prioby SDK)", "prioby_memory:window_inuse_space": "Memory, sampled 0.2 s windows (Prioby Python/Ruby SDK)", "prioby_memory:alloc_space": "Memory allocated (Prioby SDK)", "prioby_ping:wait": "Health check (ignore)", "prioby_ping:calls": "Health check (ignore)",
   "parca_agent:samples": "CPU (Parca agent)", "parca_agent:wallclock": "Off-CPU and on-CPU time (Parca agent)",
+  "prioby_cpu:samples": "JS CPU (Prioby Bun SDK)", "prioby_in:request_time": "Incoming requests: time (Prioby -in)", "prioby_in:requests": "Incoming requests (Prioby -in)",
+  "prioby_gc:gc_pause": "Go GC pauses (Prioby -gc)", "prioby_gc:pauses": "Go GC pause count (Prioby -gc)", "prioby_slow:net_wait": "Slowest single calls (Prioby)", "prioby_slow:calls": "Slowest single calls: count (Prioby)",
+  "prioby_lock:lock_wait": "Lock waits (Prioby -lock)", "prioby_lock:calls": "Lock wait count (Prioby -lock)", "prioby_fileio:fileio_wait": "File reads and writes (Prioby -fileio)", "prioby_fileio:calls": "File read and write count (Prioby -fileio)",
+  "prioby_runq:runq_wait": "Waiting for a CPU (Prioby -runq)", "prioby_runq:calls": "Run-queue wait count (Prioby -runq)", "prioby_chan:chan_wait": "Go channel waits (Prioby -chan)", "prioby_chan:calls": "Go channel wait count (Prioby -chan)",
   "fireweave_net:net_wait": "Network waits, old name (before 0.1.0)", "fireweave_net:calls": "Network calls, old name", "fireweave_fsync:fsync_wait": "Disk flush waits, old name", "fireweave_fsync:calls": "Disk flushes, old name",
 }
 const typeName = (t) => TYPE_NAMES[`${t.name}:${t.sampleType}`] ?? `${t.name} ${t.sampleType} (${t.sampleUnit})`
@@ -275,7 +279,7 @@ const LIVE_MS = 120e3 // data newer than this: the app is live
 // per-app figures from the /api/apps answer; d: range length in ms
 function figures(a, d, buckets) {
   const sec = d / 1000, slice = d / buckets
-  return { ...a, wait: a.netNs + a.fsyncNs, cpuPct: 100 * a.cpuNs / (d * 1e6), netRate: a.netCalls / sec, netPer: a.netCalls ? a.netNs / a.netCalls : null,
+  return { ...a, wait: a.netNs + a.fsyncNs, allocRate: a.allocBytes == null ? null : a.allocBytes / sec, cpuPct: 100 * a.cpuNs / (d * 1e6), netRate: a.netCalls / sec, netPer: a.netCalls ? a.netNs / a.netCalls : null,
     diskRate: a.fsyncCalls / sec, diskPer: a.fsyncCalls ? a.fsyncNs / a.fsyncCalls : null, live: Date.now() - a.last < LIVE_MS,
     // the last slice of the range is still filling: left out of the lines, the peaks and "now"
     series: Object.fromEntries(Object.entries({ cpu: a.spark.cpuNs.map((v) => 100 * v / (slice * 1e6)), net: a.spark.netCalls.map((v) => v / (slice / 1000)), disk: a.spark.fsyncCalls.map((v) => v / (slice / 1000)),
@@ -286,6 +290,13 @@ const cpuText = (p) => p >= 10 ? `${fmt(p, 0)}%` : `${fmt(p, 1)}%`
 const rate = (r) => r ? (r >= 10 ? `${fmt(r, 0)}/s` : `${fmt(r, 2)}/s`) : "—"
 const ms = (ns) => ns == null ? "—" : amount(ns, "nanoseconds")
 const bar = (v, max, text, color = "var(--accent)") => `<div class="barcell"><span>${text}</span><div class="track"><i style="--k:${color};width:${max ? Math.max(v ? 3 : 0, 100 * v / max).toFixed(1) : 0}%"></i></div></div>`
+// Memory is what each SDK can send (docs/sdk/README.md), labelled as what it is: Node.js its sampled live heap; Python
+// and Ruby the objects allocated during 0.2 s of every 10 s still alive (not the process's memory); Java and .NET the
+// allocation rate; Bun none
+const MEM_WHAT = { live: "Live heap from the Prioby SDK (Node.js: sampled, latest)", window: "Python/Ruby SDK: bytes still alive of the objects allocated during 0.2 s of every 10 s (latest); not the process's memory" }
+const noMem = (a) => a.runtime === "bun" ? "The Bun SDK sends no memory: Bun has no sampling heap profiler" : "Memory comes from the Prioby SDK: Node.js live heap; Python and Ruby a sampled window (PRIOBY_MEMORY=1); Java and .NET the allocation rate. Go: a pprof scrape, in Explore"
+const memCell = (a, max) => a.memBytes != null ? `<span title="${H(MEM_WHAT[a.memKind] ?? "")}">${bar(a.memBytes, max, amount(a.memBytes, "bytes") + (a.memKind === "window" ? " window" : ""), "var(--mem)")}</span>`
+  : a.allocRate != null ? `<span title="Java/.NET SDK: bytes allocated per second (the allocation rate), not what is still alive">${amount(a.allocRate, "bytes")}/s alloc</span>` : `<span class="muted" title="${H(noMem(a))}">—</span>`
 let appsState = { list: [], filter: "" }
 function appsTable() {
   const sort = localStorage.getItem("prioby.sort") || "cpu", dir = localStorage.getItem("prioby.dir") || (sort === "name" ? "asc" : "desc")
@@ -295,11 +306,11 @@ function appsTable() {
   const th = (k, t, n = true) => `<th class="sort${n ? " n" : ""}" data-sort="${k}"${k === sort ? ` aria-sort="${dir === "asc" ? "ascending" : "descending"}"` : ""} tabindex="0">${t}</th>`
   const f = appsState.filter.toLowerCase()
   const rows = list.map((a) => {
-    const link = href("app", { container: a.container, version: a.version })
+    const link = href("app", { container: a.container, version: a.version, ...(a.namespace ? { namespace: a.namespace } : {}) })
     return `<tr class="go" data-href="${link}" data-name="${H(a.container.toLowerCase())}"${f && !a.container.toLowerCase().includes(f) ? " hidden" : ""}>
-      <td><span class="dot${a.live ? " on" : ""}" title="${a.live ? "live: data in the last 2 minutes" : "no data in the last 2 minutes"}"></span><a href="${link}"><b>${H(a.container)}</b></a> ${a.version ? `<span class="tag">${H(a.version)}</span>` : ""}<span class="layers">${layer("L1")}${a.sdk ? layer("L3") : ""}</span></td>
+      <td><span class="dot${a.live ? " on" : ""}" title="${a.live ? "live: data in the last 2 minutes" : "no data in the last 2 minutes"}"></span>${a.namespace ? `<span class="muted small" title="Kubernetes namespace">${H(a.namespace)}/</span>` : ""}<a href="${link}"><b>${H(a.container)}</b></a> ${a.version ? `<span class="tag">${H(a.version)}</span>` : ""}<span class="layers">${layer("L1")}${a.sdk ? layer("L3") : ""}</span></td>
       <td class="n">${bar(a.cpuPct, mx.cpu, cpuText(a.cpuPct), "var(--cpu)")}</td>
-      <td class="n">${a.memBytes == null ? `<span class="muted" title="Memory comes from the Prioby SDK (Node.js, Python, Ruby, Java, .NET)">—</span>` : bar(a.memBytes, mx.mem, amount(a.memBytes, "bytes"), "var(--mem)")}</td>
+      <td class="n">${memCell(a, mx.mem)}</td>
       <td class="n">${rate(a.netRate)}</td><td class="n">${ms(a.netPer)}</td><td class="n">${rate(a.diskRate)}</td><td class="n">${ms(a.diskPer)}</td>
       <td class="n">${bar(a.wait, mx.wait, a.wait ? amount(a.wait, "nanoseconds") : "—", "var(--wait)")}</td>
       <td>${spark(a.series[act], KINDS[act][1], { w: 110, h: 26, title: `${KINDS[act][0]} over the range` })}</td>
@@ -325,6 +336,8 @@ const tile = ({ color, label, big, sub = "", link, jump, sparkline = "" }) => {
   const tag = link ? `a href="${link}"` : jump ? `button type="button" data-jump="${jump}"` : "div", end = link ? "a" : jump ? "button" : "div"
   return `<${tag} class="tile" style="--k:${color}"><span class="label">${label}</span>${big}<span class="sub">${sub}</span>${sparkline}</${end}>`
 }
+// where Parca's data starts, when that is well inside the range: before it there is no data, not no activity
+const dataNote = (out) => out.dataFrom && out.dataFrom - out.from > 0.05 * (out.to - out.from) ? `<p class="small muted">Parca holds data from ${clock(out.dataFrom)} only: earlier in this time range the charts are empty for want of data, not of activity (Parca keeps what its memory allows: docs/install.md).</p>` : ""
 const sum = (arrs) => arrs.length ? arrs[0].map((_, i) => arrs.reduce((t, a) => t + a[i], 0)) : []
 async function apps() {
   const out = await get("apps"), d = out.to - out.from
@@ -355,6 +368,7 @@ async function apps() {
     ${busiest ? tile({ color: "var(--disk)", label: "Busiest app", big: `<b class="fn">${H(busiest.container)}</b>`, sub: `${cpuText(busiest.cpuPct)} CPU · open it →`, link: href("app", { container: busiest.container, version: busiest.version }) }) : ""}</div>
     <div class="introbar"><h2 style="margin:0">Activity monitor</h2><button type="button" class="iconbtn" id="intro">${intro ? "Hide intro" : "Show getting started"}</button></div>
     <p class="lead">Every container on your hosts, one row per build. ${layer("L1")} the kernel measured it, no code change; ${layer("L3")} the app also sends SDK data (Node.js, Python, Ruby, Java, .NET: one line, docs/sdk). Sort by CPU, memory, network, disk or time waiting (or click any column), and click an app to see what it is doing.</p>
+    ${dataNote(out)}
     <div class="toolbar">${appsSeg()}<input id="appq" type="search" placeholder="Filter apps" aria-label="Filter apps by name" size="22" value="${H(appsState.filter)}">
     ${own ? `<label class="check"><input type="checkbox" id="own"${showOwn ? " checked" : ""}> Show Prioby's own containers (${own})</label>` : ""}</div>
     <div id="apptable">${appsTable()}</div>`
@@ -375,16 +389,18 @@ const SIGNALS = [ // key in out.waits order, label, color, source
 async function app(q) {
   const container = q.get("container"), version = q.get("version") ?? "", asked = q.get("match") // none: the server picks your code
   let out, all, match = asked ?? ""
-  const keep = { container, version, ...(asked != null ? { match: asked } : {}) }
-  try { [out, all] = await Promise.all([get("app", { container, version, match: asked ?? "auto", top: 40 }), get("apps"), loadConfig()]); match = asked ?? out.match ?? "" }
+  appNs = q.get("namespace") ?? ""
+  const keep = { container, version, ...(appNs ? { namespace: appNs } : {}), ...(asked != null ? { match: asked } : {}) }
+  try { [out, all] = await Promise.all([get("app", { container, version, namespace: appNs, match: asked ?? "auto", top: 40 }), get("apps"), loadConfig()]); match = asked ?? out.match ?? "" }
   catch (e) { return `<div class="crumb"><a href="#/apps">Apps</a> › ${H(container)}</div><h1>${H(container)}</h1><p class="err">${H(e.message)}</p>` }
-  const d = all.to - all.from, mine = all.apps.filter((a) => a.container === container)
+  const d = all.to - all.from, mine = all.apps.filter((a) => a.container === container && (!appNs || a.namespace === appNs))
   const versions = [...new Set([...mine.map((a) => a.version).filter(Boolean), ...(version ? [version] : [])])]
   const zero = () => Object.fromEntries(["cpuNs", "netNs", "netCalls", "fsyncNs", "fsyncCalls"].map((k) => [k, new Array(all.buckets).fill(0)]))
   // one record over the builds picked
   const A = figures(mine.filter((a) => !version || a.version === version).reduce((x, a) => ({ ...x, cpuNs: x.cpuNs + a.cpuNs, netNs: x.netNs + a.netNs, netCalls: x.netCalls + a.netCalls, fsyncNs: x.fsyncNs + a.fsyncNs, fsyncCalls: x.fsyncCalls + a.fsyncCalls,
     last: Math.max(x.last, a.last), memBytes: a.memBytes == null ? x.memBytes : (x.memBytes ?? 0) + a.memBytes, nodes: [...new Set([...x.nodes, ...a.nodes])],
-    spark: Object.fromEntries(Object.keys(x.spark).map((k) => [k, x.spark[k].map((v, i) => v + a.spark[k][i])])) }), { container, version, cpuNs: 0, netNs: 0, netCalls: 0, fsyncNs: 0, fsyncCalls: 0, last: 0, memBytes: null, nodes: [], spark: zero() }), d, all.buckets)
+    memKind: x.memKind ?? a.memKind, allocBytes: a.allocBytes == null ? x.allocBytes : (x.allocBytes ?? 0) + a.allocBytes, runtime: x.runtime ?? a.runtime, collector: x.collector || a.collector,
+    spark: Object.fromEntries(Object.keys(x.spark).map((k) => [k, x.spark[k].map((v, i) => v + a.spark[k][i])])) }), { container, version, cpuNs: 0, netNs: 0, netCalls: 0, fsyncNs: 0, fsyncCalls: 0, last: 0, memBytes: null, memKind: null, allocBytes: null, runtime: null, collector: false, nodes: [], spark: zero() }), d, all.buckets)
   const Q = out.queries, counted = out.cpu.some((r) => r.a.calls), keys = Object.keys(out.waits), KL = { ...KIND_LABEL, cpu: cpuLabel(out) }
   const waitsOf = (i) => out.waits[keys[i]] ?? []
   const sdkRows = waitsOf(2).length + waitsOf(3).length + waitsOf(4).length, mem = Object.entries(out.memory)
@@ -402,9 +418,11 @@ async function app(q) {
   else if (big) h += `<div class="answer"><span class="big" aria-hidden="true">🎯</span><div>Slowest function: <code>${H(big.fn)}</code> spent <b>${amount(big.a.ns, "nanoseconds")}</b> ${big.what}${big.a.calls ? ` over ${int(big.a.calls)} calls, <b>${perCall(big.a.ns, big.a.calls, "nanoseconds")} per call</b>` : ""}.</div></div>`
   const S = A.series, at = (i) => sliceTime(i, all.from, all.to, all.buckets), nowOf = (v) => v.at(-1) ?? 0
   h += `<div class="tiles">${tile({ color: "var(--cpu)", label: "CPU", big: `<b>${cpuText(A.cpuPct)}</b>`, sub: `average · now ${cpuText(nowOf(S.cpu))}`, sparkline: spark(S.cpu, "var(--cpu)", { w: 240, h: 34, title: "CPU over the range" }) })}
-    ${tile({ color: "var(--net)", label: "Network calls", big: `<b>${A.netCalls ? ms(A.netPer) : "none"}</b>`, sub: A.netCalls ? `per call · ${rate(A.netRate)} · ${int(A.netCalls)} calls` : "no database or service calls seen", sparkline: spark(S.net, "var(--net)", { w: 240, h: 34, title: "Network calls per second" }) })}
-    ${tile({ color: "var(--disk)", label: "Disk flushes", big: `<b>${A.fsyncCalls ? ms(A.diskPer) : "none"}</b>`, sub: A.fsyncCalls ? `per flush · ${rate(A.diskRate)} · ${int(A.fsyncCalls)} flushes` : "this app does not flush to disk", sparkline: spark(S.disk, "var(--disk)", { w: 240, h: 34, title: "Disk flushes per second" }) })}
-    ${tile({ color: "var(--mem)", label: "Memory in use", big: `<b>${A.memBytes == null ? "—" : amount(A.memBytes, "bytes")}</b>`, sub: A.memBytes == null ? "needs the Prioby SDK" : "latest, from the SDK" })}</div>`
+    ${tile({ color: "var(--net)", label: "Network calls", big: `<b>${A.netCalls ? ms(A.netPer) : "none"}</b>`, sub: A.netCalls ? `per call · ${rate(A.netRate)} · ${int(A.netCalls)} calls` : A.collector ? "no database or service calls seen" : "not measured: no Prioby collector on its host", sparkline: spark(S.net, "var(--net)", { w: 240, h: 34, title: "Network calls per second" }) })}
+    ${tile({ color: "var(--disk)", label: "Disk flushes", big: `<b>${A.fsyncCalls ? ms(A.diskPer) : "none"}</b>`, sub: A.fsyncCalls ? `per flush · ${rate(A.diskRate)} · ${int(A.fsyncCalls)} flushes` : A.collector ? "this app does not flush to disk" : "not measured: no Prioby collector on its host", sparkline: spark(S.disk, "var(--disk)", { w: 240, h: 34, title: "Disk flushes per second" }) })}
+    ${A.memBytes != null ? tile({ color: "var(--mem)", label: A.memKind === "live" ? "Live heap (sampled)" : "Memory, sampled window", big: `<b>${amount(A.memBytes, "bytes")}</b>`, sub: A.memKind === "live" ? "latest, from the Node.js SDK" : "alive of the objects allocated in 0.2 s of every 10 s: not the process's memory" })
+      : A.allocRate != null ? tile({ color: "var(--mem)", label: "Memory allocated", big: `<b>${amount(A.allocRate, "bytes")}/s</b>`, sub: "the allocation rate, from the SDK; not what is still alive" })
+      : tile({ color: "var(--mem)", label: "Memory", big: "<b>—</b>", sub: A.runtime === "bun" ? "the Bun SDK sends no memory" : "needs the Prioby SDK (Node.js, Python, Ruby, Java, .NET)" })}</div>`
   const peaks = [], avgOf = (v) => v.reduce((t, x) => t + x, 0) / v.length
   const pk = (color, title, values, fmtV, avgV) => { const [i, v] = peakOf(values); if (i >= 0 && v > 0) peaks.push(`<div class="peak" style="--k:${color}"><div class="h"><i></i>${title}</div><div class="v">${at(i)}</div><div class="s">${fmtV(v)}${avgV ? ` · ${fmt(v / avgV, 1)}× the average` : ""}</div></div>`) }
   pk("var(--cpu)", "Busiest CPU", S.cpu, (v) => `${cpuText(v)} CPU`, avgOf(S.cpu))
@@ -458,11 +476,13 @@ async function app(q) {
   later.push(() => loadLines(groups, rows))
   h += `<h2>Functions</h2><p class="lead">Each function once, with what it spent its time on: CPU, network (databases and services), disk flushes, SDK calls. Under a time: how many round trips, flushes or calls, × the time of one. A function's time includes the functions it calls; <b>Its own</b> is the part that is not in another function shown here. <b>Click a function to trace it</b>, or <b>open ↗</b> for its own page.</p>
     <div class="toolbar"><div class="seg" id="fkind" role="group" aria-label="Show"><button type="button" data-kind="" class="on">All <span class="c">${groups.length}</span></button>${kinds.map((k) => { const n = groups.filter((g) => g.by[k]).length; return `<button type="button" data-kind="${k}"${n ? ` title="Functions with ${H(KL[k])} time, most first"` : ` disabled title="${H(whyNone[k])}"`}>${KL[k]} <span class="c">${n}</span>${layer(layerOfKind(k))}</button>` }).join("")}<button type="button" data-kind="own" title="Functions by their own time, most first: where to look first">Its own</button></div>
-    ${out.roots.length ? `<span class="muted small">Code:</span>${[...out.roots.filter((r) => r.pattern === match), ...out.roots.filter((r) => r.pattern !== match)].slice(0, 4).map((r) => `<a class="chip${r.pattern === match ? " on" : ""}" href="${href("app", { container, version, match: r.pattern })}">${H(r.root)}</a>`).join("")}<a class="chip${match ? "" : " on"}" href="${href("app", { container, version, match: "" })}">all functions</a>` : ""}</div>` +
+    ${out.roots.length ? `<span class="muted small">Code:</span>${[...out.roots.filter((r) => r.pattern === match), ...out.roots.filter((r) => r.pattern !== match)].slice(0, 4).map((r) => `<a class="chip${r.pattern === match ? " on" : ""}" href="${href("app", { ...keep, match: r.pattern })}" title="${r.pattern === "own-files" ? "Functions in the app's own source files: not node_modules, site-packages, gems, the runtime or the standard library" : H(r.pattern)}">${H(r.root)}</a>`).join("")}<a class="chip${match ? "" : " on"}" href="${href("app", { ...keep, match: "" })}">all functions</a>` : ""}
+    <input type="search" id="fmatch" placeholder="Only functions matching (regex)" aria-label="Only functions matching" size="24" value="${H(asked ?? "")}"></div>` +
     `<div id="fns">` + table([["Function"], ["Load over time"], ...cols.map((k) => [`<span class="kind" style="--k:${colorOf[k]}"><i></i>${KL[k]}</span>`, "n"]), ...(rest.length ? [[`<span title="${H(rest.map((k) => KIND_LABEL[k]).join(", "))}">Other</span>`, "n"]] : []), ["<span title=\"Time in its own code and its own calls, not in the functions it calls\">Its own</span>", "n"], ["Time measured", "n"]],
       groups.map((g) => `<tr data-kinds="${[...Object.keys(g.by), ...(g.own ? ["own"] : [])].join(" ")}" data-total="${g.total}" data-own="${g.own}"${kinds.map((k) => g.by[k] ? ` data-${k}="${g.by[k].ns}"` : "").join("")}><td class="fn">${fnButton(g.fn, Q.cpu)} <a class="open" href="${fnHref(container, version, g.fn)}" title="Open its own page">open ↗</a></td><td id="${g.id}" class="ld"><span class="muted small">…</span></td>
         ${cols.map((k) => cell(g.by[k])).join("")}${rest.length ? otherCell(g) : ""}<td class="n">${g.own ? `${amount(g.own, "nanoseconds")}<div class="small muted">${pct(g.own / g.total)}</div>` : '<span class="muted">—</span>'}</td><td class="n"><b>${amount(g.total, "nanoseconds")}</b><div class="stack mini" style="width:${Math.max(4, 120 * g.total / max).toFixed(0)}px">${kinds.filter((k) => g.by[k] && !(g.by.net && (k === "db" || k === "http"))).map((k) => `<span style="--k:${colorOf[k]};flex:${g.by[k].ns}" title="${KL[k]}: ${amount(g.by[k].ns, "nanoseconds")}"></span>`).join("")}</div></td></tr>`), "No functions in this time range.") +
-    `<p class="small muted">— : none, or too little to be in that kind's top 40 (then not in its time measured either). Time measured adds up the kinds shown; the SDK's async database and HTTP calls are not added again when the network already timed them.</p></div>`
+    `<p class="small muted">— : none, or too little to be in that kind's top 40 (then not in its time measured either). Time measured adds up the kinds shown; the SDK's async database and HTTP calls are not added again when the network already timed them.</p>${unnamedNote(out)}</div>`
+  later.push(() => $("#fmatch")?.addEventListener("change", (e) => go("app", { ...keep, match: e.target.value.trim() })))
   // fn= in the link opens that function's trace
   if (q.get("fn")) later.push(() => [...document.querySelectorAll("#fns button.fnbtn")].find((b) => b.dataset.fn === q.get("fn"))?.click())
   // a kind: only the functions with that kind of time, most of it first; All: by time measured. Kept across Live refreshes.
@@ -488,9 +508,11 @@ async function app(q) {
   }
   for (const [type, m] of mem) {
     const qy = Q["memory " + type]
-    h += `<h2>Memory per function <span class="muted small">from the SDK</span></h2>` + rateChart(qy, m.live ? "Memory in use over time" : "Memory allocated over time") +
+    h += `<h2>Memory per function <span class="muted small">from the SDK</span></h2>` + rateChart(qy, type === "window_inuse_space" ? "Memory alive from the sampled 0.2 s windows, over time" : m.live ? "Memory in use over time" : "Memory allocated over time") +
       table([["Function"], ["Share of memory", "n"]], m.rows.map((r) => `<tr><td class="fn">${fnButton(r.fn, qy)}</td><td class="n">${bar(r.shareA, 1, pct(r.shareA), "var(--mem)")}</td></tr>`))
   }
+  if (out.offCpu) h += `<h2>Off-CPU time per function <span class="muted small">Parca agent, sampled</span></h2><p class="lead">Time threads of this app were off the CPU (waiting) under each function, from the Parca agent's off-CPU samples. The agent records ${pct(out.offCpu.threshold)} of off-CPU events, so each value is its samples × ${fmt(1 / out.offCpu.threshold, 0)}: an estimate, unlike the waits above, which are timed. Idle threads count too.</p>` +
+    table([["Function"], ["Off-CPU (estimated)", "n"]], out.offCpu.rows.map((r) => `<tr><td class="fn">${fnButton(r.fn, out.offCpu.query)}</td><td class="n">${amount(r.ns, "nanoseconds")}</td></tr>`))
   const flames = [[KL.cpu, Q.cpu, A.cpuNs], ["Network", Q[keys[0]], waitsOf(0).length], ["Disk", Q[keys[1]], waitsOf(1).length]].filter((f) => f[2])
   if (flames.length) h += `<h2>Flame graphs</h2><p class="lead">The full call paths: each box is a function, its width is its share of the time. Click a box to zoom in.</p>` + flames.map(([t, qy]) => flameToggle(qy, `Flame graph: ${t}`)).join("")
   return h
@@ -537,7 +559,15 @@ function signalsOf(out) {
   return [{ k: "cpu", label: cpuLabel(out), js: !!out.sides.a.jsCpu, color: "var(--cpu)", query: Q.cpu, callsQ: counted ? Q.calls : null, verb: "running on the CPU", unit: "calls" },
     ...SIGNALS.map(([k, , color], i) => ({ k, label: KIND_LABEL[k], color, query: Q[keys[i]], callsQ: Q[keys[i] + " calls"], verb: VERBS[k][0], unit: VERBS[k][1] })).filter((s) => s.query && (!knownTypes || knownTypes.has(s.query.split("{")[0])))]
 }
-const fnHref = (container, version, fn) => href("fn", { container, version, fn })
+let appNs = "" // the Kubernetes namespace of the app on screen ("": none)
+const fnHref = (container, version, fn) => href("fn", { container, version, fn, ...(appNs ? { namespace: appNs } : {}) })
+// What the function tables cannot show, per kind: time in stacks with no named frame (JIT code, a binary with no
+// symbols) and the collector's [not unwound] (on a busy host, a 10 s window in which none of a series' calls got its stack)
+function unnamedNote(out) {
+  const lines = Object.entries(out.unnamed ?? {}).map(([t, { a }]) => [t === "cpu" ? cpuLabel(out) : t, a]).filter(([, a]) => a.total && (a.unnamed + a.notUnwound) / a.total >= 0.05)
+    .map(([t, a]) => `${H(t)}: ${[a.unnamed && `${pct(a.unnamed / a.total)} of its ${amount(a.total, "nanoseconds")} in stacks with no named function`, a.notUnwound && `${pct(a.notUnwound / a.total)} not unwound (busy-host sampling)`].filter(Boolean).join(", ")}`)
+  return lines.length ? `<p class="small muted">Not in the rows above: ${lines.join("; ")}.</p>` : ""
+}
 // runs estimated from the steps: the call count most of its direct steps share (each within 5%); a function that
 // calls Postgres once and a service once per run has 2 round trips per run, and both steps count its runs
 function estimateRuns(parts) {
@@ -565,9 +595,10 @@ const slowTable = (calls, container, version) => table([["When"], ["Function"], 
 const median = (v) => { const s = [...v].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : null }
 async function fnPage(q) {
   const container = q.get("container"), version = q.get("version") ?? "", fn = q.get("fn")
+  appNs = q.get("namespace") ?? ""
   const crumb = `<div class="crumb"><a href="#/apps">Apps</a> › <a href="${href("app", { container, version })}">${H(container)}</a> › function</div><h1 class="mono fnh">${H(fn)}</h1>`
   let out
-  try { [out] = await Promise.all([get("app", { container, version, match: "auto", top: 1 }), loadConfig()]) } catch (e) { return crumb + `<p class="err">${H(e.message)}</p>` }
+  try { [out] = await Promise.all([get("app", { container, version, namespace: appNs, match: "auto", top: 1 }), loadConfig()]) } catch (e) { return crumb + `<p class="err">${H(e.message)}</p>` }
   const sigs = signalsOf(out), Q = out.queries
   appSignals = sigs
   // what it spent its time on, per signal (one merge each), and its exact runs when the collector counts them (-calls)
@@ -691,7 +722,7 @@ const parseQuery = (s) => { const m = /^([A-Za-z0-9_:]+)\{(.*)\}$/.exec(s ?? "")
 const buildQuery = (type, filters) => `${type}{${filters.filter(([l, , v]) => l && v !== "").map(([l, op, v]) => `${l}${op}"${v.replace(/["\\]/g, "\\$&")}"`).join(",")}}`
 async function explore(q) {
   const all = await types()
-  const visible = all.filter((t) => !/^(prioby|fireweave)_ping$/.test(t.name))
+  const visible = all.filter((t) => !/^(prioby|fireweave)_ping$/.test(t.name) && !(t.name === "prioby_cpu" && t.sampleType === "cpu")) // prioby_cpu's cpu type: the same data as its samples
   const parsed = parseQuery(q.get("query")) ?? { type: (all.find((t) => t.id.startsWith("prioby_net:net_wait")) ?? all[0])?.id, filters: [] }
   const type = all.find((t) => t.id === parsed.type)
   const by = q.get("by") ?? "", search = q.get("search") ?? "", view = q.get("view") ?? "flame"
@@ -813,10 +844,10 @@ async function comparePage(q) {
 async function sdk() {
   const { senders } = await get("sdk")
   const per = (k) => k?.calls ? amount(k.ns / k.calls, "nanoseconds") : "—"
-  return `<h1>SDK data</h1><p class="lead">Apps that run a Prioby SDK send what the kernel cannot see: async database and HTTP waits (the function that started the call, even after it returned) and memory per function. Open an app for its functions.</p>` +
-    table([["Service"], ["App (container)"], ["Process"], ["SDK"], ["Version"], ["DB calls", "n"], ["Per DB call", "n"], ["HTTP calls", "n"], ["Per HTTP call", "n"], ["Memory"], ["Last upload"]],
+  return `<h1>SDK data</h1><p class="lead">Apps that run a Prioby SDK send what the kernel cannot see: async database, HTTP and gRPC waits (the function that started the call, even after it returned), memory per function, and under Bun its JS CPU. Open an app for its functions.</p>` +
+    table([["Service"], ["App (container)"], ["Process"], ["SDK"], ["Version"], ["DB calls", "n"], ["Per DB call", "n"], ["HTTP calls", "n"], ["Per HTTP call", "n"], ["gRPC calls", "n"], ["Per gRPC call", "n"], ["JS CPU", "n"], ["Memory"], ["Last upload"]],
       senders.map((s) => `<tr><td>${H(s.service) || '<span class="muted">not set</span>'}</td><td>${s.container ? `<a href="${href("app", { container: s.container })}">${H(s.container)}</a>` : `<span class="muted">${H(s.container_id.slice(0, 12)) || "?"}</span>`}</td><td>${H(s.comm)}</td><td>${H(s.sdk_version)}</td><td>${H(s.version)}</td>` +
-        `<td class="n">${int(s.db.calls)}</td><td class="n">${per(s.db)}</td><td class="n">${int(s.http.calls)}</td><td class="n">${per(s.http)}</td><td>${H(s.memory.join(", ")) || "—"}</td><td>${ago(s.last)}</td></tr>`),
+        `<td class="n">${int(s.db.calls)}</td><td class="n">${per(s.db)}</td><td class="n">${int(s.http.calls)}</td><td class="n">${per(s.http)}</td><td class="n">${int(s.grpc?.calls ?? 0)}</td><td class="n">${per(s.grpc)}</td><td class="n">${s.jsCpuNs ? amount(s.jsCpuNs, "nanoseconds") : "—"}</td><td>${H(s.memory.join(", ")) || "—"}</td><td>${ago(s.last)}</td></tr>`),
       "No SDK data in this time range. An app sends it with PRIOBY_SDK_ENABLED=1 and one line at start-up (docs/sdk/README.md).") +
     `<h2>What "memory" means in each language</h2>` + table([["Language"], ["Profile"], ["What the number is"]], MEMORY.map((m) => `<tr><td>${m[0]}</td><td class="fn">${m[1]}</td><td>${m[2]}</td></tr>`)) +
     `<p class="muted small">"Still alive" answers what holds memory; "allocated" answers what makes the garbage collector work. Go and Rust memory comes from their own pprof endpoints, which Parca can collect: look at it in <a href="#/explore">Explore</a>.</p>`

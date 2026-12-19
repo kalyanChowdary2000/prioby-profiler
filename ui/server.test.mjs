@@ -4,19 +4,20 @@ import assert from "node:assert/strict"
 import { createServer } from "node:http"
 import { gzipSync } from "node:zlib"
 
-// minimal pprof encoder: one sample per entry, stack [fn, "main.handler"]
+// minimal pprof encoder: one sample per entry, stack [fn, root]; files: {fn: source file}
 const varint = (n) => { const b = []; do { let x = n % 128; n = Math.floor(n / 128); if (n) x |= 128; b.push(x) } while (n); return b }
 const field = (f, v) => typeof v === "number" ? [...varint(f * 8), ...varint(v)] : [...varint(f * 8 + 2), ...varint(v.length), ...v]
-function pprof(values) { // {fn: value}
-  const names = ["", "main.handler", ...Object.keys(values)], out = []
-  names.slice(1).forEach((_, i) => { out.push(...field(5, [...field(1, i + 1), ...field(2, i + 1)]), ...field(4, [...field(1, i + 1), ...field(4, field(1, i + 1))])) })
+function pprof(values, { root = "main.handler", files = {} } = {}) { // {fn: value}
+  const fns = [root, ...Object.keys(values)], names = ["", ...fns, ...Object.values(files)], out = []
+  fns.forEach((f, i) => { out.push(...field(5, [...field(1, i + 1), ...field(2, i + 1), ...(files[f] ? field(4, names.indexOf(files[f])) : [])]), ...field(4, [...field(1, i + 1), ...field(4, field(1, i + 1))])) })
   Object.values(values).forEach((v, i) => out.push(...field(2, [...field(1, [...varint(i + 2), ...varint(1)]), ...field(2, varint(v))])))
   names.forEach((s) => out.push(...field(6, [...Buffer.from(s)])))
   return gzipSync(Buffer.from(out)).toString("base64")
 }
 
 // shop 1.0 (container id aaa): 10 database calls of 30 ms; shop 2.0 (bbb): 10 of 45 ms. One host process without a container.
-// bun (ccc): a Bun app whose SDK sends JS CPU (prioby_cpu); the agent sees only kernel frames in it.
+// bun (ccc): a Bun app whose SDK sends JS CPU (prioby_cpu); the agent sees only kernel frames in it. shop 1.0 also
+// runs in Kubernetes namespace team-b (ddd); lonely runs on a host with no collector.
 const ID = { "1.0": "aaa", "2.0": "bbb" }
 function parca(path, q) {
   const query = q.get("query") ?? q.get("merge.query") ?? ""
@@ -38,14 +39,15 @@ function parca(path, q) {
   if (path === "/api/profiles/query_range") {
     const by = q.getAll("sumBy").join(",")
     if (by === "version") return { series: [series({ version: "1.0" }, 5), series({ version: "2.0" }, 9), series({}, 1)] }
-    if (query.startsWith("parca_agent") && query.endsWith("{}") && by === "container,version,node,container_id")
+    if (query.startsWith("parca_agent") && query.endsWith("{}") && by === "container,version,namespace,node,container_id")
       return { series: [series({ container: "shop", version: "1.0", node: "n1", container_id: "aaa" }, 2e9), series({ container: "shop", version: "2.0", node: "n1", container_id: "bbb" }, 1e9), series({ node: "n1" }, 5e9),
-        series({ container: "bun", node: "n1", container_id: "ccc" }, 1e9)] }
+        series({ container: "bun", node: "n1", container_id: "ccc" }, 1e9), series({ container: "shop", version: "1.0", namespace: "team-b", node: "n1", container_id: "ddd" }, 1e9),
+        series({ container: "lonely", node: "n2", container_id: "eee" }, 1e9)] }
     if (query.startsWith("parca_agent") && query.endsWith("{}")) return { series: [series({ node: "n1", container_id: "aaa", container: "shop" }, 1), series({ node: "n1", container_id: "ccc", container: "bun" }, 1)] }
     if (query.startsWith("parca_agent") && query.includes('container=~"^bun$"')) return { series: [series({ container_id: "ccc", container: "bun" }, 1)] }
     if (query.startsWith("parca_agent")) return { series: ids.map((v) => series({ container_id: ID[v], version: v, container: "shop" }, 1)) }
-    if (query.startsWith("prioby_net:net_wait") && by === "container,version") return { series: [series({ container: "shop", version: "1.0" }, 300e6)] }
-    if (query.startsWith("prioby_net:calls") && by === "container,version") return { series: [series({ container: "shop", version: "1.0" }, 10)] }
+    if (query.startsWith("prioby_net:net_wait") && /^container,version(,namespace)?$/.test(by)) return { series: [series({ container: "shop", version: "1.0" }, 300e6)] }
+    if (query.startsWith("prioby_net:calls") && /^container,version(,namespace)?$/.test(by)) return { series: [series({ container: "shop", version: "1.0" }, 10)] }
     if (by === "route,status,le") { // GET /orders/:id: 8 requests of 2-4 ms, 1 of 64-128 ms (a 500); POST /pay: 1 request
       const time = query.startsWith("prioby_in:request_time")
       return { series: [series({ route: "GET /orders/:id", status: "2xx", le: "4194304" }, time ? 24e6 : 8), series({ route: "GET /orders/:id", status: "5xx", le: "134217728" }, time ? 100e6 : 1), series({ route: "POST /pay", status: "2xx", le: "16777216" }, time ? 10e6 : 1)] }
@@ -61,12 +63,14 @@ function parca(path, q) {
     return { series: [] }
   }
   if (path === "/api/profiles/query") {
-    if (query.startsWith("prioby_cpu")) return { pprof: pprof(query.includes("ccc") ? { handleOrder: 6e8, priceOrder: 3e8 } : {}) }
+    if (query.startsWith("prioby_cpu")) return { pprof: query.includes("ccc") ? pprof({ handleOrder: 6e8, priceOrder: 3e8, map: 1e8 }, { root: "processTicksAndRejections", files: { handleOrder: "/app/src/app.ts", priceOrder: "/app/src/app.ts", map: "/app/node_modules/lodash/map.js" } }) : pprof({}) }
     if (query.startsWith("parca_agent") && query.includes('container=~"^bun$"')) return { pprof: pprof({ el0_svc: 2e9 }) }
     const v = ids[0]
     if (!v || /phase="connect"|proto="udp"|reply!=""|proto="grpc-stream"/.test(query)) return { pprof: pprof({}) } // no connects, DNS or failed calls in this shop
     if (query.startsWith("prioby_net:net_wait")) return { pprof: pprof({ "main.listProducts": (v === "1.0" ? 30e6 : 45e6) * 10 }) }
     if (query.startsWith("prioby_net:calls")) return { pprof: pprof({ "main.listProducts": 10 }) }
+    if (query.startsWith("prioby_in:request_time")) return { pprof: pprof({ "main.serveOrders": 900e6 }) } // a request, not a wait: never in hot
+    if (query.startsWith("prioby_in:requests")) return { pprof: pprof({ "main.serveOrders": 9 }) }
     if (query.startsWith("prioby_slow")) return { pprof: pprof({ "main.listProducts": 45e6 }) }
     if (query.startsWith("parca_agent")) return { pprof: pprof({ "main.scoreOrders": 1e9 }) }
     return { pprof: pprof({}) }
@@ -132,12 +136,16 @@ test("one function: its callers with their calls, and a point per slice of the r
 test("apps: one row per container and version, waits joined, host processes left out", async () => {
   const [s, { apps }] = await get("/api/apps?since=1h")
   assert.equal(s, 200)
-  assert.deepEqual(apps.map((a) => `${a.container}@${a.version}`), ["bun@", "shop@1.0", "shop@2.0"])
-  assert.equal(apps.shift().sdk, true) // a Bun app whose SDK sends only JS CPU: L3 too
+  assert.deepEqual(apps.map((a) => `${a.namespace}/${a.container}@${a.version}`), ["/bun@", "/lonely@", "/shop@1.0", "team-b/shop@1.0", "/shop@2.0"])
+  const bun = apps.shift(), lonely = apps.shift()
+  assert.equal(bun.sdk, true); assert.equal(bun.runtime, "bun") // a Bun app whose SDK sends only JS CPU: L3 too
+  assert.equal(lonely.collector, false); assert.equal(lonely.netNs, null) // no collector on its host: not measured, not 0
+  assert.equal(apps.splice(1, 1)[0].namespace, "team-b") // the same container name in another namespace is its own app
   assert.equal(apps[0].netCalls, 10); assert.equal(apps[0].netNs, 300e6); assert.deepEqual(apps[0].nodes, ["n1"])
   // activity over the range for the sparklines, the same totals; live memory from the SDK, by container id
   assert.equal(apps[0].spark.cpuNs.reduce((a, b) => a + b), 2e9); assert.equal(apps[0].spark.netCalls.reduce((a, b) => a + b), 10)
-  assert.equal(apps[0].memBytes, 1024); assert.equal(apps[1].memBytes, null)
+  assert.equal(apps[0].memBytes, 1024); assert.equal(apps[0].memKind, "live"); assert.equal(apps[0].runtime, "node"); assert.equal(apps[1].memBytes, null)
+  assert.equal(apps[0].collector, true); assert.equal(apps[1].netCalls, 0)
   assert.equal(apps[0].sdk, true); assert.equal(apps[1].sdk, false) // the L3 badge
 })
 
@@ -164,8 +172,8 @@ test("one Bun app: CPU per function from the SDK's JS CPU, and its function page
   const [s, out] = await get("/api/app?container=bun&match=")
   assert.equal(s, 200); assert.equal(out.sides.a.jsCpu, true)
   assert.equal(out.queries.cpu, 'prioby_cpu:samples:count:cpu:nanoseconds:delta{container_id=~"ccc"}')
-  assert.deepEqual(out.cpu.map((r) => [r.fn, r.a.ns]), [["main.handler", 9e8], ["handleOrder", 6e8], ["priceOrder", 3e8]])
-  assert.ok(!out.cpu.some((r) => r.fn === "el0_svc")); assert.equal(out.cpuTotalNs.a, 9e8)
+  assert.deepEqual(out.cpu.map((r) => [r.fn, r.a.ns]), [["processTicksAndRejections", 1e9], ["handleOrder", 6e8], ["priceOrder", 3e8], ["map (lodash/map.js)", 1e8]]) // a generic name keyed with its file
+  assert.ok(!out.cpu.some((r) => r.fn === "el0_svc")); assert.equal(out.cpuTotalNs.a, 1e9)
   const [, f] = await get(`/api/function?query=${enc(out.queries.cpu)}&fn=handleOrder&slices=4`)
   assert.equal(f.total, 6e8)
 })
@@ -177,6 +185,27 @@ test("one app, match=auto: Go's package main is picked; namespaces listed for on
   assert.deepEqual(out.roots.map((r) => r.root), ["main"])
   const [, all] = await get("/api/app?container=shop&version=1.0&match=")
   assert.equal(all.match, null)
+})
+
+test("match=auto with no namespace in the names: the app's own source files, not packages or the runtime", async () => {
+  const [, out] = await get("/api/app?container=bun&match=auto")
+  assert.equal(out.match, "own-files"); assert.equal(out.roots[0].root, "your files")
+  assert.deepEqual(out.cpu.map((r) => r.fn), ["handleOrder", "priceOrder"])
+  assert.equal(out.self.cpu.handleOrder, 6e8)
+})
+
+test("hot: waits of the app's own code only, never the time of incoming requests", async () => {
+  const [, out] = await get("/api/app?container=shop&version=1.0&match=auto")
+  assert.equal(out.waits["Incoming requests"][0].fn, "main.serveOrders") // shown in its own table
+  assert.deepEqual(out.hot.map((h) => h.kind), ["Waits on the database and other services (network)"])
+})
+
+test("patterns are bounded: long, nested-quantifier and back-reference patterns are refused; ranges at most 7 days", async () => {
+  for (const m of ["a".repeat(201), "(a+)+$", "(\\w*)*x", "(a)\\1"]) assert.equal((await get(`/api/app?container=shop&match=${enc(m)}`))[0], 400, m)
+  assert.equal((await get(`/api/flame?query=${enc(NETQ + "{}")}&hide=${enc("(x+)+")}`))[0], 400)
+  assert.equal((await get("/api/apps?since=8d"))[0], 400)
+  assert.equal((await get(`/api/apps?from=1&to=${8 * 864e5}`))[0], 400)
+  assert.equal((await get("/api/apps?since=7d"))[0], 200)
 })
 
 test("compare: the gate names the function that got slower", async () => {
@@ -191,6 +220,7 @@ test("SDK senders, joined to their container", async () => {
   const [, { senders }] = await get("/api/sdk")
   assert.deepEqual(senders.map((s) => s.container), ["bun", "shop"]) // bun: its SDK sends only JS CPU
   assert.equal(senders[1].db.calls, 4); assert.deepEqual(senders[1].memory, ["inuse_space"]); assert.deepEqual(senders[0].memory, [])
+  assert.equal(senders[0].jsCpuNs, 9e8); assert.deepEqual(senders[1].grpc, { calls: 0, ns: 0 })
 })
 
 test("hosts: each collector's /status, an unreachable one as an error, and Parca's last data per node", async () => {

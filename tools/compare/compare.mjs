@@ -21,7 +21,8 @@
 //   --parca       Parca server (default http://localhost:7070); env PRIOBY_TOKEN is sent as a bearer token
 //   --out         folder for the markdown and JSON reports (default results)
 //   --fail-over N exit 1 if a function's time per call, or its share of the app's CPU, rose by more than N%
-//                 (for a CI/CD gate; rows with fewer than 10 calls on a side are not judged)
+//                 (for a CI/CD gate; rows with fewer than 10 calls on a side are not judged, nor gRPC stream and
+//                 Go channel waits, which include idle time). The collector's [not unwound] placeholder is never a row.
 // Needs the agent's relabel rules (deploy/parca-agent.yaml) that add container, container_id and version.
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
@@ -43,6 +44,20 @@ function fields(b) {
   return out
 }
 const ints = (w, v) => { if (w === 0) return [v]; const r = []; for (let i = 0; i < v.length;) { let x; [x, i] = varint(v, i); r.push(x) } return r }
+
+// JavaScriptCore (Bun) shows an async function twice in a row, the function and its resume (handleOrder:8 >
+// handleOrder:10): a JavaScript frame like the one under it (same name and file; an anonymous one also the same line)
+// is dropped, unless a third follows (real recursion: fib > fib > fib stays).
+// shortcut: a real JavaScript recursion exactly 2 deep shows as one frame; key on JSC's frame kind if the SDK ever sends it
+const JS = /\.[cm]?[jt]sx?$/
+const twin = (a, b) => !!a && !!b && a.fn === b.fn && a.file === b.file && JS.test(a.file) && (a.line === b.line || !/anonymous/.test(a.fn))
+const collapse = (fs) => fs.filter((f, i) => !(twin(fs[i - 1], f) && !twin(fs[i - 2], fs[i - 1]) && !twin(f, fs[i + 1])))
+// names this generic say nothing alone (JavaScript's <anonymous>, Python's <lambda>, execute, then): keyed with the end
+// of their file, "<anonymous> (http/request-id.ts)", so unrelated functions do not merge into one row
+const GENERIC = /^(?:<anonymous>|\(anonymous\)|anonymous|<lambda>|<module>|<listcomp>|<genexpr>|<dictcomp>|execute|run|call|apply|then|emit|map|next|handler|callback|wrapper|inner|__call__|default)$/
+const keyed = (f) => GENERIC.test(f.fn) && f.file ? { ...f, fn: `${f.fn} (${f.file.split("/").slice(-2).join("/")})` } : f
+// the collector's placeholders for a wait with no stack, not functions (docs/numbers.md)
+export const MARKER = /^\[(?:not unwound|counted elsewhere)\]$/
 
 // Every sample with its stack, leaf first: one frame per line of each location (inlined functions included),
 // with its source file and line. A location the server could not name becomes its address.
@@ -75,23 +90,25 @@ export function parseProfile(gz) {
     const named = loc.lines.slice().reverse().map(([fid, line]) => { const [n, f] = funcs.get(fid) ?? [0, 0]; return strings[n] ? { fn: strings[n], file: strings[f] ?? "", line } : null }).filter(Boolean)
     return named.length ? named : [{ fn: `0x${loc.address.toString(16)}`, file: "", line: 0, address: true }]
   }
-  return samples.map((s) => ({ value: s.value, frames: s.locs.flatMap(frames) }))
+  return samples.map((s) => ({ value: s.value, frames: collapse(s.locs.flatMap(frames)).map(keyed) }))
 }
 
 // Per function: the value of the samples whose stack holds it, each sample once (inlined functions included: every
 // line of a location counts). Also the profile total.
 // skipKernel: Prioby's wait stacks start (leaf first) with kernel frames, named but with no file and no address;
 // they are never the app's code, so they are left out (a stack with nothing else keeps them).
+// unnamed: the value of the samples with no named frame (only addresses: JIT code, a binary with no symbols)
 export function fnTotals(gz, { skipKernel = false } = {}) {
   const fns = {}, files = {}
-  let total = 0
+  let total = 0, unnamed = 0
   for (const s of parseProfile(gz)) {
     total += s.value
     const names = new Set(), i = skipKernel ? s.frames.findIndex((f) => f.file || f.address) : 0
     for (const fr of i > 0 ? s.frames.slice(i) : s.frames) if (!fr.address) { names.add(fr.fn); if (fr.file) files[fr.fn] = fr.file }
     for (const n of names) fns[n] = (fns[n] ?? 0) + s.value
+    if (!names.size) unnamed += s.value
   }
-  return { total, fns, files }
+  return { total, fns, files, unnamed }
 }
 
 // The flame graph: a tree from the root, children merged by function name, each node with its total, its own
@@ -145,18 +162,29 @@ export function neighbours(samples, fn) {
 
 // --- Parca HTTP query API ---
 const iso = (ms) => new Date(ms).toISOString()
-// A client for one Parca server (the Prioby UI uses this too).
-export function parcaClient(server = "http://localhost:7070", token = process.env.PRIOBY_TOKEN) {
+// the step of a series over a range: about 150 points, at least the collector's 10 s
+export const stepOf = ([from, to]) => Math.max(10, Math.ceil((to - from) / 150e3 / 10) * 10)
+// A client for one Parca server (the Prioby UI uses this too). At most `max` queries at a time; signal(): the
+// AbortSignal of the request a query is for (the UI's: the browser went away), or none.
+export function parcaClient(server = "http://localhost:7070", token = process.env.PRIOBY_TOKEN, { max = 16, signal = () => null } = {}) {
   const base = (/^https?:\/\//.test(server) ? server : `http://${server}`).replace(/\/$/, "")
+  let active = 0
+  const waiting = []
   async function get(path, params = {}) {
     const q = new URLSearchParams()
     for (const [k, v] of Object.entries(params)) for (const x of [v].flat()) q.append(k, x)
     const headers = token ? { Authorization: `Bearer ${token}` } : {}
-    const r = await fetch(`${base}/api${path}?${q}`, { headers, signal: AbortSignal.timeout(120000) })
-    const body = await r.json().catch(() => ({}))
-    if (r.ok) return body
-    if (/no data found|no profiles|not found/i.test(body.message ?? "")) return null
-    throw new Error(`${path}: ${r.status} ${body.message ?? ""}`)
+    const s = signal(), sig = s ? AbortSignal.any([s, AbortSignal.timeout(120000)]) : AbortSignal.timeout(120000)
+    if (active < max) active++
+    else await new Promise((r) => waiting.push(r)) // the slot is handed over by the query that ends
+    try {
+      sig.throwIfAborted()
+      const r = await fetch(`${base}/api${path}?${q}`, { headers, signal: sig })
+      const body = await r.json().catch(() => ({}))
+      if (r.ok) return body
+      if (/no data found|no profiles|not found/i.test(body.message ?? "")) return null
+      throw new Error(`${path}: ${r.status} ${body.message ?? ""}`)
+    } finally { const next = waiting.shift(); if (next) next(); else active-- }
   }
   return {
     get,
@@ -170,7 +198,7 @@ export function parcaClient(server = "http://localhost:7070", token = process.en
       return r?.pprof ? Buffer.from(r.pprof, "base64") : null
     },
     // series of one query, summed by the given labels: [{labels: {name: value}, total, last (ms)}]
-    async series(query, [from, to], sumBy, step = "10s") {
+    async series(query, [from, to], sumBy, step = `${stepOf([from, to])}s`) {
       const r = await get("/profiles/query_range", { query, start: iso(from), end: iso(to), step, sumBy })
       return (r?.series ?? []).map((s) => ({
         labels: Object.fromEntries((s.labelset?.labels ?? []).map((l) => [l.name, l.value])),
@@ -219,10 +247,10 @@ export const SLOW = "prioby_slow:net_wait:nanoseconds:calls:count:delta" // the 
 export const esc = (v) => v.replace(/["\\]/g, "\\$&")
 export const typeQuery = (t) => `${t.name}:${t.sampleType}:${t.sampleUnit}:${t.periodType}:${t.periodUnit}${t.delta ? ":delta" : ""}`
 
-// One side: what Parca holds for one app (container regex, optional version) in a time range.
+// One side: what Parca holds for one app (container regex, optional version and Kubernetes namespace) in a time range.
 // Without CPU profiles for it, only the side's description comes back (no containerIds).
-export async function collect(p, container, version, range) {
-  const agentSel = `{container=~"${esc(container)}"${version != null ? `,version="${esc(version)}"` : ""}}`
+export async function collect(p, container, version, range, namespace = null) {
+  const agentSel = `{container=~"${esc(container)}"${version != null ? `,version="${esc(version)}"` : ""}${namespace ? `,namespace="${esc(namespace)}"` : ""}}`
   const l = await p.labelValues(CPU + agentSel, range, ["container_id", "version", "container"])
   const side = { from: iso(range[0]), to: iso(range[1]), version: version ?? null, versions: l.version, containers: l.container, containerIds: l.container_id }
   if (!side.containerIds.length) return { side }
@@ -233,7 +261,7 @@ export async function collect(p, container, version, range) {
   if (all.some((t) => t.name === "prioby_cpu")) queries.jsCpu = JS_CPU + idSel()
   for (const [title, waitT, callsT, extra] of WAITS) { queries[title] = waitT + idSel(extra); queries[title + " calls"] = callsT + idSel(extra) }
   for (const t of types) queries["memory " + t.sampleType] = typeQuery(t) + idSel()
-  const got = Object.fromEntries(await Promise.all(Object.entries(queries).map(async ([k, q]) => [k, await p.profile(q, range, { skipKernel: /^prioby_(net|fsync):/.test(q) })])))
+  const got = Object.fromEntries(await Promise.all(Object.entries(queries).map(async ([k, q]) => [k, await p.profile(q, range, { skipKernel: /^prioby_(net|fsync|lock|fileio|runq|chan|gc|in):/.test(q) })])))
   side.jsCpu = got.jsCpu?.total > 0
   const agent = { cpu: got.cpu, query: queries.cpu } // for compare() when only one side has JS CPU
   if (side.jsCpu) queries.cpu = queries.jsCpu
@@ -246,11 +274,16 @@ export async function collect(p, container, version, range) {
   }
 }
 
+// kinds whose time includes idle time (a stream or a worker waiting for work): shown, never judged by the gate
+export const IDLE = new Set(["Waiting for gRPC stream messages", "Channel waits (Go)"])
 // Per-function rows of side A against side B, and the gate (failOver: percent, or null for none).
+// match: a regular expression, or any object with test(name, file) (the UI's own-files scope).
+// Rows leave out the collector's placeholders (MARKER); unnamed has, per kind, what the rows cannot show: the time in
+// stacks with no named frame and in placeholders.
 export function compare(A, B, { fns, match, top = 15, failOver = null } = {}) {
   // JS CPU on one side only (an SDK build against one without): both sides on the agent's CPU, the one measure they share
   if (!!A.side.jsCpu !== !!B.side.jsCpu) for (const X of [A, B]) if (X.agent) { X.cpu = X.agent.cpu; X.queries.cpu = X.agent.query; X.side.jsCpu = false }
-  const choose = (a, b) => fns ?? [...new Set([...Object.keys(a.fns), ...Object.keys(b.fns)])].filter((f) => !match || match.test(f)).sort((x, y) => Math.max(a.fns[y] ?? 0, b.fns[y] ?? 0) - Math.max(a.fns[x] ?? 0, b.fns[x] ?? 0)).slice(0, top)
+  const choose = (a, b) => fns ?? [...new Set([...Object.keys(a.fns), ...Object.keys(b.fns)])].filter((f) => !MARKER.test(f) && (!match || match.test(f, a.files?.[f] ?? b.files?.[f] ?? ""))).sort((x, y) => Math.max(a.fns[y] ?? 0, b.fns[y] ?? 0) - Math.max(a.fns[x] ?? 0, b.fns[x] ?? 0)).slice(0, top)
   const out = { sides: { a: A.side, b: B.side }, cpu: [], waits: {}, memory: {}, cpuTotalNs: { a: A.cpu.total, b: B.cpu.total }, regressions: [] }
   const cpu = { a: A.cpu, b: B.cpu }, calls = { a: A.calls, b: B.calls }
   for (const fn of choose(cpu.a, cpu.b)) {
@@ -268,6 +301,8 @@ export function compare(A, B, { fns, match, top = 15, failOver = null } = {}) {
     }
     out.waits[title] = rows
   }
+  const cover = (t) => ({ total: t.total, unnamed: t.unnamed ?? 0, notUnwound: Object.entries(t.fns).reduce((s, [f, v]) => s + (MARKER.test(f) ? v : 0), 0) })
+  out.unnamed = { cpu: { a: cover(A.cpu), b: cover(B.cpu) }, ...Object.fromEntries(WAITS.map(([t]) => [t, { a: cover(A.waits[t].wait), b: cover(B.waits[t].wait) }])) }
   const none = { total: 0, fns: {} }
   for (const type of new Set([...Object.keys(A.memory), ...Object.keys(B.memory)])) {
     const m = { a: A.memory[type]?.prof ?? none, b: B.memory[type]?.prof ?? none }
@@ -282,7 +317,7 @@ export function compare(A, B, { fns, match, top = 15, failOver = null } = {}) {
       else if (!(r.a.calls && r.b.calls) && r.a.share >= 0.01 && rose(r.a.share, r.b.share)) out.regressions.push(`${r.fn}: share of the app's CPU ${(100 * r.a.share).toFixed(1)}% → ${(100 * r.b.share).toFixed(1)}%`)
     }
     for (const [title, rows] of Object.entries(out.waits)) for (const r of rows)
-      if (r.a.calls >= 10 && r.b.calls >= 10 && rose(r.a.nsPerCall, r.b.nsPerCall)) out.regressions.push(`${r.fn}: ${title.toLowerCase()} ${(r.a.nsPerCall / 1e6).toFixed(2)} → ${(r.b.nsPerCall / 1e6).toFixed(2)} ms per call`)
+      if (!IDLE.has(title) && r.a.calls >= 10 && r.b.calls >= 10 && rose(r.a.nsPerCall, r.b.nsPerCall)) out.regressions.push(`${r.fn}: ${title.toLowerCase()} ${(r.a.nsPerCall / 1e6).toFixed(2)} → ${(r.b.nsPerCall / 1e6).toFixed(2)} ms per call`)
   }
   return out
 }
@@ -343,7 +378,7 @@ async function main() {
   const empty = Object.entries(out.waits).filter(([, r]) => !r.length).map(([t]) => t.toLowerCase())
   if (empty.length) md.push("", `No data in either side: ${empty.join("; ")}.`)
   for (const [type, { live, rows }] of Object.entries(out.memory))
-    md.push("", live ? "## Live memory (SDK), share per function" : `## Memory allocated (SDK, ${type})`, "",
+    md.push("", type === "window_inuse_space" ? "## Memory from sampled 0.2 s windows (Python/Ruby SDK), share per function" : live ? "## Live memory (SDK), share per function" : `## Memory allocated (SDK, ${type})`, "",
       live ? "| function | share of live memory (A → B) |" : "| function | MiB allocated (A → B) | share (A → B) |", live ? "|---|---|" : "|---|---|---|",
       ...rows.map((r) => live ? `| ${r.fn} | ${arrow(r.shareA, r.shareB, pct)} |` : `| ${r.fn} | ${arrow(r.a, r.b, (v) => (v / 2 ** 20).toFixed(1))} | ${arrow(r.shareA, r.shareB, pct)} |`))
   if (failOver != null) md.push("", `## Gate: more than ${failOver}% worse`, "", out.regressions.length ? out.regressions.map((r) => `- ${r}`).join("\n") : "Nothing rose by more than that.")

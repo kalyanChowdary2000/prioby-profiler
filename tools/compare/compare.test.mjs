@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { gzipSync } from "node:zlib"
-import { fnTotals, parseProfile, flameTree, neighbours, collect, compare, CPU, JS_CPU } from "./compare.mjs"
+import { fnTotals, parseProfile, flameTree, neighbours, collect, compare, CPU, JS_CPU, WAITS } from "./compare.mjs"
 
 // minimal protobuf encoder for the test profile
 const varint = (n) => { const b = []; do { let x = n % 128; n = Math.floor(n / 128); if (n) x |= 128; b.push(x) } while (n); return b }
@@ -103,4 +103,48 @@ test("collect: a Bun app's JS CPU from the SDK replaces the agent's per function
   const mixed = compare(X, Y, { failOver: 20 })
   assert.equal(mixed.sides.a.jsCpu, false); assert.equal(X.queries.cpu, `${CPU}{container=~"^app$"}`)
   assert.deepEqual(mixed.cpuTotalNs, { a: 100, b: 100 }); assert.deepEqual(mixed.cpu.map((r) => [r.fn, r.a.share, r.b.share]), [["el0_svc", 1, 1]])
+})
+
+// a profile from stacks written root first: [[[name, file, line], ...], value]; a frame [address] has no name
+function profileOf(stacks) {
+  const strs = [""], id = (x) => (strs.indexOf(x) + 1 || strs.push(x)) - 1, out = []
+  let n = 0
+  for (const [stack, v] of stacks) {
+    const locs = stack.map(([name, file = "", line = 0]) => {
+      const l = ++n
+      if (typeof name === "number") out.push(field(4, msg(field(1, l), field(3, name))))
+      else out.push(field(5, msg(field(1, l), field(2, id(name)), ...(file ? [field(4, id(file))] : []))), field(4, msg(field(1, l), field(4, msg(field(1, l), field(2, line))))))
+      return l
+    })
+    out.push(sample(locs.reverse(), v))
+  }
+  return Buffer.from(msg(...out, ...strs.map((x) => field(6, str(x)))))
+}
+
+test("Bun's doubled async frames are merged, real recursion kept; generic names keyed with their file", () => {
+  const b = profileOf([
+    [[["handleOrder", "/w/app.ts", 8], ["handleOrder", "/w/app.ts", 10], ["chargePayment", "/w/app.ts", 7], ["chargePayment", "/w/app.ts", 7]], 5],
+    [[["handleOrder", "/w/app.ts", 8], ["fib", "/w/app.ts", 6], ["fib", "/w/app.ts", 6], ["fib", "/w/app.ts", 6]], 3],
+    [[["<anonymous>", "/app/src/http/request-id.ts", 4], ["<anonymous>", "/app/src/http/request-id.ts", 9]], 2], // two closures
+    [[["<anonymous>", "/app/node_modules/drizzle/session.js", 3]], 1],
+    [[["main.run", "main.go", 3], ["main.run", "main.go", 3]], 1], // Go: never merged
+  ])
+  const names = parseProfile(b).map((s) => s.frames.map((f) => f.fn).reverse().join(" > "))
+  assert.deepEqual(names, ["handleOrder > chargePayment", "handleOrder > fib > fib > fib", "<anonymous> (http/request-id.ts) > <anonymous> (http/request-id.ts)", "<anonymous> (drizzle/session.js)", "main.run > main.run"])
+  assert.deepEqual(parseProfile(b)[0].frames.map((f) => f.line), [7, 10]) // the inner frame's line stays: where it waits
+  assert.equal(fnTotals(b).fns["<anonymous> (drizzle/session.js)"], 1)
+})
+
+test("compare: placeholders and unnamed stacks are reported apart, not ranked; idle kinds never gated", () => {
+  const net = profileOf([[[["main.get", "main.go"], ["[not unwound]"]], 30], [[[0x10], [0x20]], 60], [[["main.get", "main.go"]], 10]])
+  const side = (k) => {
+    const w = fnTotals(net), c = { total: 0, fns: { "main.get": 20, "[not unwound]": 20 } }, none = { total: 0, fns: {} }
+    const slow = { total: 1e9 * k, fns: { "main.wait": 1e9 * k } }, slowCalls = { total: 20, fns: { "main.wait": 20 } }
+    return { side: { jsCpu: false }, cpu: none, calls: none, memory: {}, waits: Object.fromEntries(WAITS.map(([t], i) => [t, i === 0 ? { wait: w, calls: c } : t.startsWith("Waiting for gRPC stream") ? { wait: slow, calls: slowCalls } : { wait: none, calls: none }])) }
+  }
+  const out = compare(side(1), side(3), { failOver: 20 })
+  const title = WAITS[0][0]
+  assert.deepEqual(out.waits[title].map((r) => r.fn), ["main.get"])
+  assert.deepEqual(out.unnamed[title].a, { total: 100, unnamed: 60, notUnwound: 30 })
+  assert.deepEqual(out.regressions, []) // the stream wait tripled: idle time, not judged
 })

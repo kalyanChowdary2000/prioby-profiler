@@ -109,7 +109,7 @@ This runs the stock Parca agent, the Prioby collector and the Prioby page, alrea
 | Ruby | 4 of 5 · missed CPU | 1 of 5 · missed database, network, disk write, memory | 0 of 5 | 0 of 5 |
 | Bun | 2 of 5 · missed disk write, CPU, memory | 0 of 5 | 0 of 5 | 0 of 5 |
 
-What "Prioby" means in these tables: a full Prioby install. The Prioby collector finds the waits (database, network, disk). CPU comes from the stock Parca agent that Prioby runs alongside, so Prioby's CPU score is Parca's; that agent's off-CPU data also finds the async Rust network call, which the collector times only per app. Memory, and async calls in Node.js, Bun and Java, come from the optional [Prioby SDK](docs/sdk/README.md) loaded into the app. Parca, Coroot and Prioby need no change to the app; Pyroscope needs its library added to each app.
+What "Prioby" means in these tables: a full Prioby install. The Prioby collector finds the waits (database, network, disk). CPU comes from the stock Parca agent that Prioby runs alongside, so Prioby's CPU score is Parca's; that agent's off-CPU data (sampled; the app page's Off-CPU section scales it back by its threshold) also finds the async Rust network call, which the collector times only per app. Memory, and async calls in Node.js, Bun and Java, come from the optional [Prioby SDK](docs/sdk/README.md) loaded into the app. Parca, Coroot and Prioby need no change to the app; Pyroscope needs its library added to each app.
 
 **How much of the real wait time each tool put on the right function** (Prioby and stock Parca, measured in the same run; "app only" means the waits were counted and timed for the app, but not tied to a function):
 
@@ -147,7 +147,7 @@ Measured in this repository's lab ([compared with other tools](#compared-with-ot
 | | Named by prioby | Per app only (count and time per port, no function) |
 |---|---|---|
 | Database wait | Java, .NET (blocking + async), Go, Python (+ asyncio), Rust (blocking + async), Ruby | Node, Bun |
-| Network wait | .NET, Python, Rust (blocking), Ruby | Java and Go (Java is named by the stock agent's off-CPU data), Node, Bun, real async Rust |
+| Network wait | .NET, Python, Rust (blocking), Ruby | Java and Go (Java: the stock agent's off-CPU data, sampled, in the app page's Off-CPU section), Node, Bun, real async Rust |
 | Disk (fsync) | Java, .NET, Go, Python, Node, Rust, Ruby; exact call counts in all 8 | Bun (counts only) |
 
 - Kernel: Linux ≥ 5.10 with BTF; tested on 7.0. Architecture: arm64 tested; x86_64 builds, not yet run. `prioby -check` reports what a host supports ([support](docs/support.md)).

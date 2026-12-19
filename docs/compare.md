@@ -56,7 +56,7 @@ After a canary or staging run has had real traffic for a while:
 node compare.mjs --parca "$PARCA" --container shop --a version="$OLD" --b version="$NEW" --since 2h --match 'shop' --fail-over 25
 ```
 
-It exits 1, and lists the functions, when a function's time per call (CPU or wait) or its share of the app's CPU rose by more than 25%. Rows with fewer than 10 calls on a side are not judged. Pick the threshold above your normal noise: in the lab, disk flush times moved by about 20% between two runs of the same code, so a 20% gate flagged an unchanged `fsync` function. Exit code 2 means the command could not run (no data for a side, bad options).
+It exits 1, and lists the functions, when a function's time per call (CPU or wait) or its share of the app's CPU rose by more than 25%. Rows with fewer than 10 calls on a side are not judged, and neither are gRPC stream waits and Go channel waits: their time includes idle time, so it moves with traffic, not with code. The collector's `[not unwound]` placeholder (a busy host's calls with no stack, [numbers.md](numbers.md)) is never a row. Pick the threshold above your normal noise: in the lab, disk flush times moved by about 20% between two runs of the same code, so a 20% gate flagged an unchanged `fsync` function. Exit code 2 means the command could not run (no data for a side, bad options).
 
 ## 5. A pull request comment (GitHub Actions)
 

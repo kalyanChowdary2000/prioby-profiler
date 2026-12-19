@@ -78,6 +78,7 @@ services:
     environment:
       PARCA: http://${PARCA:-parca:7070}
       PRIOBY_STATUS: prioby:9464
+      OFF_CPU: ${OFF_CPU:-0.1} # the agent's --off-cpu-threshold above: the page scales its off-CPU samples by 1/OFF_CPU
       PRIOBY_TOKEN: ${PRIOBY_TOKEN:-}
       UI_USER: ${UI_USER:-} # a login for the page (basic auth); without it and UI_TOKEN the page is open
       UI_PASSWORD: ${UI_PASSWORD:-}
