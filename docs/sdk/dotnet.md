@@ -10,7 +10,7 @@ sh sdk/dotnet/build.sh   # builds sdk/dotnet/build/ in a .NET SDK container and 
 
 The build folder (about 15 MB) holds `Prioby.dll`, its three MIT dependencies (`Microsoft.Diagnostics.NETCore.Client` and `Microsoft.Diagnostics.Tracing.TraceEvent` from Microsoft, and the .NET libraries they use; `Lib.Harmony` (`0Harmony.dll`) for `PRIOBY_COUNT`), `LICENSE` and `THIRD-PARTY-NOTICES.txt`. Ship the whole folder: the dependencies are loaded from the folder of `Prioby.dll`; the app's own dependencies are not changed.
 
-From a registry, once the release workflow has published it: `dotnet add package Prioby --version 0.1.0` puts `Prioby.dll` and its dependencies into the app's build output; set `DOTNET_STARTUP_HOOKS` to the full path of `Prioby.dll` there (not yet tested from nuget.org).
+From a registry, once the release workflow has published it: `dotnet add package Prioby --version 1.1.0` puts `Prioby.dll` and its dependencies into the app's build output; set `DOTNET_STARTUP_HOOKS` to the full path of `Prioby.dll` there (not yet tested from nuget.org).
 
 ## Turn it on
 
@@ -32,7 +32,7 @@ ENTRYPOINT ["dotnet", "Shop.dll"]
 Look for this line in the app's log:
 
 ```
-prioby: sdk 0.1.0 on, sending to http://parca:7070; hooks: none (the collector names .NET waits); memory: on
+prioby: sdk 1.1.0 on, sending to http://parca:7070; hooks: none (the collector names .NET waits); memory: on
 ```
 
 - Needs the runtime's diagnostics channel: do not set `DOTNET_EnableDiagnostics=0`.

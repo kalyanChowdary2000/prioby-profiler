@@ -38,7 +38,7 @@ CMD ["prioby-run", "-m", "gunicorn", "-w", "4", "-b", "0.0.0.0:8000", "app:app"]
 Look for this line in the app's log:
 
 ```
-prioby: sdk 0.1.0 on, sending to http://parca:7070; hooks: asyncpg, psycopg, aiohttp, httpx, redis; memory: off
+prioby: sdk 1.1.0 on, sending to http://parca:7070; hooks: asyncpg, psycopg, aiohttp, httpx, redis; memory: off
 ```
 
 ## What it hooks

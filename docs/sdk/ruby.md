@@ -30,7 +30,7 @@ CMD ["bundle", "exec", "puma", "-w", "2"]
 Look for this line in the app's log:
 
 ```
-prioby: sdk 0.1.0 on, sending to http://parca:7070; hooks: pg, net-http; memory: off
+prioby: sdk 1.1.0 on, sending to http://parca:7070; hooks: pg, net-http; memory: off
 ```
 
 ## What it hooks

@@ -1,0 +1,46 @@
+# promtool test rules prioby-alerts.test.yaml: each alert fires on the case it is for, and not on a healthy collector.
+rule_files: [prioby-alerts.yaml]
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - { series: 'up{job="prioby", instance="down:9464"}', values: "0x10" }
+      - { series: 'up{job="prioby", instance="ok:9464"}', values: "1x10" }
+      - { series: 'prioby_pending_windows{job="prioby", instance="down:9464"}', values: "3x10" }
+      - { series: 'prioby_pending_windows{job="prioby", instance="ok:9464"}', values: "0x10" }
+      - { series: 'prioby_windows_dropped_total{job="prioby", instance="down:9464"}', values: "0 0 0 0 0 0 2 4 6 8 10" }
+      - { series: 'prioby_windows_dropped_total{job="prioby", instance="ok:9464"}', values: "0x10" }
+    alert_rule_test:
+      - alertname: PriobyCollectorDown
+        eval_time: 10m
+        exp_alerts:
+          - exp_labels: { severity: warning, job: prioby, instance: "down:9464" }
+            exp_annotations:
+              summary: "Prioby collector down:9464 is not answering on its metrics port"
+              description: "No waits are recorded on that host. docker logs prioby / kubectl -n parca logs ds/prioby; prioby -check lists what the host lacks."
+      - alertname: PriobyParcaUnreachable
+        eval_time: 10m
+        exp_alerts:
+          - exp_labels: { severity: warning, job: prioby, instance: "down:9464" }
+            exp_annotations:
+              summary: "Prioby on down:9464 cannot write to Parca (3 windows waiting)"
+              description: "The collector keeps 30 windows (5 minutes at -flush 10s), then drops the oldest. Check Parca, the network and PRIOBY_TOKEN."
+      - alertname: PriobyWindowsDropped
+        eval_time: 10m
+        exp_alerts:
+          - exp_labels: { severity: warning, job: prioby, instance: "down:9464" }
+            exp_annotations:
+              summary: "Prioby on down:9464 dropped data: Parca was unreachable for more than 30 windows"
+              description: "Those windows' waits are lost. See PriobyParcaUnreachable."
+  - interval: 1m
+    input_series:
+      - { series: 'prioby_last_write_timestamp_seconds{job="prioby", instance="idle:9464"}', values: "0x80" }
+      - { series: 'prioby_last_write_timestamp_seconds{job="prioby", instance="busy:9464"}', values: "0+60x80" }
+    alert_rule_test:
+      - alertname: PriobyNoWrites
+        eval_time: 80m
+        exp_alerts:
+          - exp_labels: { severity: info, job: prioby, instance: "idle:9464" }
+            exp_annotations:
+              summary: "Prioby on idle:9464 has written nothing for an hour"
+              description: "Normal on an idle host (nothing waited). On a busy one, its probes see nothing: check its log for 'probe ... attached' and the Health page."

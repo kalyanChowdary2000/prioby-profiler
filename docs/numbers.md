@@ -24,6 +24,8 @@ Every type starts with `prioby_`. Collectors built before 0.1.0 wrote the first 
 
 ## Exact totals, sampled stacks
 
+Since 2026-12-19. The accuracy tables in the [README](../README.md#compared-with-other-tools) were measured before this change (2026-12-14 to 2026-12-17), with every stack walked; they have not been re-measured yet.
+
 Prioby times every network round, every `fsync`, every incoming request, every Go call and wait and, with their flags, every lock wait, file read and write and run-queue wait. Every count and every summed time per process, port, kind, route and latency bucket is exact. Its numbers are totals: 1,000 database queries of 30 ms each show as about 30 s, and the `calls` value shows 1,000. Divide the two for the time per call (the compare script does this).
 
 The stacks are sampled, like the Parca agent's CPU samples, so the cost stays bounded however busy the apps are. Each kind of event (network rounds, connects, DNS, incoming requests, lock waits, file I/O, run-queue waits, and each kind of Go call and wait) may walk about 2 stacks per second per CPU; the collector adjusts each kind's rate every second to stay near that. On a quiet host every event still gets its stack.

@@ -1,0 +1,44 @@
+# The --profile parca server with TLS, a bearer token and storage that survives restarts, for a Parca that other hosts
+# send to (docs/install.md#protect-parca). Add it after compose.yml on the host that runs that server:
+#   PARCA_TOKEN=<a long random token> PROXY_NAME=<this host's DNS name or IP> \
+#     docker compose -f deploy/compose.yml -f deploy/compose.parca-secure.yml --profile parca up -d
+# Parca's own port is no longer published: this host's agent, collector and page reach it on the Compose network, without
+# the token. Everything else goes through the proxy, https://PROXY_NAME:7443, with `Authorization: Bearer <PARCA_TOKEN>`:
+# other hosts' collectors (PARCA_SCHEME=https PARCA=PROXY_NAME:7443 PRIOBY_TOKEN=...), their agents (gRPC passes through)
+# and compare.mjs. Tested 2026-12-19 (docs/install.md#protect-parca): no token 401, a token write and a read 200, gRPC
+# reaches Parca, profiles kept across a Parca restart.
+# Settings: PARCA_TOKEN (required), PROXY_NAME (default localhost), PROXY_PORT (7443), PROXY_BIND (0.0.0.0),
+# PROXY_TLS (default "internal": Caddy's own CA, its root at /data/caddy/pki/authorities/local/root.crt in the proxy
+# container; or "/certs/cert.pem /certs/key.pem" with your certificate mounted at /certs).
+services:
+  parca:
+    ports: !reset []
+    # Persistence: blocks in /data (object_storage in parca.yaml, ./data from Parca's working directory /), the WAL and
+    # index under /data/storage. No retention by age in v0.30.1: the volume grows until you delete old data.
+    command: [/parca, --http-address=:7070, --config-path=/etc/parca/parca.yaml, "--storage-active-memory=${PARCA_MEMORY:-536870912}",
+      --enable-persistence, --storage-enable-wal, --storage-path=/data/storage]
+    volumes: [parca-data:/data]
+    depends_on: { parca-data: { condition: service_completed_successfully } }
+
+  parca-data: # the volume belongs to root; Parca runs as nobody
+    profiles: [parca]
+    image: busybox:1.37
+    command: [chown, "65534:65534", /data]
+    volumes: [parca-data:/data]
+
+  proxy:
+    profiles: [parca]
+    image: caddy:2.10.2
+    environment:
+      PARCA_TOKEN: ${PARCA_TOKEN:?set PARCA_TOKEN to a long random token}
+      PROXY_NAME: ${PROXY_NAME:-localhost}
+      PROXY_TLS: ${PROXY_TLS:-internal}
+    ports: ["${PROXY_BIND:-0.0.0.0}:${PROXY_PORT:-7443}:7443"]
+    volumes:
+      - ./parca-proxy.Caddyfile:/etc/caddy/Caddyfile:ro
+      - proxy-data:/data # its certificates
+    restart: unless-stopped
+
+volumes:
+  parca-data:
+  proxy-data:

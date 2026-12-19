@@ -1,6 +1,6 @@
 'use strict'
 // Prioby SDK for Node (docs/sdk/spec.md).
-// Load with `node --require @prioby/sdk app.js`, or `bun --preload @prioby/sdk app.ts` (memory: heap total only under Bun). Does nothing unless PRIOBY_SDK_ENABLED=1.
+// Load with `node --require prioby app.js`, or `bun --preload prioby app.ts` (memory: heap total only under Bun). Does nothing unless PRIOBY_SDK_ENABLED=1.
 // Reports prioby_async: for each async DB (pg, mysql2, ioredis, node-redis 5, mongodb; under Bun also Bun.sql, postgres.js,
 // Bun.redis), HTTP (fetch, undici.request, http/https.request) or unary gRPC (@grpc/grpc-js) call, the stack of the function that STARTED
 // it and the time until it completed, sent to Parca's WriteRaw like the collector does. DB calls also carry a bounded
@@ -10,7 +10,7 @@
 // Under Bun, also prioby_cpu: JS CPU by stack from JSC's sampling profiler (bun:jsc) at 19 Hz, as eBPF cannot name JSC frames.
 // Never stops the app: every failure of the SDK is caught and logged (at most once a minute).
 // shortcut: no gRPC streams or Prisma; PRIOBY_COUNT reaches top-level function declarations only.
-const VERSION = '0.1.0'
+const VERSION = '1.1.0'
 const OPS_MAX = 50 // operation labels per process (cardinality)
 const JSC_US = 52632 // Bun: JSC sampler interval, 19 Hz like Parca's agent
 // any value but 0 or false turns it on (Bun 1.3.14); without it FTL-inlined functions are credited to their caller
@@ -575,7 +575,7 @@ if (require.main === module && process.versions.bun) { // self-check under Bun: 
   fs.rmSync(dir, { recursive: true })
   assert.ok(r.status === 0 && r.stdout.includes('app ok'), `app stopped: ${r.status} ${r.stderr}`)
   assert.ok(r.stdout.includes('unhandled kept'), 'an unhandled fetch rejection was swallowed')
-  assert.match(r.stderr, /^prioby: sdk 0\.1\.0 on, sending to http:\/\/127\.0\.0\.1:1; hooks: fetch, http, https; memory: on$/m)
+  assert.match(r.stderr, /^prioby: sdk 1\.1\.0 on, sending to http:\/\/127\.0\.0\.1:1; hooks: fetch, http, https; memory: on$/m)
   assert.match(r.stderr, /prioby: writeraw: /)
   const bad = require('node:child_process').spawnSync(process.execPath, ['--require', __filename, '-e', 'setTimeout(() => {}, 300)'], { encoding: 'utf8',
     env: { ...process.env, PRIOBY_SDK_ENABLED: '1', PRIOBY_SERVER: 'http://127.0.0.1:1', PRIOBY_FLUSH: 'x' } })

@@ -20,7 +20,7 @@ namespace Prioby;
 
 public static class Sdk
 {
-    public const string Version = "0.1.0"; // also in Prioby.csproj
+    public const string Version = "1.1.0"; // also in Prioby.csproj
     static readonly object Lock = new();
     static Dictionary<string, (List<string> Frames, long Bytes)> alloc = new();
     static Dictionary<string, (List<string> Frames, long Ns, long Calls)> calls = new(); // PRIOBY_COUNT, per stack

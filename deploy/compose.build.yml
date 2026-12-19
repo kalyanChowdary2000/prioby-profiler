@@ -1,10 +1,12 @@
 # Build the collector and the page from this repository instead of pulling the published images: for development and
 # the end-to-end test. Add it after compose.yml, from the repository:
-#   docker compose -f deploy/compose.yml -f deploy/compose.build.yml --profile parca up -d --build
+#   PRIOBY_VERSION=$(git describe --tags --always --dirty) docker compose -f deploy/compose.yml -f deploy/compose.build.yml --profile parca up -d --build
+# PRIOBY_VERSION is the version the collector reports (/status, -version, the Health page) and the UI image's label;
+# without it they say "dev". Bug reports from such a build: include it (SUPPORT.md).
 services:
   prioby:
-    build: { context: .., dockerfile: collector/Dockerfile }
+    build: { context: .., dockerfile: collector/Dockerfile, args: { VERSION: "${PRIOBY_VERSION:-dev}" } }
     image: prioby:local
   ui:
-    build: { context: .., dockerfile: ui/Dockerfile }
+    build: { context: .., dockerfile: ui/Dockerfile, args: { VERSION: "${PRIOBY_VERSION:-dev}" } }
     image: prioby-ui:local

@@ -1,8 +1,9 @@
 # Push a tag vX.Y.Z: builds and pushes the multi-arch collector and UI images to ghcr.io (with SBOM and provenance),
 # publishes the SDKs to their registries (jobs at the end), signs the images with cosign (keyless, GitHub OIDC), and creates the GitHub release from that version's CHANGELOG.md section.
-#   git tag v1.0.0 && git push origin v1.0.0
+# Before the tag (CONTRIBUTING.md#releases): sh scripts/bump-version.sh X.Y.Z, date the '## vX.Y.Z' CHANGELOG.md heading, commit.
+#   git tag vX.Y.Z && git push origin vX.Y.Z
 # Verify an image:
-#   cosign verify ghcr.io/kalyanchowdary2000/prioby:v1.0.0 \
+#   cosign verify ghcr.io/kalyanchowdary2000/prioby:v1.1.0 \
 #     --certificate-identity-regexp '^https://github.com/kalyanChowdary2000/prioby-profiler/' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 name: Release
@@ -18,7 +19,23 @@ env:
   UI_IMAGE: ghcr.io/kalyanchowdary2000/prioby-ui
 
 jobs:
+  # Every other job waits for this one: a tag whose pins or SDK versions were not bumped publishes nothing.
+  versions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: VERSION, every pin and every SDK version are the tag
+        run: sh scripts/bump-version.sh --check "$GITHUB_REF_NAME"
+      - name: The CHANGELOG.md section is dated
+        run: grep -q "^## $GITHUB_REF_NAME — [0-9]" CHANGELOG.md || { echo "::error::CHANGELOG.md needs '## $GITHUB_REF_NAME — YYYY-MM-DD'"; exit 1; }
+
   image:
+    needs: versions
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -48,7 +65,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # shortcut: a pre-release tag (v0.2.0-rc1) also moves :latest; split the tags when pre-releases start.
+      # A pre-release tag (v1.2.0-rc1) does not move :latest and makes a GitHub pre-release.
+      - id: pre
+        run: case "$GITHUB_REF_NAME" in *-*) echo "release=false" >> "$GITHUB_OUTPUT" ;; *) echo "release=true" >> "$GITHUB_OUTPUT" ;; esac
+
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -64,7 +84,7 @@ jobs:
           tags: |
             ${{ env.IMAGE }}:${{ github.ref_name }}
             ${{ env.IMAGE }}:${{ github.sha }}
-            ${{ env.IMAGE }}:latest
+            ${{ steps.pre.outputs.release == 'true' && format('{0}:latest', env.IMAGE) || '' }}
 
       - id: ui
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -81,7 +101,7 @@ jobs:
           tags: |
             ${{ env.UI_IMAGE }}:${{ github.ref_name }}
             ${{ env.UI_IMAGE }}:${{ github.sha }}
-            ${{ env.UI_IMAGE }}:latest
+            ${{ steps.pre.outputs.release == 'true' && format('{0}:latest', env.UI_IMAGE) || '' }}
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign the images (keyless)
@@ -92,16 +112,33 @@ jobs:
           cosign sign --yes "$IMAGE@$DIGEST"
           cosign sign --yes "$UI_IMAGE@$UI_DIGEST"
 
+      # The static collector binaries (the image's build stage, cached), for hosts without Docker (deploy/systemd).
+      - name: Collector binaries
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 --target binary --build-arg VERSION="$GITHUB_REF_NAME" \
+            --build-arg REVISION="$GITHUB_SHA" -f collector/Dockerfile --output "type=local,dest=$RUNNER_TEMP/bin" .
+          mkdir -p "$RUNNER_TEMP/assets"
+          for a in amd64 arm64; do cp "$RUNNER_TEMP/bin/linux_$a/prioby" "$RUNNER_TEMP/assets/prioby-linux-$a"; done
+          helm package deploy/helm/prioby -d "$RUNNER_TEMP/assets"
+          cp deploy/compose.yml deploy/parca-agent.yaml deploy/parca.yaml deploy/kubernetes/*.yaml deploy/systemd/prioby.service \
+            deploy/prometheus/prioby-alerts.yaml "$RUNNER_TEMP/assets/"
+          (cd "$RUNNER_TEMP/assets" && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        # The Compose install files are attached, so a user can download them without the repository (docs/install.md).
-        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" deploy/compose.yml deploy/parca-agent.yaml deploy/parca.yaml
+          PRE: ${{ steps.pre.outputs.release == 'true' && '--latest' || '--prerelease' }}
+        # Install files are attached, so a user can install without the repository: Compose (docs/install.md),
+        # Kubernetes manifests and the Helm chart (docs/kubernetes.md), the binaries and systemd unit (docs/systemd.md).
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag "$PRE" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP"/assets/*
 
-  # The SDKs, one job per registry, each at the version in its own package file (0.1.0; the image tag does not
-  # set it). A version already on a registry is skipped, so a later image tag does not fail these jobs. A job whose
-  # registry is not set up yet fails alone: set it up, then "Re-run failed jobs" on the release run.
+  # The SDKs, one job per registry, each at the version in its package file, which the versions job has checked is
+  # the tag's. A version already on a registry fails the job on the run's first attempt: that registry holds other
+  # content under this version (a tag pushed again, or versions not bumped). On a re-run (attempt > 1) it is skipped,
+  # since the first attempt may have published it. A job whose registry is not set up yet fails alone: set it up, then
+  # "Re-run failed jobs" on the release run.
+  # shortcut: a re-run trusts that the existing version is this run's; compare checksums if re-runs become common.
   # One-time setup by the owner (workflow file: release.yml, repository kalyanChowdary2000/prioby-profiler):
   #   npm:       first publish needs a granular token in secret NPM_TOKEN (npm trusted publishing is set on an existing
   #              package); then add the trusted publisher on npmjs.com and delete the secret.
@@ -112,6 +149,7 @@ jobs:
   #              secrets CENTRAL_USER and CENTRAL_PASS (a Central Portal user token), MAVEN_GPG_KEY (armored private key,
   #              its public key on keys.openpgp.org) and MAVEN_GPG_PASSPHRASE.
   npm:
+    needs: versions
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -134,10 +172,14 @@ jobs:
         run: |
           npm install -g npm@11.7.0 # trusted publishing needs npm >= 11.5.1
           v=$(node -p 'require("./package.json").version')
-          if npm view "prioby@$v" version >/dev/null 2>&1; then echo "prioby $v is already on npm"; exit 0; fi
+          if npm view "prioby@$v" version >/dev/null 2>&1; then
+            [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && { echo "prioby $v is already on npm (re-run)"; exit 0; }
+            echo "::error::prioby $v is already on npm: bump the version (scripts/bump-version.sh)"; exit 1
+          fi
           npm publish --provenance --access public
 
   pypi:
+    needs: versions
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -156,9 +198,10 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: sdk/python/dist
-          skip-existing: true
+          skip-existing: ${{ github.run_attempt > 1 }} # first attempt: an existing version fails the upload
 
   rubygems:
+    needs: versions
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -179,10 +222,14 @@ jobs:
         working-directory: sdk/ruby
         run: |
           v=$(ruby -e 'puts Gem::Specification.load("prioby.gemspec").version')
-          if curl -sf "https://rubygems.org/api/v2/rubygems/prioby/versions/$v.json" >/dev/null; then echo "prioby $v is already on RubyGems"; exit 0; fi
+          if curl -sf "https://rubygems.org/api/v2/rubygems/prioby/versions/$v.json" >/dev/null; then
+            [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && { echo "prioby $v is already on RubyGems (re-run)"; exit 0; }
+            echo "::error::prioby $v is already on RubyGems: bump the version (scripts/bump-version.sh)"; exit 1
+          fi
           gem build prioby.gemspec && gem push "prioby-$v.gem"
 
   nuget:
+    needs: versions
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -200,12 +247,14 @@ jobs:
       - name: dotnet pack and push
         env:
           KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+          SKIP: ${{ github.run_attempt > 1 && '--skip-duplicate' || '' }} # first attempt: an existing version fails the push
         run: |
-          docker run --rm -e KEY -v "$PWD/sdk/dotnet:/w" -w /w mcr.microsoft.com/dotnet/sdk:10.0 sh -c '
+          docker run --rm -e KEY -e SKIP -v "$PWD/sdk/dotnet:/w" -w /w mcr.microsoft.com/dotnet/sdk:10.0 sh -c '
             dotnet pack Prioby.csproj -c Release -o /tmp/pkg --nologo -v q &&
-            dotnet nuget push "/tmp/pkg/*.nupkg" --api-key "$KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate'
+            dotnet nuget push "/tmp/pkg/*.nupkg" --api-key "$KEY" --source https://api.nuget.org/v3/index.json $SKIP'
 
   maven:
+    needs: versions
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -227,7 +276,10 @@ jobs:
           [ -n "$CENTRAL_USER" ] && [ -n "$GPG_KEY" ] || { echo "::error::Maven Central secrets are not set (see the setup comment in release.yml)"; exit 1; }
           v=$(sed -n 's/.*String VERSION = "\(.*\)".*/\1/p' sdk/java/src/prioby/Agent.java)
           path=io/github/kalyanchowdary2000/prioby/$v
-          if curl -sfI "https://repo1.maven.org/maven2/$path/prioby-$v.pom" >/dev/null; then echo "prioby $v is already on Maven Central"; exit 0; fi
+          if curl -sfI "https://repo1.maven.org/maven2/$path/prioby-$v.pom" >/dev/null; then
+            [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && { echo "prioby $v is already on Maven Central (re-run)"; exit 0; }
+            echo "::error::prioby $v is already on Maven Central: bump the version (scripts/bump-version.sh)"; exit 1
+          fi
           d=$RUNNER_TEMP/bundle/$path && mkdir -p "$d"
           cp sdk/java/build/prioby.jar "$d/prioby-$v.jar"
           jar --create --file "$d/prioby-$v-sources.jar" -C sdk/java/src .

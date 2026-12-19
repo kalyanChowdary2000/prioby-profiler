@@ -2,7 +2,7 @@
 
 **Prioby names the function behind database, network and disk waits that stock Parca leaves unnamed.** It is an eBPF collector that runs alongside an unmodified [Parca](https://www.parca.dev/) server and the stock `parca-agent`. No Parca patch, no app code change.
 
-> Status: v1.0.0, images on ghcr.io; x86_64 hosts are not tested yet ([CHANGELOG](CHANGELOG.md), [what is still open](docs/project/release-readiness.md)). **How to use it** (Docker, Kubernetes, SDKs, CI): [docs/how-to-use.md](docs/how-to-use.md). All documentation: [docs/](docs/README.md). Evidence: [docs/project/NOTES.md](docs/project/NOTES.md).
+> Status: v1.0.0 is the published release (images on ghcr.io); v1.1.0 is prepared on main and not tagged yet, so a checkout of main names images that are not published until then. x86_64: the probes load in CI on Ubuntu 22.04 and 24.04 runners; accuracy and overhead were measured on arm64 only ([CHANGELOG](CHANGELOG.md), [what is still open](docs/project/release-readiness.md)). **How to use it** (Docker, Kubernetes, SDKs, CI): [docs/how-to-use.md](docs/how-to-use.md). All documentation: [docs/](docs/README.md). Evidence: [docs/project/NOTES.md](docs/project/NOTES.md).
 
 ## How it works
 
@@ -70,7 +70,7 @@ On a Linux server with Docker (no build: the images are on ghcr.io, `ghcr.io/kal
 
 ```sh
 mkdir prioby && cd prioby
-for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.0.0/$f; done
+for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.1.0/$f; done
 
 # try it on one machine (also starts a Parca server to store the data; the Prioby page: http://localhost:7171)
 docker compose --profile parca up -d
@@ -84,6 +84,8 @@ This runs the stock Parca agent, the Prioby collector and the Prioby page, alrea
 ## Compared with other tools
 
 **The test.** We wrote one small shop app in 8 languages. Every copy has the same five slow functions, one per kind of problem. We ran each copy under load for 45 seconds, asked each tool which function caused each problem, and checked the answer against the app's own timings. A tool scores only when it names the right function; "the app is slow" does not count.
+
+> **When these numbers are from.** Every table in this section was measured between 2026-12-14 and 2026-12-17, with the collector of that time. Since then: stacks are walked to a budget and the time of events not walked is shared out (2026-12-19), so a function's share is now an estimate on a busy host ([numbers](docs/numbers.md#exact-totals-sampled-stacks)); Go `net/http` client calls are named per caller on kernel 6.6+ (2026-12-18); the Node SDK names Bun's CPU per JavaScript function. None of these was re-judged yet, so the Go network and Bun CPU cells below show the old result ([support](docs/support.md) has the current coverage). Re-measuring with the shipped image is open ([release-readiness](docs/project/release-readiness.md)).
 
 **Problems each tool found** (out of 8 languages):
 
@@ -126,7 +128,7 @@ What "Prioby" means in these tables: a full Prioby install. The Prioby collector
 | Ruby | **80%** | — | **95%** | — | **29%** | — |
 | Bun | **100%** (SDK) | — | **100%** (SDK) | — | counted, not named | — |
 
-— = not found. .NET is its async code (blocking code: Prioby 99% and 100%, Parca 86%). Prioby also counts every disk flush exactly: 2,153 in the Go function against 2,155 made by the app.
+— = not found. Python and Ruby disk: the judge's time for the disk function includes waiting for the GIL/GVL behind the load's CPU requests (fsync time does not change); in runs with only the disk, database and network load, Prioby put 85% (Python) and 79% (Ruby) on the function ([NOTES](docs/project/NOTES.md), section "Interpreter lock and the 5-kind load"). .NET is its async code (blocking code: Prioby 99% and 100%, Parca 86%). Prioby also counts every disk flush exactly: 2,153 in the Go function against 2,155 made by the app.
 
 <details>
 <summary>How the test was run, and OBI</summary>
@@ -147,14 +149,14 @@ Measured in this repository's lab ([compared with other tools](#compared-with-ot
 | | Named by prioby | Per app only (count and time per port, no function) |
 |---|---|---|
 | Database wait | Java, .NET (blocking + async), Go, Python (+ asyncio), Rust (blocking + async), Ruby | Node, Bun |
-| Network wait | .NET, Python, Rust (blocking), Ruby | Java and Go (Java: the stock agent's off-CPU data, sampled, in the app page's Off-CPU section), Node, Bun, real async Rust |
+| Network wait | .NET, Python, Rust (blocking), Ruby; Go gRPC and `net/http` client calls (kernel 6.6+, not yet re-judged) | Java (the stock agent's off-CPU data, sampled, in the app page's Off-CPU section), Go's other TCP, Node, Bun, real async Rust |
 | Disk (fsync) | Java, .NET, Go, Python, Node, Rust, Ruby; exact call counts in all 8 | Bun (counts only) |
 
-- Kernel: Linux ≥ 5.10 with BTF; tested on 7.0. Architecture: arm64 tested; x86_64 builds, not yet run. `prioby -check` reports what a host supports ([support](docs/support.md)).
-- Docker tested. Kubernetes: manifests in `deploy/kubernetes/`, not yet run on a real node ([kubernetes](docs/kubernetes.md)).
+- Kernel: Linux ≥ 5.10 with BTF; measured on 7.0 arm64; the probes load in CI on Ubuntu 22.04 and 24.04 kernels, x86_64 and arm64 ([where](docs/support.md#where-it-is-tested)). `prioby -check` reports what a host supports ([support](docs/support.md)).
+- Docker tested. Kubernetes: manifests in `deploy/kubernetes/` (tested in kind) and a Helm chart, not yet run on a real node ([kubernetes](docs/kubernetes.md)). Without Docker: a static binary and a systemd unit ([systemd](docs/systemd.md)).
 - Parca server v0.30.1 and parca-agent v0.52.1 tested. The agent is **required**: it provides CPU profiles and the debuginfo that names native (Rust, C) frames.
 - Privileges: six capabilities, host PID and cgroup namespaces, no `--privileged` ([SECURITY.md](SECURITY.md)).
-- Not covered by the collector: async calls in Node and Bun (the function returned before the wait), Bun function names (the `bun` binary has no unwind tables), memory. The opt-in SDKs below cover async calls and memory, and under Bun also CPU per JavaScript function. Per language: [support](docs/support.md).
+- Not covered by the collector: async calls in Node and Bun (the function returned before the wait), Bun function names (the `bun` binary has no unwind tables), memory. The opt-in SDKs below cover async calls and memory, and under Bun also CPU per JavaScript function. Per language: [support](docs/support.md). Not covered at all, with what to use instead (Ruby CPU, gRPC/HTTPS servers, Unix-socket databases, Go heap on the page, exceptions): [support](docs/support.md#not-covered).
 
 ## Opt-in SDKs
 

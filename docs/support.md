@@ -12,24 +12,58 @@ Without Compose: `docker run --rm --pid host --cgroupns host --cap-add BPF --cap
 
 | | Needed | Tested |
 |---|---|---|
-| OS | Linux | Linux 7.0 (Docker Desktop's VM on a Mac) |
+| OS | Linux | Linux 7.0 (Docker Desktop's VM on a Mac) by hand; Ubuntu 22.04 and 24.04 in CI ([where](#where-it-is-tested)) |
 | Kernel | 5.10 or newer, with BTF (`ls /sys/kernel/btf/vmlinux` lists a file) | 7.0 |
 | Call counting (`-calls`) | 6.6 or newer (`uprobe_multi`); on older kernels prioby runs without it | 7.0 |
 | Go waits per goroutine: `sync.Mutex`/`RWMutex` (`-lock`), channels (`-chan`), GC pauses (`-gc`) | 6.6 or newer (`uprobe_multi`), as Go client calls; on older kernels prioby logs a line and runs without them. GC pauses need Go 1.21+ | 7.0, Go 1.26, arm64 |
 | Connect and DNS timing (`-net`) | kprobes on `tcp_v4_connect`, `tcp_v6_connect`, `tcp_set_state`, `udp_sendmsg`, `udpv6_sendmsg`, `udp_recvmsg`, `udpv6_recvmsg`, `sk_common_release` (all in 5.10). If one cannot attach, prioby logs it and runs without that kind | 7.0 |
 | Lock waits, file reads and writes, run-queue delay (`-lock`, `-fileio`, `-runq`) | `-fileio` 5.10 or newer, `-lock` 5.15 (it reads the user registers to leave Go's idle waits out), `-runq` 6.4 (per-thread storage from a kprobe; and `CONFIG_SCHED_INFO`). `futex_waitv` and leaving out waits that StackExchange.Redis's writer thread ends need 5.16 (without them prioby logs a line and runs on); `readv`/`writev` are timed where the kernel kept `vfs_readv`/`vfs_writev` as functions | 7.0 only |
 | Incoming HTTP requests (`-in`) | 5.10 or newer; kprobes on `tcp_recvmsg` (and its return), `tcp_sendmsg`, `tcp_close` | 7.0 only |
-| CPU | arm64 or x86_64 | arm64. x86_64 builds but has not been run on a real host yet |
-| Container runtime | Docker with Compose, or Kubernetes | Docker. Kubernetes: tested end to end in kind, not yet on a real node ([kubernetes.md](kubernetes.md)) |
-| Parca | server v0.30.1 and parca-agent v0.52.1 | those versions only |
+| CPU | arm64 or x86_64 | arm64 by hand. x86_64: the probes load and write to Parca in CI (GitHub's Ubuntu runners); no x86_64 accuracy or overhead run yet |
+| Install | Docker with Compose, Kubernetes (manifests or Helm chart), or systemd with the static binary | Docker. Kubernetes manifests: tested end to end in kind, not yet on a real node; the Helm chart renders the same objects, not run in a cluster ([kubernetes.md](kubernetes.md)). systemd: started in CI on Ubuntu ([systemd.md](systemd.md)) |
+| Parca | server v0.30.1 and parca-agent v0.52.1 ([existing-parca.md](existing-parca.md#versions)) | those versions only |
 
 Not supported:
 
-- nodes whose PIDs are not the kernel's own (kind, k3d, minikube with the Docker driver, Docker in Docker) with collector v1.0.0: its eBPF profiler fails to load there. Newer collectors translate the PIDs (tested in kind; [kubernetes.md](kubernetes.md#kind));
+- nodes whose PIDs are not the kernel's own (kind, k3d, minikube with the Docker driver, Docker in Docker) with collector v1.0.0: its eBPF profiler fails to load there. v1.1.0 and later translate the PIDs (tested in kind; [kubernetes.md](kubernetes.md#kind));
 - platforms that forbid host PIDs or added capabilities: GKE Autopilot, AWS Fargate, Cloud Run;
 - macOS and Windows hosts directly. Docker Desktop works, because containers run in its Linux VM; WSL2 is untested.
 
-Untested, may work: managed node systems (Container-Optimized OS, Bottlerocket, Talos, Flatcar), AppArmor/SELinux-enforcing hosts, rootless Docker, Podman.
+Untested, may work: managed node systems (Container-Optimized OS, Bottlerocket, Talos, Flatcar), SELinux-enforcing hosts, rootless Docker, Podman. AppArmor: the CI hosts run it; the `bpf` job's "compose.yml's capabilities, every probe" step shows whether Docker's default profile lets `-lock`, `-fileio` and `-in` attach (they write `kprobe_events`).
+
+## Where it is tested
+
+| Where | What runs | What it shows | What it does not |
+|---|---|---|---|
+| By hand: Docker Desktop's Linux 7.0 VM, arm64 (Mac) | the lab: 8 test apps scored by the judge, Online Boutique, the demo store, the end-to-end test (`tests/e2e`) | accuracy per language ([README](../README.md#compared-with-other-tools)), overhead ([numbers](numbers.md#overhead)), the 15 end-to-end scenarios | other kernels and x86_64 |
+| CI `bpf` job: GitHub's hosted runners, Ubuntu 22.04 and 24.04 x86_64 and 24.04 arm64 (Azure kernels, AppArmor on) | `prioby -check`, then the collector with compose.yml's capabilities and the default probes, then privileged with every probe (`-fsync -net -lock -fileio -runq -in -chan -gc`), each writing to a Parca server (`scripts/bpf-smoke.sh`); the systemd unit | the kernel's verifier accepts every program, every probe attaches, a profile reaches Parca. The run log prints the kernel version | accuracy, overhead, or any app named: no lab apps run there. Older LTS kernels (5.15, 6.1) are not among GitHub's runners |
+| CI `collector` job | `go test` in the image build, and the image run with compose.yml's exact flags | the flags in the install files exist | no eBPF |
+| kind, one node (2026-12-18) | Parca, agent, collector, page, a demo app | the Kubernetes path and labels | a real node or a managed cluster |
+
+## Runtimes and images
+
+The lab runs one Debian (glibc) image per language, on floating tags: `golang:1`, `rust:1-bookworm`, `eclipse-temurin:21-jre`, .NET `aspnet:10.0`, `python:3.12-slim`, `ruby:3.3-slim`, `node:24-slim`, `oven/bun:1` (the Bun numbers: 1.3.14). Other versions are expected to work wherever Parca's profiler supports them, but are not measured:
+
+- **Alpine (musl) images:** Python keeps native frames only for `-lock`, `-fileio` and `-runq` (musl has no unwind tables). Node, Java and Ruby on Alpine were not tested.
+- **Ruby:** names verified on 3.3, arm64. Other versions and x86_64 not measured.
+- **Runtimes the profiler can walk but nobody tested here:** PHP, Perl, the BEAM (Erlang, Elixir), Deno, PyPy, JRuby, GraalVM native images.
+- **`?` frames** (for example under Redis's `aeMain`): native code with neither symbols nor unwind tables the server could use. Install the binary's debug symbols where Parca can reach them, or build with frame pointers; see [troubleshooting](troubleshooting.md).
+
+## Not covered
+
+What other profilers have and Prioby does not (yet), and what to use instead:
+
+| Missing | Use instead |
+|---|---|
+| Ruby CPU by method: the stock agent ships an unpatched Ruby unwinder (0% in the lab); only Prioby's own waits are named | rbspy or Pyroscope's Ruby SDK for CPU |
+| Network waits per function for Node.js, Bun (without the SDK), Java (beyond the agent's off-CPU data), async Rust, and clients with a writer thread other than StackExchange.Redis (Lettuce, Netty) | the Node SDK and the Java SDK's HttpClient/JDBC hooks; async-profiler's wall-clock mode for the JVM |
+| Incoming requests on HTTPS, HTTP/2 and gRPC servers (`-in` sees HTTP/1.x cleartext only) | the server's own metrics or OpenTelemetry traces |
+| Databases reached over a Unix socket (Postgres, MySQL, Redis on a socket path): no wait is timed | TCP on localhost, which is timed; or the SDKs' database hooks |
+| Lock, file and run-queue accuracy for Java, .NET, Rust, C and Node.js; their idle thread pools count as lock waits | async-profiler's lock mode (JVM), `dotnet-trace` contention events |
+| Go heap, allocations, goroutine counts, block and mutex profiles on the app page: they reach Parca only through the app's own pprof endpoint ([install.md](install.md#gos-own-profiles-pprof)) and show only in Explore | Parca's scrape of `net/http/pprof`, read in Explore |
+| Exceptions and errors per function, thread counts | your APM or error tracker |
+| `sync.WaitGroup`, `sync.Cond` and `time.Sleep` waits in Go | Go's block profile (pprof) |
+
 
 ## What you get per language
 

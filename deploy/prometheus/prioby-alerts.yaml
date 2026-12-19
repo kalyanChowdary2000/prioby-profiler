@@ -1,0 +1,34 @@
+# Prometheus alert rules for the collector's own health (its -metrics port, :9464/metrics; docs/install.md#alerts).
+# Scrape every collector as job "prioby", then load this file under rule_files. Tests: prioby-alerts.test.yaml
+# (promtool test rules, run by scripts/check.sh config). SDKs have no metrics endpoint: watch their senders on the
+# page's SDK view instead.
+groups:
+  - name: prioby
+    rules:
+      - alert: PriobyCollectorDown
+        expr: up{job="prioby"} == 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Prioby collector {{ $labels.instance }} is not answering on its metrics port"
+          description: "No waits are recorded on that host. docker logs prioby / kubectl -n parca logs ds/prioby; prioby -check lists what the host lacks."
+      - alert: PriobyParcaUnreachable
+        expr: prioby_pending_windows > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Prioby on {{ $labels.instance }} cannot write to Parca ({{ $value }} windows waiting)"
+          description: "The collector keeps 30 windows (5 minutes at -flush 10s), then drops the oldest. Check Parca, the network and PRIOBY_TOKEN."
+      - alert: PriobyWindowsDropped
+        expr: increase(prioby_windows_dropped_total[15m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Prioby on {{ $labels.instance }} dropped data: Parca was unreachable for more than 30 windows"
+          description: "Those windows' waits are lost. See PriobyParcaUnreachable."
+      - alert: PriobyNoWrites
+        expr: time() - prioby_last_write_timestamp_seconds > 3600
+        for: 10m
+        labels: { severity: info }
+        annotations:
+          summary: "Prioby on {{ $labels.instance }} has written nothing for an hour"
+          description: "Normal on an idle host (nothing waited). On a busy one, its probes see nothing: check its log for 'probe ... attached' and the Health page."

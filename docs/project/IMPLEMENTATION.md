@@ -171,7 +171,7 @@ As built: third-party licenses are in `licenses/`, not `THIRD_PARTY/` (on macOS 
 - Push the image (B4) with tags `v0.1.0` and the commit.
 - **Done when:** someone with no context follows `docs/install.md` against their own Parca server and sees `prioby_net` / `prioby_fsync` (plan P10 gate).
 
-### Step 6 — P9 real nodes — **open**: needs an arm64 and an x86_64 node with kernels other than 7.0 (not available in this lab)
+### Step 6 — P9 real nodes — **partly**: the CI `bpf` job loads the probes on GitHub's Ubuntu 22.04/24.04 x86_64 and arm64 kernels (Step 26); the e2e test and the judge on such a host are open
 
 1. Deploy form for customers: DaemonSet (`deploy/daemonset.yaml`) if the first customers run Kubernetes; the `docker run` from Step 5 covers plain hosts.
 2. Nodes: one arm64, one **x86_64**, kernels other than 7.0 (one near 5.10, e.g. a 5.15 or 6.1 LTS kernel).
@@ -258,7 +258,15 @@ One step per language, in this order: Node (P13), Python (P14), Ruby (P15), Java
 ### Step 24 — gRPC and HTTP/2 on Online Boutique (plan D33)
 
 - **Done (2026-12-17):** `net.bpf.c` skips server sockets by a listener map (netns, port) instead of the ephemeral range, and skips cleartext HTTP/2 connections; `grpc.bpf.c` + `grpc.go` time Go gRPC unary calls at `ClientConn.Invoke` (`uprobe_multi`, kernel 6.6+); Python and Node SDKs hook gRPC unary clients (`kind="grpc"`); the vendored profiler names .NET single-file apps; a send by a StackExchange.Redis writer thread is charged to the thread that woke it (`futex_wake_mark`). Tested on Online Boutique ([NOTES](NOTES.md#online-boutique-2026-12-17)).
-- **Open:** gRPC streams, gRPC over TLS, Go PIE executables, pipelined Redis.
+- **Open:** gRPC over TLS, pipelined Redis. (gRPC streams and Go PIE executables: done after, CHANGELOG v1.1.0.)
+
+### Step 25 — new kinds and the overhead cut (2026-12-18 to 19) — **done, not re-judged**
+
+`-lock`, `-fileio`, `-runq`, `-in`, `-chan`, `-gc`; Go waits per goroutine; stacks walked to a budget (the overhead cut); Bun JS CPU from the Node SDK (`prioby_cpu`); kind PID translation. CHANGELOG v1.1.0 lists them. Open: the judge and the e2e test on the shipped image (the README tables predate the sampling change).
+
+### Step 26 — v1.1.0 release preparation (2026-12-19) — **done here; the tag is the owner's**
+
+One version source and pin script, release checks, Helm chart, binaries and systemd unit, Parca TLS/token/persistence overlay, alert rules, CI on real Ubuntu kernels. [release-readiness.md](release-readiness.md#13-status-on-2026-12-19-v110-prepared-not-tagged) section 13, with the owner steps.
 
 ### If decided: P5 Bun names (not estimated), Go / Rust SDKs (B9)
 

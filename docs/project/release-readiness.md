@@ -258,7 +258,7 @@ Rerun the stock-Parca column at the shipped defaults (off-CPU 0.1, 19 Hz); pin a
 
 ---
 
-## 12. Status after the fixes (2026-12-17)
+## 12. Status after the fixes (2026-12-17; rows changed since are in section 13)
 
 What was fixed, and what cannot be finished in this repository and why. Measurements: [NOTES](NOTES.md), section "Release readiness fixes".
 
@@ -309,3 +309,43 @@ What was fixed, and what cannot be finished in this repository and why. Measurem
 | Upload volume per host, overhead on real servers, scale | 🔴 open: needs real hosts (B2) |
 | GitHub settings (vulnerability reporting, description, topics) | 🔴 open: the owner's account |
 | Install without Docker (systemd), Helm chart, UI compare, Go/Rust SDKs, other I/O kinds | 🟢 not started |
+
+## 13. Status on 2026-12-19: v1.1.0 prepared, not tagged
+
+What changed since section 12, and what is still open. Ratings as before: ✅ done, 🟡 partly, 🔴 open, 🟢 not started.
+
+| Item | Status | Where |
+|---|---|---|
+| B1 Publish the image | 🟡 v1.0.0 is published. On main, `deploy/compose.yml` ran the v1.0.0 image with flags it lacks (`-lock` etc.): the quick start crashed. v1.1.0 is prepared: CHANGELOG section, every pin and every SDK at 1.1.0 (`VERSION`, `scripts/bump-version.sh`). **Not tagged** (owner step 1). CI now runs the built image with compose.yml's exact flags (`scripts/check.sh collector`) | `CHANGELOG.md`, `.github/workflows/release.yml` |
+| Release process | ✅ one version source (`VERSION`), a script that writes every pin and SDK version and a check that fails CI on drift; the release fails (publishes nothing) when the pins are not the tag or the CHANGELOG section is undated; an SDK version already on a registry fails its job instead of being skipped; pre-release tags do not move `:latest`; assets: compose files, Kubernetes manifests, Helm chart, collector binaries, systemd unit, alert rules, SHA256SUMS. Builds from source report `git describe` with `PRIOBY_VERSION` | `CONTRIBUTING.md#releases-maintainers` |
+| B2 x86_64 and LTS kernels | 🟡 CI job `bpf` loads every probe and writes to Parca on GitHub's Ubuntu 22.04 and 24.04 x86_64 runners and 24.04 arm64 (not yet run: it runs once pushed). Still open: 5.15 and 6.1 kernels (not among GitHub's runners), the e2e test and the judge on x86_64, overhead and scale on real servers | `scripts/bpf-smoke.sh`, [support.md](../support.md#where-it-is-tested) |
+| B3 Kubernetes | 🟡 kind end to end (2026-12-18). New: Helm chart `deploy/helm/prioby` (lint, render and schemas in CI; not installed in a cluster), liveness on the collector's own `/status` instead of a Parca write, `system-node-critical`, manifests and chart in the release assets. Still open: a real node and a managed cluster | [kubernetes.md](../kubernetes.md) |
+| B4 CI | ✅ added: eBPF load on real kernels (`bpf`), the compare Action (`compare-action`), the Kubernetes manifests and Helm chart (kubeconform), the demo-lab compose file, the alert rules (`promtool test rules`), version pins, and the image against compose.yml's flags. Not in CI: the e2e test, the judge | `.github/workflows/ci.yml`, `scripts/check.sh` |
+| B5 Publish the SDKs | 🔴 repo side ready: versions 1.1.0, publish jobs that fail on a stale version. Publishing needs the owner (steps 3-7 below) | `.github/workflows/release.yml` |
+| B14 Owner decisions | 🔴 open, section 8, unchanged | |
+| Security guide | ✅ SECURITY.md lists every label the collector and SDKs send (routes, statuses, SQL operation names, ports, file paths in stacks) and how to report a vulnerability | `SECURITY.md` |
+| Parca with TLS, token, durable storage | ✅ `deploy/compose.parca-secure.yml` (Caddy, token, gRPC, persistence on a volume), tested 2026-12-19 except an agent sending through it; Parca has no retention by age | [install.md](../install.md#protect-parca) |
+| Alerts for the data pipeline | ✅ for the collector (`deploy/prometheus/prioby-alerts.yaml`, tested with promtool). SDK upload failures are logged, not counted: open | [install.md](../install.md#alerts) |
+| Install without Docker | 🟡 static binaries in the release, `deploy/systemd/prioby.service` (started in CI), [systemd.md](../systemd.md). Not run on a long-lived server | |
+| Supported versions for an existing Parca | 🟡 stated (server v0.30.1, agent v0.52.1, the only ones tested); other versions not run | [existing-parca.md](../existing-parca.md#versions) |
+| Accuracy tables after the sampling change | 🔴 open: the README tables are from 2026-12-14 to 12-17, before sampled stacks (12-19), Go `net/http` per caller (12-18) and Bun JS CPU. Marked in the README and numbers.md; re-run `lab/tool-matrix/fw-judge.mjs` on all targets with the shipped image, and the e2e test | README |
+| Coverage gaps vs other profilers | 🟡 documented with what to use instead ([support.md](../support.md#not-covered)): Ruby CPU, network per function for Node/Bun/Java/async Rust/Lettuce/Netty, gRPC/HTTP2/HTTPS servers, Unix-socket databases, lock accuracy outside Go/Python/Ruby, Go heap and goroutines on the page, exceptions; runtimes and Alpine images not tested ([support.md](../support.md#runtimes-and-images)) | |
+| Go/Rust SDKs, compare by time range in the UI, other I/O kinds | 🟢 not started | |
+| GitHub settings | 🔴 owner steps 8-10 below | |
+
+### Owner steps
+
+Things only the owner's accounts can do. Everything on the repository side is ready for them.
+
+1. **Tag v1.1.0.** Rename `## v1.1.0 — not released yet (dated when tagged)` in CHANGELOG.md to `## v1.1.0 — <date>`, commit, then `git tag v1.1.0 && git push origin v1.1.0`. The `versions` job checks the pins and the date first. Until the tag, a checkout of main names images that do not exist yet (quickstart and install.md say so).
+2. **Check the release run:** images signed, GitHub release with the assets; the CI `bpf` job's results on Ubuntu 22.04/24.04 (record them in NOTES.md and support.md).
+3. **npm:** first publish of `prioby` needs a granular token in secret `NPM_TOKEN`; then add the trusted publisher on npmjs.com (repository `kalyanChowdary2000/prioby-profiler`, workflow `release.yml`) and delete the secret.
+4. **PyPI:** a pending publisher for project `prioby` (pypi.org → Account settings → Publishing; workflow `release.yml`).
+5. **RubyGems:** a pending trusted publisher for gem `prioby`; its account ID in repository variable `RUBYGEMS_OWNER`.
+6. **NuGet:** a trusted publishing policy on nuget.org for this repository; the nuget.org user name in variable `NUGET_USER`.
+7. **Maven Central:** namespace `io.github.kalyanchowdary2000` on central.sonatype.com; secrets `CENTRAL_USER`, `CENTRAL_PASS` (a Central Portal user token), `MAVEN_GPG_KEY` (armored private key, public key on keys.openpgp.org) and `MAVEN_GPG_PASSPHRASE`. After setting up a registry, use "Re-run failed jobs" on the release run (a re-run skips versions already published).
+8. **Private vulnerability reporting:** Settings → Code security → Private vulnerability reporting → Enable. SECURITY.md points reporters to it, with a fallback if it is off.
+9. **Repository description and topics**, and archive the old ebpf repository with a pointer README.
+10. **Section 8 decisions** (name and trademark check, SDK package names, sampling defaults, the public comparison, licensing counsel): record each in plan.md section 7.
+11. **Real hosts:** an x86_64 server on 5.15 or 6.1, a real Kubernetes node or managed cluster; run `prioby -check`, `node tests/e2e/run.mjs` and the judge there.
+

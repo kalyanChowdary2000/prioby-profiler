@@ -13,14 +13,14 @@ The collector names waits from the kernel. Two things are not visible from the k
 
 Go and Rust have no SDK: their memory comes from their own pprof endpoints, which Parca scrapes.
 
-**Status:** version 0.1.0, named `prioby` on npm, PyPI and RubyGems, `Prioby` on NuGet and `io.github.kalyanchowdary2000:prioby` on Maven Central. The release workflow publishes them; until a registry shows the package, install from this repository. No SDK has a runtime dependency except .NET (three MIT libraries: two from Microsoft and Harmony, listed in `sdk/dotnet/THIRD-PARTY-NOTICES.txt`). Each SDK folder has the Apache-2.0 `LICENSE`.
+**Status:** version 1.1.0, named `prioby` on npm, PyPI and RubyGems, `Prioby` on NuGet and `io.github.kalyanchowdary2000:prioby` on Maven Central. The release workflow publishes them; until a registry shows the package, install from this repository. No SDK has a runtime dependency except .NET (three MIT libraries: two from Microsoft and Harmony, listed in `sdk/dotnet/THIRD-PARTY-NOTICES.txt`). Each SDK folder has the Apache-2.0 `LICENSE`.
 
 ## Is it on?
 
 Each SDK prints one line to the app's error output (stderr) when it starts:
 
 ```
-prioby: sdk 0.1.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https; memory: on
+prioby: sdk 1.1.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https; memory: on
 ```
 
 `hooks` lists the libraries the SDK actually attached to in this process; a library the app does not have is not listed. No line means the SDK was not loaded or `PRIOBY_SDK_ENABLED` is not `1`. `prioby: not started: …` means the SDK hit an error at start and switched itself off; the app runs on unchanged.

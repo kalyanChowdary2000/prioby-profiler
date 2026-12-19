@@ -4,7 +4,9 @@
 
 `prioby -version` prints the collector's version; the image carries it as the label `org.opencontainers.image.version`, with the git commit in `org.opencontainers.image.revision`. Changes per version: [CHANGELOG.md](../CHANGELOG.md).
 
-Tested together: Parca server v0.30.1, parca-agent v0.52.1. Other versions have not been tested.
+Tested together: Parca server v0.30.1, parca-agent v0.52.1. Other versions have not been tested ([existing-parca.md](existing-parca.md#versions)). The SDKs carry the release's version from v1.1.0 on (they were 0.1.0 in v1.0.0).
+
+**From v1.0.0 to v1.1.0:** take the new release's `compose.yml` together with its image (the new `-lock`, `-fileio`, `-runq`, `-in`, `-chan` and `-gc` lines of the Compose file stop a v1.0.0 image at start). On Kubernetes, re-apply `prioby.yaml`: its liveness probe no longer writes to Parca.
 
 ## Upgrade
 
@@ -19,7 +21,9 @@ git pull   # or download the new version's compose.yml (install.md); its image t
 docker compose -f deploy/compose.yml up -d
 ```
 
-Kubernetes: change `image:` in `deploy/kubernetes/prioby.yaml`, then `kubectl apply -f deploy/kubernetes/prioby.yaml`. The DaemonSet replaces one node's pod after the other.
+Kubernetes: change `image:` in `deploy/kubernetes/prioby.yaml` (or take the new release's file), then `kubectl apply -f deploy/kubernetes/prioby.yaml`. Helm: `helm upgrade prioby <the new chart> -n parca`. The DaemonSet replaces one node's pod after the other.
+
+systemd: replace `/usr/local/bin/prioby` with the new release's binary, then `sudo systemctl restart prioby` ([systemd.md](systemd.md)).
 
 During the restart (a few seconds) waits are not recorded. Data the old collector had not sent yet is lost with it; data written already stays in Parca.
 

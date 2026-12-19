@@ -21,18 +21,18 @@ An SDK is an opt-in library, loaded with one line, that reports exactly these fo
 
 | Runtime | Line |
 |---|---|
-| Node | `node --require @prioby/sdk app.js` |
+| Node | `node --require prioby app.js` |
 | Python | `import prioby` in `sitecustomize`, `python -m prioby app.py`, or `python -m prioby -m <module>` (`prioby-run`) |
 | Ruby | `ruby -rprioby app.rb` |
 | Java | `-javaagent:prioby.jar` |
 | .NET | `DOTNET_STARTUP_HOOKS=/path/Prioby.dll` |
-| Bun | `bun --preload @prioby/sdk app.ts`, or `BUN_OPTIONS=--preload=@prioby/sdk` (with `=`: the space form breaks `bun install` and `bun run`); with `BUN_JSC_useSamplingProfiler=1` for CPU (§6) |
+| Bun | `bun --preload prioby app.ts`, or `BUN_OPTIONS=--preload=prioby` (with `=`: the space form breaks `bun install` and `bun run`); with `BUN_JSC_useSamplingProfiler=1` for CPU (§6) |
 
 Package names are placeholders; names and registries are decided in P20.
 
 - Configuration (environment only): `PRIOBY_SERVER` (Parca base URL, default `http://parca:7070`), `PRIOBY_FLUSH` (seconds, default 10), `PRIOBY_VERSION` (the app's build version, see §5), `PRIOBY_SERVICE` (the `service` label), `PRIOBY_TOKEN` (sent as `Authorization: Bearer <token>`), `PRIOBY_COUNT` (function names to count, §6), `PRIOBY_MEMORY` (`1` sends `prioby_memory`, `0` does not; off by default in Python and Ruby, where memory costs the most, §6; on by default in Java and .NET; Node has no switch yet).
 - **Never stops the app.** Every failure of the SDK (start, a hook on an unexpected library version, stack capture, upload) is caught and logged to stderr; the app keeps running. Uploads time out after 10 s and are not retried. At a normal exit the Node and Bun (`beforeExit`, and `SIGTERM`), Python (`atexit`), Ruby (`at_exit`), Java (shutdown hook) and .NET (`ProcessExit`) SDKs send what they collected since the last upload, with a 2 s time limit, so a short script still sends.
-- **One startup line** on stderr, naming the server, the hooks that attached and whether memory is on, e.g. `prioby: sdk 0.1.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https; memory: on`.
+- **One startup line** on stderr, naming the server, the hooks that attached and whether memory is on, e.g. `prioby: sdk 1.1.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https; memory: on`.
 - **Forking servers** (gunicorn, Puma cluster): each child process starts its own upload thread (Python `os.register_at_fork`, Ruby `Process._fork`).
 
 ## 3. Wire format
@@ -70,7 +70,7 @@ All new types use `prioby_*` (plan §0). Sample types follow the collector: a va
 | `kind` | `prioby_async` only: `db`, `http` or `grpc` (from the hooked client library) |
 | `operation` | `prioby_async` `kind="db"` only, where the SDK sees the statement (Node, Python, Ruby, Java 25+; a JDBC `PreparedStatement` gets the SQL it was prepared with): `SELECT orders` (SQL: the statement's first word in capitals, and the table after `FROM`, `INTO` or `UPDATE`, quotes removed, at most 80 characters), `GET` (Redis command), `orders.find` (MongoDB collection and command). Never values or parameters. Bounded: the first 50 different values in a process get their own label, every later one is `other`. Missing when the statement is not text (a prepared-statement object, a connect) |
 | `service` | `PRIOBY_SERVICE` if set |
-| `sdk_version` | the SDK's own version (0.1.0) |
+| `sdk_version` | the SDK's own version (1.1.0) |
 
 No user-supplied free-form labels in v1 (cardinality). `operation` is derived, not free-form, and capped at 51 values per process (50 and `other`).
 

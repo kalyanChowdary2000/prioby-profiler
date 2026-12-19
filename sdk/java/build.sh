@@ -8,7 +8,7 @@ docker run --rm --cpus=1 -v "$PWD:/w" -w /w eclipse-temurin:25-jdk sh -c '
   javac --release 17 -d build/classes src/prioby/Agent.java &&
   javac --release 25 -cp build/classes -d build/classes src/prioby/Jdbc.java src/prioby/Http.java &&
   cp LICENSE build/classes/META-INF/LICENSE &&
-  printf "Premain-Class: prioby.Agent\nImplementation-Title: prioby\nImplementation-Version: 0.1.0\n" > build/MANIFEST.MF &&
+  printf "Premain-Class: prioby.Agent\nImplementation-Title: prioby\nImplementation-Version: 1.1.0\n" > build/MANIFEST.MF &&
   jar --create --file build/prioby.jar --manifest build/MANIFEST.MF -C build/classes . &&
   java -cp build/prioby.jar prioby.Agent'
 # the app with the SDK on, on Java 25 (JDBC and sendAsync wrapped, PRIOBY_COUNT) and Java 21 (JDBC from jdk.SocketRead, no counts)
@@ -18,7 +18,7 @@ docker run --rm --cpus=1 -v "$PWD:/w" -w /w -e JDK=$jdk eclipse-temurin:$jdk-jdk
   if [ $JDK = 25 ]; then hooks="HttpClient.send, HttpClient.sendAsync, JDBC"; else hooks="HttpClient.send, JDBC (reads over 1 ms)"; fi &&
   # forced failures, the app must still run: unreachable server; a JVM without the jdk.jfr module
   java -javaagent:build/prioby.jar -cp build/prioby.jar prioby.Agent 2>build/err1 | grep -q "self-check ok" &&
-  grep -q "^prioby: sdk 0.1.0 on, sending to http://127.0.0.1:1; hooks: $hooks; memory: on" build/err1 && grep -q "^prioby: flush: " build/err1 &&
+  grep -q "^prioby: sdk 1.1.0 on, sending to http://127.0.0.1:1; hooks: $hooks; memory: on" build/err1 && grep -q "^prioby: flush: " build/err1 &&
   # JDBC: Statements called from loadOrders are timed as kind db under it (Java 25: every call, with its operation);
   # HttpClient: send under fetchOne, and (Java 25) sendAsync under fetchQuotes; memory under fill. PRIOBY_FLUSH=60:
   # only the upload at exit is tried (it fails: unreachable server)
@@ -34,7 +34,7 @@ docker run --rm --cpus=1 -v "$PWD:/w" -w /w -e JDK=$jdk eclipse-temurin:$jdk-jdk
   fi &&
   # a jlink-like JVM: JFR but no java.sql or java.net.http, so no hooks; then one without jdk.jfr
   java --limit-modules java.base,java.instrument,jdk.jfr -javaagent:build/prioby.jar -cp build/prioby.jar prioby.Agent 2>build/err2 | grep -q "self-check ok" &&
-  grep -q "^prioby: sdk 0.1.0 on, sending to http://127.0.0.1:1; hooks: none; memory: on" build/err2 &&
+  grep -q "^prioby: sdk 1.1.0 on, sending to http://127.0.0.1:1; hooks: none; memory: on" build/err2 &&
   java --limit-modules java.base,java.instrument -javaagent:build/prioby.jar -cp build/prioby.jar prioby.Agent 2>build/err2 | grep -q "self-check ok" &&
   grep -q "^prioby: not started: java.lang.NoClassDefFoundError: jdk/jfr" build/err2 &&
   rm build/out1 build/err1 build/err2 && echo "forced failures ok (java $JDK)"' || { cat build/out1 build/err1 build/err2 2>/dev/null; exit 1; }

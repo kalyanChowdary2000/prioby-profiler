@@ -159,6 +159,6 @@ With them, every path needs the login (the page, its scripts, `/api/*`, `/metric
 UI_USER=ops UI_PASSWORD='<a long password>' UI_TOKEN='<a long random token>' docker compose -f deploy/compose.yml --profile parca up -d
 ```
 
-The login is new after v1.0.0: until the next release, build the page from source (`-f deploy/compose.build.yml`). Parca's own port has no login either: [install.md](install.md#protect-parca).
+The login is new in v1.1.0; the v1.0.0 page has none. Parca's own port has no login either: [install.md](install.md#protect-parca).
 
 Click a column title in any table to sort by it, again to reverse; times sort by their size (5.97 s above 604 ms). From the keyboard: Tab to the title, then Enter or Space. A screen reader hears "<page> loaded" when a page has drawn.

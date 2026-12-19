@@ -18,7 +18,9 @@ docker compose -f deploy/compose.yml logs --tail 50 prioby
 | `FAIL  tracefs …` | `/sys/kernel/debug` is not mounted into the container | keep the `/sys/kernel/debug` volume of `deploy/compose.yml` |
 | `FAIL  host PID namespace …` | the container has its own PIDs | `pid: host` (Compose), `--pid=host` (docker run), `hostPID: true` (Kubernetes) |
 | `FAIL  CAP_… ` | a capability is missing | the six `cap_add` entries of `deploy/compose.yml` ([SECURITY.md](../SECURITY.md)) |
-| `load tracer: … system analysis request was not handled` | the node's PIDs are nested (kind, k3d, minikube with Docker, Docker in Docker) | run on a real host or VM; the stock Parca agent fails there too |
+| `load tracer: … system analysis request was not handled` | the node's PIDs are nested (kind, k3d, minikube with Docker, Docker in Docker) and the collector is v1.0.0 | collector v1.1.0 or later translates them; the stock agent needs `--pid-namespace-translation-mode=auto` ([kubernetes.md](kubernetes.md#kind)) |
+| `flag provided but not defined: -lock` (or `-fileio`, `-runq`, `-in`, `-chan`, `-gc`) | the Compose file is newer than the image it runs (v1.0.0 has none of these flags) | use the Compose file of the same release as the image (`deploy/compose.yml` pins it), or `docker compose pull` |
+| `probe lock_wait failed` / `fileio_wait` / `request_time`, with `-lock`, `-fileio` or `-in` | these return probes are written to tracefs `kprobe_events`; a host's AppArmor or SELinux profile for containers can deny that write | turn the flag off, or run the collector with `security_opt: [apparmor=unconfined]` (Compose) on that host; `-check` does not test this write |
 | `write: … connection refused` or `no such host` | Parca cannot be reached | check `PARCA`; from the prioby container, the server must be reachable at that address. prioby keeps 5 minutes of data and sends it once Parca is back |
 | `write: … 401` / `403` … `window dropped` | a proxy in front of Parca wants a token (or another one) | set `PRIOBY_TOKEN`. A window rejected with a 4xx (other than 408, 429) is dropped and counted, not retried |
 | `probe lock_wait: skipped: …`, `probe runq_wait: skipped: …` (any `skipped`) | that probe cannot load on this host; the others run | `-check`: `warn  kernel 5.15+ (for -lock)`, `warn  kernel 6.4+ (for -runq)` or `warn  tracefs kprobe_events writable` names the cause. The last one: an AppArmor or SELinux profile, or a read-only `/sys/kernel/debug`, blocks the return probes of `-lock`, `-fileio` and `-in` (untested hosts: [support](support.md)) |
@@ -50,7 +52,8 @@ The cause is not known; it was not reproduced on a host of its own. What the col
 - **Frames show as addresses (`0x7f…`)** in Rust, C or C++: the Parca server needs the binary's symbols, which the stock agent uploads. Keep the agent running, and do not strip the binary (or upload its debug info).
 - **Java, .NET or Python frames are missing or unnamed**: check that `CAP_CHECKPOINT_RESTORE` is there (`-check`). Every 60 s the log shows `frames (type=total/unnamed …)`: a runtime whose frames are all unnamed (`total` equals `unnamed`), other than `native`, is not being read; open an issue with that line.
 - **Java CPU drops to no Java frames (0% under your methods) after the CPU agent restarted**, while the JVM kept running (an agent upgrade, a DaemonSet rollout, `docker compose up -d` recreating the agent): seen in the lab after several restarts of the stock Parca agent against the same running JVM; the agent stopped naming that JVM's frames until the JVM restarted, at any sampling rate ([NOTES P11](project/NOTES.md)). The cause is in the stock agent's Java unwinder and is not known yet; Prioby's own collector is not involved. Fix: restart the Java app (a rolling restart of its pods); after it restarts, its CPU is named again. When you upgrade or restart the agent, restart long-running JVMs after it, and check one Java app's CPU before trusting a comparison.
-- **The wait is under runtime or library functions, not yours**: some runtimes send requests from a background routine (Go HTTP clients, Node.js without the SDK, async Rust). The wait is timed per app and port, but not tied to the function ([support](support.md)). Node, Python, Ruby and Java SDKs name async calls.
+- **The wait is under runtime or library functions, not yours**: some runtimes send requests from a background routine (Node.js without the SDK, async Rust, Java's Netty and Lettuce; Go HTTP clients on kernels before 6.6, which are named per caller on 6.6+). The wait is timed per app and port, but not tied to the function ([support](support.md)). Node, Python, Ruby and Java SDKs name async calls.
+- **`?` frames** (for example under Redis's `aeMain`): native code with neither symbols nor unwind tables the server could use. Install the binary's debug symbols where Parca can reach them (the agent uploads what it finds), or build with frame pointers ([support](support.md#runtimes-and-images)).
 - **A small function is missing**: compilers inline small functions into their callers; the wait or CPU shows under the caller.
 
 ## `-calls` counts nothing
@@ -59,7 +62,7 @@ The log says `calls: no running program has a function "…" yet` when no execut
 
 ## The SDK sends nothing
 
-Each SDK prints one line on start, for example `prioby: sdk 0.1.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https; memory: on`.
+Each SDK prints one line on start, for example `prioby: sdk 1.1.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https; memory: on`.
 
 - No line: `PRIOBY_SDK_ENABLED=1` is not set for that process, or the activation line is not in its start command ([docs/sdk/](sdk/README.md)).
 - `prioby: not started: …` or `prioby: <library> not hooked: …`: the SDK skipped itself or a library and the app kept running; the message says why.

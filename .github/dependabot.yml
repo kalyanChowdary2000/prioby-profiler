@@ -16,3 +16,11 @@ updates:
     directory: /lab
     schedule:
       interval: monthly
+  - package-ecosystem: docker
+    directory: /ui
+    schedule:
+      interval: monthly
+  - package-ecosystem: nuget
+    directory: /sdk/dotnet
+    schedule:
+      interval: monthly

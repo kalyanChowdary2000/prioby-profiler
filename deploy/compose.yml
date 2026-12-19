@@ -20,7 +20,9 @@
 #                   default 536870912 (512 MiB, Parca's default; the process used about 2.7x that in the lab: docs/install.md)
 #   PARCA_BIND      host address that port listens on           default 127.0.0.1 (this machine only; the
 #                   server has no login, so open it wider only on a private network)
-#   PRIOBY_TOKEN    bearer token sent with every write, for a proxy in front of Parca   default none
+#   PRIOBY_TOKEN    bearer token sent with every write (collector, page and agent), for a proxy in front of Parca  default none
+#   PARCA_SCHEME    https for a Parca behind TLS (compose.parca-secure.yml)   default http
+#   PARCA_INSECURE  false makes the agent use TLS too                          default true (plain gRPC)
 #   UI_PORT         host port of the Prioby page                default 7171 (on PARCA_BIND, like Parca's)
 #   UI_USER, UI_PASSWORD  a login for the Prioby page (basic auth)  default none: no login
 #   UI_TOKEN        a bearer token for the Prioby page's API and /metrics  default none
@@ -38,6 +40,9 @@ services:
       - --remote-store-insecure=${PARCA_INSECURE:-true}
       - --off-cpu-threshold=${OFF_CPU:-0.1}
       - --profiling-cpu-sampling-frequency=${CPU_HZ:-19}
+    environment: # read by the agent when set: bearer token for a proxy in front of Parca
+      PARCA_BEARER_TOKEN: ${PRIOBY_TOKEN:-}
+      PARCA_DEBUGINFO_BEARER_TOKEN: ${PRIOBY_TOKEN:-}
     privileged: true # as Parca documents the agent
     pid: host
     cgroup: host # container IDs come from /proc/<pid>/cgroup
@@ -51,7 +56,7 @@ services:
     restart: unless-stopped
 
   prioby:
-    image: ghcr.io/kalyanchowdary2000/prioby:v1.0.0
+    image: ghcr.io/kalyanchowdary2000/prioby:v1.1.0
     command: ["-server", "${PARCA_SCHEME:-http}://${PARCA:-parca:7070}", "-fsync", "-net", "-lock=${PRIOBY_LOCK:-false}", "-fileio=${PRIOBY_FILEIO:-false}", "-runq=${PRIOBY_RUNQ:-false}", "-in=${PRIOBY_IN:-false}", "-chan=${PRIOBY_CHAN:-false}", "-gc=${PRIOBY_GC:-false}", "-calls=${PRIOBY_CALLS:-}", "-metrics", ":9464"] # /status for the Prioby page; not published on the host. -lock, -fileio, -runq, -in: off by default, they cost more (docs/numbers.md#overhead)
     environment:
       NODE_NAME: ${NODE_NAME:-docker-host} # the same node label as the agent
@@ -76,7 +81,7 @@ services:
 
   # The Prioby page: apps and their waits per function, flame graphs, charts, compare two builds, SDK data, host status.
   ui:
-    image: ghcr.io/kalyanchowdary2000/prioby-ui:v1.0.0
+    image: ghcr.io/kalyanchowdary2000/prioby-ui:v1.1.0
     environment:
       PARCA: ${PARCA_SCHEME:-http}://${PARCA:-parca:7070}
       PRIOBY_STATUS: prioby:9464
@@ -88,7 +93,8 @@ services:
     ports: ["${PARCA_BIND:-127.0.0.1}:${UI_PORT:-7171}:7171"] # keep it on this machine or a private network unless UI_USER is set
     restart: unless-stopped
 
-  # Optional: a Parca server, for trying Prioby on one machine. Data is lost when the container is removed.
+  # Optional: a Parca server, for trying Prioby on one machine. Data is lost when the container is removed; with TLS, a
+  # token and storage on a volume: compose.parca-secure.yml.
   parca:
     profiles: [parca]
     image: ghcr.io/parca-dev/parca:v0.30.1

@@ -4,9 +4,10 @@ Prioby runs as a DaemonSet (one collector per node) next to Parca's own server a
 
 ## Status
 
-- Tested end to end in a one-node kind cluster, 2026-12-18: Parca, its agent, the collector and the page from these steps, and a demo app (Postgres, an HTTP service, fsync). The app showed in the page with its `namespace`, `pod`, `container` and `version` labels, CPU, network waits and disk flushes. kind needs a collector newer than v1.0.0 and one agent flag: [kind](#kind).
+- Tested end to end in a one-node kind cluster, 2026-12-18: Parca, its agent, the collector and the page from these steps, and a demo app (Postgres, an HTTP service, fsync). The app showed in the page with its `namespace`, `pod`, `container` and `version` labels, CPU, network waits and disk flushes. kind needs collector v1.1.0 or later and one agent flag: [kind](#kind).
 - **Not yet tested on a real node.** Real nodes and VM-based clusters are expected to work like the Docker install, but that is not measured yet.
-- The manifests use the published images `ghcr.io/kalyanchowdary2000/prioby:v1.0.0` and `prioby-ui:v1.0.0` (amd64 and arm64).
+- The manifests use the published images `ghcr.io/kalyanchowdary2000/prioby:v1.1.0` and `ghcr.io/kalyanchowdary2000/prioby-ui:v1.1.0` (amd64 and arm64). A release attaches the manifests and the Helm chart, so you can apply them without a copy of the repository (`https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.1.0/prioby.yaml`).
+- The [Helm chart](#helm) renders the same objects; it is checked in CI (`helm lint`, `helm template` and the Kubernetes schemas), not yet installed in a cluster.
 
 ## 1. Parca server and agent
 
@@ -57,6 +58,16 @@ Open http://localhost:7171 ([what it shows](ui.md)). `ui.yaml` adds a headless S
 kubectl -n parca create secret generic prioby-ui --from-literal=user=ops --from-literal=password='<a long password>' --from-literal=token='<a long random token>'
 ```
 
+## Helm
+
+`deploy/helm/prioby` installs the same objects as steps 3 and 4 (`prioby.yaml` and `ui.yaml`), in the release's namespace. Steps 1 and 2 (Parca and its agent) stay as above.
+
+```sh
+helm install prioby deploy/helm/prioby -n parca   # from a copy of the repository, or the chart file attached to the release
+```
+
+Values (`deploy/helm/prioby/values.yaml`): `parca` (the server URL), `args` (the collector flags after `-server`; add `-lock`, `-in` and the rest there), `image.tag` and `ui.image.tag` (default: the chart's version), `tokenSecret` (a secret with key `token`, sent as `PRIOBY_TOKEN`), `ui.loginSecret` (keys `user`, `password`, `token`), `ui.enabled`, `priorityClassName`, `resources`. Example: `--set parca=http://parca.monitoring.svc:7070 --set 'args={-fsync,-net,-lock,-metrics,:9464}'`. Keep `-metrics :9464`: the liveness probe and the page read it.
+
 ## Protect Parca
 
 Parca has no login: anything in the cluster that reaches `parca:7070` can read and write profiles. A NetworkPolicy that lets in only the agent, the collector and the page (needs a network plugin that enforces NetworkPolicy; not tested here):
@@ -102,7 +113,8 @@ metadata:
 - `hostPath` mounts of `/sys/kernel/debug` and `/sys/fs/cgroup` (read-only).
 - A ClusterRole with `get` and `list` on pods; the collector asks for the pods of its own node only (`spec.nodeName`).
 - 50m CPU and 256 MiB requested, 512 MiB limit. In the Docker lab the collector used about 220 MiB.
-- A liveness probe that writes one tiny profile to Parca every 5 minutes.
+- `priorityClassName: system-node-critical`, so the collector is not the first pod evicted under memory pressure.
+- A liveness probe on the collector's own `/status` (port 9464). It does not write to Parca: a Parca outage must not restart every collector and lose the windows they keep to resend. Parca's reachability shows on the page's **Hosts** view and in `/metrics` ([alerts](install.md#alerts)).
 
 To send a token to a proxy in front of Parca, uncomment `PRIOBY_TOKEN` in the manifest and create the secret: `kubectl -n parca create secret generic prioby --from-literal=token=<token>`.
 
@@ -110,7 +122,7 @@ To send a token to a proxy in front of Parca, uncomment `PRIOBY_TOKEN` in the ma
 
 kind's nodes are containers, so their PIDs are not the kernel's own (the same for k3d, minikube with the Docker driver, Docker in Docker). Two changes, for kind only:
 
-- The collector v1.0.0 cannot load its eBPF profiler there (`system analysis request was not handled`). Newer collectors see the nested PIDs and translate them; `-check` then shows `host PID namespace (nested, as in kind: PIDs are translated)`. Until a release has it, build the image and load it into the cluster:
+- The collector v1.0.0 cannot load its eBPF profiler there (`system analysis request was not handled`). v1.1.0 and later see the nested PIDs and translate them; `-check` then shows `host PID namespace (nested, as in kind: PIDs are translated)`. To try a build from source, build the image and load it into the cluster:
 
   ```sh
   docker build -f collector/Dockerfile -t prioby:kind .
@@ -135,7 +147,7 @@ GKE Autopilot, Fargate and other platforms that forbid `hostPID` or added capabi
 ## Remove
 
 ```sh
-kubectl delete -f deploy/kubernetes/ui.yaml -f deploy/kubernetes/prioby.yaml
+kubectl delete -f deploy/kubernetes/ui.yaml -f deploy/kubernetes/prioby.yaml   # or: helm uninstall prioby -n parca
 ```
 
 Parca and its agent keep running; profiles already written stay in Parca.

@@ -59,3 +59,68 @@ jobs:
         with:
           node-version: 22
       - run: sh scripts/check.sh config
+
+  bpf:
+    # The collector's eBPF programs loaded by real distribution kernels: GitHub's hosted Ubuntu runners (x86_64 22.04
+    # and 24.04, arm64 24.04; AppArmor on, hosted runners allow privileged Docker). What this covers: docs/support.md.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: uname -a && cat /etc/os-release | head -2 && ls -l /sys/kernel/btf/vmlinux
+      - run: sh scripts/check.sh collector
+      - name: default probes, compose.yml's capabilities
+        run: sh scripts/bpf-smoke.sh
+      - name: every probe, privileged
+        run: sh scripts/bpf-smoke.sh all
+      # Informational: whether the LSM's default container profile lets -lock, -fileio and -in write kprobe_events.
+      - name: every probe, compose.yml's capabilities
+        continue-on-error: true
+        run: sh scripts/bpf-smoke.sh caps-all
+      - name: systemd unit (deploy/systemd/prioby.service), the binary from the image
+        run: |
+          id=$(docker create prioby:check) && sudo docker cp "$id:/prioby" /usr/local/bin/prioby && docker rm "$id"
+          sudo install -m 0644 deploy/systemd/prioby.service /etc/systemd/system/prioby.service
+          sudo systemd-analyze verify /etc/systemd/system/prioby.service
+          sudo systemctl daemon-reload && sudo systemctl start prioby
+          sleep 45
+          sudo journalctl -u prioby --no-pager | tail -30
+          systemctl is-active prioby
+          sudo journalctl -u prioby --no-pager | grep -q 'probe net_wait attached'
+          curl -sf http://127.0.0.1:9464/status
+
+  compare-action:
+    # The Action's plumbing (inputs, outputs, exit code) against an empty Parca: it must report "error", not pass.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      parca:
+        image: ghcr.io/parca-dev/parca:v0.30.1
+        ports: ["7070:7070"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - id: compare
+        continue-on-error: true
+        uses: ./.github/actions/prioby-compare
+        with:
+          parca: http://localhost:7070
+          container: no-such-app
+          a: version=1
+          b: version=2
+          comment: "false"
+      - name: The Action reported the missing data
+        env:
+          RESULT: ${{ steps.compare.outputs.result }}
+          OUTCOME: ${{ steps.compare.outcome }}
+        run: '[ "$RESULT" = error ] && [ "$OUTCOME" = failure ] || { echo "result=$RESULT outcome=$OUTCOME"; exit 1; }'
