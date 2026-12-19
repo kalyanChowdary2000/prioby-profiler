@@ -1,12 +1,14 @@
 # Prioby SDK: Java
 
-Names the method waiting on each `java.net.http.HttpClient.send` (`prioby_async`, kind `http`) and each JDBC query (kind `db`), reports allocated memory by stack (`prioby_memory`, `alloc_space`), and, if you ask, counts calls of your own methods exactly (`prioby_calls`, Java 25+). One jar, no dependencies; the data comes from JDK Flight Recorder (JFR) inside the JVM. JDK 17 or newer, with the `jdk.jfr` module. On Java 25 and newer the SDK also changes the bytecode of JDBC `execute*` methods as their classes load, so every query is timed (below). Settings, memory and cost for all languages: [README](README.md).
+Names the method waiting on each `java.net.http.HttpClient.send`, and on Java 25 and newer each `sendAsync` (`prioby_async`, kind `http`) and each JDBC query (kind `db`), reports allocated memory by stack (`prioby_memory`, `alloc_space`), and, if you ask, counts calls of your own methods exactly (`prioby_calls`, Java 25+). One jar, no dependencies; the data comes from JDK Flight Recorder (JFR) inside the JVM. JDK 17 or newer, with the `jdk.jfr` module. On Java 25 and newer the SDK also changes the bytecode of JDBC `execute*` methods and of the JDK's `HttpClient` `sendAsync` as their classes load, so every query and every async request is timed (below). Settings, memory and cost for all languages: [README](README.md).
 
 ## Build
 
 ```sh
 sh sdk/java/build.sh   # builds sdk/java/build/prioby.jar in a JDK container and runs the self-checks
 ```
+
+From a registry, once the release workflow has published it: the same jar is `io.github.kalyanchowdary2000:prioby:0.1.0` on Maven Central, for example `mvn dependency:copy -Dartifact=io.github.kalyanchowdary2000:prioby:0.1.0 -DoutputDirectory=/opt/prioby` (it is saved as `prioby-0.1.0.jar`). It is an agent, not a library: do not add it to the app's dependencies.
 
 ## Turn it on
 
@@ -30,10 +32,10 @@ CMD ["java", "-jar", "/app/app.jar"]
 Look for this line in the app's log:
 
 ```
-prioby: sdk 0.1.0 on, sending to http://parca:7070; hooks: HttpClient.send, JDBC; memory: on
+prioby: sdk 0.1.0 on, sending to http://parca:7070; hooks: HttpClient.send, HttpClient.sendAsync, JDBC; memory: on
 ```
 
-With `PRIOBY_COUNT` (Java 25+) the hooks end with `, count Repo.save priced`.
+The hooks are what this JVM has: Java 17 to 24 show `HttpClient.send, JDBC (reads over 1 ms)`; a runtime without the `java.net.http` or `java.sql` module (some `jlink` images) leaves that part out, and `hooks: none` if it has neither. With `PRIOBY_COUNT` (Java 25+) the hooks end with `, count Repo.save priced`. With `PRIOBY_MEMORY=0` the line ends with `memory: off (PRIOBY_MEMORY=0)`.
 
 A Java runtime built without the `jdk.jfr` module (some `jlink` images) prints `prioby: not started: java.lang.NoClassDefFoundError: jdk/jfr/…` and the app runs on without the SDK.
 
@@ -42,13 +44,14 @@ A Java runtime built without the `jdk.jfr` module (some `jlink` images) prints `
 | What | How | Kind |
 |---|---|---|
 | `java.net.http.HttpClient.send` | JFR `jdk.ThreadPark` events (waits over 1 ms) whose stack holds `HttpClientImpl.send`: the calling thread parks until the reply, while HttpClient's own thread reads the socket, so the collector sees only the app | `http` |
+| `HttpClient.sendAsync`, Java 25+ | The JDK's `HttpClientImpl` is changed as it loads: the `CompletableFuture` that `sendAsync` returns is timed from the call until it completes (reply, error or cancel), under the calling method's stack, taken at the call. Every call, however short. `send` does not go through this wrapper, so it is not counted twice | `http` |
 | JDBC, Java 25+: `execute`, `executeQuery`, `executeUpdate`, `executeLargeUpdate`, `executeBatch`, `executeLargeBatch` of any class that implements `java.sql.Statement` (the driver's `PreparedStatement` and `CallableStatement`, pool proxies such as HikariCP's) | Each such class is changed as it loads (the JDK's own `java.lang.classfile`): the method's body moves to a private method and the method becomes a wrapper that times every call, however short, as a JFR event with the caller's stack. A statement that calls another (a pool proxy calling the driver) is counted once | `db`, with `operation` |
 | JDBC, Java 17 to 24 | JFR `jdk.SocketRead` events (reads over 1 ms) whose stack holds an `execute*` method of a class that implements `java.sql.Statement`: the driver reads the reply in the calling thread, as PostgreSQL's and MySQL's do | `db` |
 
 - `operation` (Java 25+): `SELECT orders`, the statement's first word and the table after `FROM`, `INTO` or `UPDATE`, never values, as in Node and Python. A `PreparedStatement` gets the SQL it was prepared with (`Connection.prepareStatement` and `prepareCall` are wrapped too). The first 50 different operations in a process get their own label, later ones `other`.
 - Why Java 17 to 24 is approximate: JFR does not see the SQL, and its socket events have a 1 ms threshold, so `calls` there are the reads that waited 1 ms or more (about the number of queries that took 1 ms or more); faster ones are not seen and there is no `operation`. Changing bytecode without a dependency needs `java.lang.classfile`, final in Java 25.
 - The collector also names blocking JDBC waits (per port, `prioby_net`); the SDK adds them as `prioby_async` under the calling method.
-- Not covered: `sendAsync` without a later wait on the same thread.
+- Not covered: `sendAsync` on Java 17 to 24, and async clients other than the JDK's (Spring `WebClient`/Reactor Netty, Lettuce, gRPC-java, R2DBC, the async MongoDB driver): the SDK does not name their waits. Blocking clients (OkHttp and Apache HttpClient `execute`, Jedis, the MongoDB sync driver) wait in the calling thread, so the collector names them (`prioby_net`).
 - Tested with the PostgreSQL driver 42.7.4 against PostgreSQL 16: on Java 25, 45 `SELECT orders` and 30 `INSERT orders` (a `PreparedStatement`) gave exactly 45 and 30 calls under the calling method; on Java 21 the same run gave 66 reads of 1 ms or more for 76 queries.
 
 ## Count calls of your methods
@@ -65,8 +68,12 @@ Java 25 or newer. Sends `prioby_calls` with `calls` (exact count) and `call_time
 
 ## Memory
 
-JFR `jdk.ObjectAllocationSample`, at most 150 samples a second. This is the allocation rate (bytes allocated), not live bytes.
+JFR `jdk.ObjectAllocationSample`, at most 150 samples a second. This is the allocation rate (bytes allocated), not live bytes. `PRIOBY_MEMORY=0` turns it off; the async waits and call counts stay on.
+
+## At exit
+
+When the JVM exits normally (end of `main`, `System.exit`, SIGTERM), a shutdown hook uploads what was recorded since the last upload, with 2 s limits to connect and to read the reply, so a short job still sends its data and a stuck server barely delays shutdown. A JVM killed with SIGKILL sends nothing more.
 
 ## Self-check
 
-`sh sdk/java/build.sh` runs the encoder and `operation` checks, then runs the self-check program as an app with the SDK on, on Java 25 and on Java 21: against an unreachable server; with a `java.sql.Statement` whose `execute` of `SELECT * FROM orders` waits 30 ms on a local socket (three calls must be recorded as `db` under the calling method), and on Java 25 also 100 instant `UPDATE carts`, 2 `INSERT items` through `prepareStatement` and 60 different tables (50 labels and `other`), each counted exactly; with `PRIOBY_COUNT` (Java 25: 1005 calls of a static method, a slow one, one that throws and a nested class's method; Java 21: the message); and on a JVM without the `jdk.jfr` module. All must run to the end and exit.
+`sh sdk/java/build.sh` runs the encoder and `operation` checks, then runs the self-check program as an app with the SDK on, on Java 25 and on Java 21: against an unreachable server (the startup line must list the hooks of that Java version, and the upload at exit must be tried); with a local HTTP server that answers after 30 ms (`send` must be recorded under its caller, and on Java 25 three `sendAsync` calls joined later in another method must be recorded as 3 calls under the method that made them); with allocations in one method (recorded under it; none with `PRIOBY_MEMORY=0`); with a `java.sql.Statement` whose `execute` of `SELECT * FROM orders` waits 30 ms on a local socket (three calls must be recorded as `db` under the calling method), and on Java 25 also 100 instant `UPDATE carts`, 2 `INSERT items` through `prepareStatement` and 60 different tables (50 labels and `other`), each counted exactly; with `PRIOBY_COUNT` (Java 25: 1005 calls of a static method, a slow one, one that throws and a nested class's method; Java 21: the message); on a JVM without `java.sql` and `java.net.http` (`hooks: none`); and on a JVM without the `jdk.jfr` module. All must run to the end and exit.

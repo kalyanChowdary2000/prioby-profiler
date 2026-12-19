@@ -28,14 +28,17 @@ import jdk.jfr.consumer.RecordingStream;
  * PRIOBY_SDK_ENABLED=1. Everything is read from JFR, in-process (RecordingStream, JDK 14+).
  * Never stops the app: any failure (no jdk.jfr module, unreachable server) is caught and logged.
  * - prioby_async kind=http: java.net.http.HttpClient.send parks the calling thread until the reply; jdk.ThreadPark
- *   events whose stack holds HttpClientImpl.send give the waiting method and the wait.
+ *   events whose stack holds HttpClientImpl.send give the waiting method and the wait. Java 25+: sendAsync too, timed
+ *   from the call until its CompletableFuture completes, under the calling method (Http, java.lang.classfile).
  * - prioby_async kind=db: JDBC. Java 25+: every execute* call, timed by a wrapper put around it as the class loads
  *   (Jdbc, the JDK's own java.lang.classfile), with an operation label ("SELECT orders"). Java 17-24: jdk.SocketRead
  *   events (reads over 1 ms) whose stack holds an execute* method of a java.sql.Statement, no operation label.
  * - prioby_memory: jdk.ObjectAllocationSample (throttled allocation samples with stacks, JDK 16+), alloc_space.
+ *   PRIOBY_MEMORY=0 leaves it off.
  * - prioby_calls (PRIOBY_COUNT=fn1,fn2, Java 25+): JFR's jdk.MethodTrace event (JEP 520) for the methods named.
- * shortcut: HttpClient.send and JDBC only (sendAsync with no later wait and other clients are not covered); before
- * Java 25, JDBC calls are reads that waited 1 ms or more, so a query answered faster is not seen.
+ * At exit, one last upload (2 s limits). shortcut: JDK HttpClient and JDBC only (reactive and other async clients, and
+ * sendAsync before Java 25, are not covered); before Java 25, JDBC calls are reads that waited 1 ms or more, so a
+ * query answered faster is not seen.
  */
 public final class Agent {
     static final String VERSION = "0.1.0"; // also in build.sh (jar manifest)
@@ -61,33 +64,43 @@ public final class Agent {
         long every = (long) (1000 * Double.parseDouble(env("PRIOBY_FLUSH", "10")));
         java.util.TreeSet<String> count = new java.util.TreeSet<>();
         for (String n : env("PRIOBY_COUNT", "").split(",")) if (n.trim().matches("[\\w$.]+")) count.add(n.trim());
-        boolean java25 = Runtime.version().feature() >= 25, exact = false;
-        if (java25 && ModuleLayer.boot().findModule("java.sql").isPresent()) {
+        boolean java25 = Runtime.version().feature() >= 25, exact = false, async = false, memory = !"0".equals(System.getenv("PRIOBY_MEMORY"));
+        boolean sql = ModuleLayer.boot().findModule("java.sql").isPresent(), http = ModuleLayer.boot().findModule("java.net.http").isPresent();
+        if (java25 && sql) {
             try { Class.forName("prioby.Jdbc").getMethod("install", Instrumentation.class).invoke(null, inst); exact = true; } catch (Throwable x) { warn("jdbc: " + x); }
         }
+        if (java25 && http) {
+            try { Class.forName("prioby.Http").getMethod("install", Instrumentation.class).invoke(null, inst); async = true; } catch (Throwable x) { warn("http: " + x); }
+        }
         if (!count.isEmpty() && !java25) { System.err.println("prioby: PRIOBY_COUNT needs Java 25 or newer"); count.clear(); }
-        Jfr.start(exact, count);
-        System.err.println("prioby: sdk " + VERSION + " on, sending to " + server + "; hooks: HttpClient.send, JDBC" + (count.isEmpty() ? "" : ", count " + String.join(" ", count)) + "; memory: on");
+        Jfr.start(exact, count, memory);
+        List<String> hooks = new ArrayList<>(); // what this JVM actually has (a jlink image may lack java.sql or java.net.http)
+        if (http) hooks.add(async ? "HttpClient.send, HttpClient.sendAsync" : "HttpClient.send");
+        if (sql) hooks.add(exact ? "JDBC" : "JDBC (reads over 1 ms)");
+        if (!count.isEmpty()) hooks.add("count " + String.join(" ", count));
+        System.err.println("prioby: sdk " + VERSION + " on, sending to " + server + "; hooks: " + (hooks.isEmpty() ? "none" : String.join(", ", hooks)) + "; memory: " + (memory ? "on" : "off (PRIOBY_MEMORY=0)"));
         Thread t = new Thread(() -> {
             while (true) {
-                try { Thread.sleep(every); flush(server); } catch (InterruptedException ie) { return; } catch (Throwable x) { warn("flush: " + x); }
+                try { Thread.sleep(every); flush(server, 10000); } catch (InterruptedException ie) { return; } catch (Throwable x) { warn("flush: " + x); }
             }
         }, "prioby-flush");
         t.setDaemon(true);
         t.start();
+        // the last batch (up to PRIOBY_FLUSH of data) at exit; short limits so a stuck server barely delays shutdown
+        try { Runtime.getRuntime().addShutdownHook(new Thread(() -> { try { flush(server, 2000); } catch (Throwable x) { warn("flush: " + x); } }, "prioby-exit")); }
+        catch (Throwable x) { warn("exit: " + x); }
     }
 
     /** Everything that names a jdk.jfr type, in its own class: on a JVM without the jdk.jfr module only this class
      *  fails to load (inside start's try), not Agent itself, which the JVM must load to call premain. */
     static final class Jfr {
-        static void start(boolean exactJdbc, java.util.Set<String> count) throws InterruptedException {
+        static void start(boolean exactJdbc, java.util.Set<String> count, boolean memory) throws InterruptedException {
             java.util.concurrent.CountDownLatch running = new java.util.concurrent.CountDownLatch(1);
             jdk.jfr.FlightRecorder.addListener(new jdk.jfr.FlightRecorderListener() {
                 @Override public void recordingStateChanged(jdk.jfr.Recording r) { if (r.getState() == jdk.jfr.RecordingState.RUNNING) running.countDown(); }
             });
             RecordingStream rs = new RecordingStream();
             rs.enable("jdk.ThreadPark").withThreshold(Duration.ofMillis(1)).withStackTrace();
-            rs.enable("jdk.ObjectAllocationSample").with("throttle", "150/s").withStackTrace();
             rs.onEvent("jdk.ThreadPark", e -> {
                 if (e.getStackTrace() == null || "prioby-flush".equals(threadName(e))) return;
                 boolean http = false;
@@ -128,9 +141,12 @@ public final class Agent {
                     add(false, "call\0\0", e, e.getDuration().toNanos(), 1, new String[]{cls + "." + mn, cls, "0"}); // the stack is the caller's
                 });
             }
-            rs.onEvent("jdk.ObjectAllocationSample", e -> {
-                if (e.getStackTrace() != null) add(true, "", e, e.getLong("weight"), 0, null);
-            });
+            if (memory) {
+                rs.enable("jdk.ObjectAllocationSample").with("throttle", "150/s").withStackTrace();
+                rs.onEvent("jdk.ObjectAllocationSample", e -> {
+                    if (e.getStackTrace() != null) add(true, "", e, e.getLong("weight"), 0, null);
+                });
+            }
             // not rs.startAsync(): its thread is not a daemon, so the JVM would never exit after main returns
             Thread jfr = new Thread(() -> { try { rs.start(); } catch (Throwable x) { warn("jfr: " + x); } }, "prioby-jfr");
             jfr.setDaemon(true);
@@ -167,25 +183,29 @@ public final class Agent {
 
         static void add(boolean mem, String kind, RecordedEvent e, long v, long calls, String[] leaf) {
             List<String[]> fs = new ArrayList<>();
-            StringBuilder key = new StringBuilder(kind);
-            if (leaf != null) { fs.add(leaf); key.append(leaf[0]).append('\n'); }
+            if (leaf != null) fs.add(leaf);
             for (RecordedFrame f : e.getStackTrace().getFrames()) { // leaf first, like pprof
                 if (!f.isJavaFrame() || f.getMethod().getType().getName().equals("prioby.Jdbc")) continue;
-                String[] fr = {name(f), f.getMethod().getType().getName(), String.valueOf(Math.max(0, f.getLineNumber()))};
-                fs.add(fr);
-                key.append(fr[0]).append(':').append(fr[2]).append('\n');
+                fs.add(new String[]{name(f), f.getMethod().getType().getName(), String.valueOf(Math.max(0, f.getLineNumber()))});
             }
-            String k = key.toString();
-            synchronized (LOCK) {
-                frames.putIfAbsent(k, fs);
-                long[] a = (mem ? alloc : async).computeIfAbsent(k, x -> new long[2]);
-                a[0] += v;
-                a[1] += calls;
-            }
+            record(mem, kind, fs, v, calls);
         }
     }
 
-    static void flush(String server) throws Exception {
+    /** Adds v (and calls) to the stack fs ({name, class, line}, leaf first) of this kind. */
+    static void record(boolean mem, String kind, List<String[]> fs, long v, long calls) {
+        StringBuilder key = new StringBuilder(kind);
+        for (String[] f : fs) key.append(f[0]).append(':').append(f[2]).append('\n');
+        String k = key.toString();
+        synchronized (LOCK) {
+            frames.putIfAbsent(k, fs);
+            long[] a = (mem ? alloc : async).computeIfAbsent(k, x -> new long[2]);
+            a[0] += v;
+            a[1] += calls;
+        }
+    }
+
+    static void flush(String server, int timeoutMs) throws Exception {
         Map<String, long[]> as, al;
         Map<String, List<String[]>> fs;
         long start, now = System.currentTimeMillis();
@@ -208,8 +228,8 @@ public final class Agent {
         HttpURLConnection c = (HttpURLConnection) URI.create(server + "/api/profiles/writeraw").toURL().openConnection();
         c.setRequestMethod("POST");
         c.setDoOutput(true);
-        c.setConnectTimeout(10000);
-        c.setReadTimeout(10000);
+        c.setConnectTimeout(timeoutMs);
+        c.setReadTimeout(timeoutMs);
         c.setRequestProperty("content-type", "application/json");
         String token = System.getenv("PRIOBY_TOKEN");
         if (token != null && !token.isEmpty()) c.setRequestProperty("authorization", "Bearer " + token);
@@ -394,6 +414,8 @@ public final class Agent {
             List<String> keep = new ArrayList<>();
             for (long t = System.currentTimeMillis(); System.currentTimeMillis() - t < 3000; ) keep.add(String.valueOf(System.nanoTime()));
             if (System.getProperty("prioby.check.jdbc") != null) JdbcCheck.run(); // not with --limit-modules: needs java.sql
+            if (System.getProperty("prioby.check.http") != null) HttpCheck.run();
+            if (System.getProperty("prioby.check.memory") != null) memoryCheck(!"0".equals(System.getenv("PRIOBY_MEMORY")));
             if (System.getProperty("prioby.check.count") != null) CountCheck.run();
         }
         System.out.println("self-check ok");
@@ -417,6 +439,62 @@ public final class Agent {
             }
         }
         return out;
+    }
+
+    /** Allocation samples under fill (PRIOBY_FLUSH=60: none sent yet), or none at all with PRIOBY_MEMORY=0. */
+    static void memoryCheck(boolean on) throws InterruptedException {
+        List<long[]> kept = fill();
+        long bytes = 0;
+        Thread.sleep(2500); // JFR hands events over about once a second
+        synchronized (LOCK) {
+            for (Map.Entry<String, long[]> e : alloc.entrySet()) if (frames.get(e.getKey()).stream().anyMatch(f -> f[0].equals("prioby.Agent.fill"))) bytes += e.getValue()[0];
+            if (on ? bytes < 1_000_000 : !alloc.isEmpty()) throw new AssertionError("memory: " + bytes + " bytes under fill, " + alloc.size() + " stacks, " + kept.size());
+        }
+        System.out.println(on ? "memory ok" : "memory off ok");
+    }
+
+    static List<long[]> fill() { // 0.5 s of 1 KB arrays: enough samples at 150 a second
+        List<long[]> keep = new ArrayList<>();
+        for (long t = System.currentTimeMillis(); System.currentTimeMillis() - t < 500; ) { keep.add(new long[128]); if (keep.size() > 10_000) keep.clear(); }
+        return keep;
+    }
+
+    /** A local HTTP server that answers after 30 ms: sendAsync x3 in fetchQuotes, joined later in run (Java 25+: 3 calls
+     *  under fetchQuotes, at least 90 ms in all), and send in fetchOne (the park of the calling thread, 25 ms or more). */
+    static final class HttpCheck {
+        static void run() {
+            com.sun.net.httpserver.HttpServer srv = null;
+            try {
+                srv = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+                srv.createContext("/", x -> {
+                    try { Thread.sleep(30); } catch (InterruptedException ie) { /* answer now */ }
+                    x.sendResponseHeaders(200, 2);
+                    try (OutputStream o = x.getResponseBody()) { o.write("ok".getBytes()); }
+                });
+                srv.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
+                srv.start();
+                java.net.http.HttpClient c = java.net.http.HttpClient.newBuilder().version(java.net.http.HttpClient.Version.HTTP_1_1).build();
+                URI u = URI.create("http://127.0.0.1:" + srv.getAddress().getPort() + "/quote");
+                for (java.util.concurrent.CompletableFuture<?> f : fetchQuotes(c, u)) f.join();
+                fetchOne(c, u);
+                Map<String, long[]> async = recorded("prioby.Agent$HttpCheck.fetchQuotes"), sync = recorded("prioby.Agent$HttpCheck.fetchOne");
+                if (Runtime.version().feature() >= 25 && (async.get("http") == null || async.get("http")[1] != 3 || async.get("http")[0] < 90_000_000L))
+                    throw new AssertionError("http: sendAsync: " + (async.get("http") == null ? "none" : async.get("http")[1] + " calls, " + async.get("http")[0] + " ns"));
+                if (sync.get("http") == null || sync.get("http")[0] < 25_000_000L) throw new AssertionError("http: send: " + sync.keySet());
+                System.out.println("http ok");
+            } catch (Exception x) { throw new AssertionError("http", x); }
+            finally { if (srv != null) srv.stop(0); }
+        }
+
+        static List<java.util.concurrent.CompletableFuture<?>> fetchQuotes(java.net.http.HttpClient c, URI u) {
+            List<java.util.concurrent.CompletableFuture<?>> fs = new ArrayList<>();
+            for (int i = 0; i < 3; i++) fs.add(c.sendAsync(java.net.http.HttpRequest.newBuilder(u).build(), java.net.http.HttpResponse.BodyHandlers.ofString()));
+            return fs;
+        }
+
+        static void fetchOne(java.net.http.HttpClient c, URI u) throws Exception {
+            c.send(java.net.http.HttpRequest.newBuilder(u).build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+        }
     }
 
     /** java.sql proxies: a Statement whose execute of "... orders" waits 30 ms for a local server's reply, as a driver
