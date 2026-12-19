@@ -200,6 +200,9 @@ func netProbe(onDur func(id uint64, e netEvent)) *extProbe {
 			}
 			cl = append(cl, l)
 		}
+		if unixRounds {
+			cl = append(cl, attachUnix(&o)...)
+		}
 		rd, err := ringbuf.NewReader(o.Events)
 		if err != nil {
 			return cl, err

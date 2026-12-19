@@ -63,7 +63,7 @@ func (r *traceReporter) round(h half) {
 			r.missed.Add(1)
 		}
 	}
-	netStreams[min(h.kind>>4, 2)].seen()
+	netStreams[min(h.kind>>4&3, 2)].seen() // kindUnix (0x40): stream 0, the TCP rounds'
 	k := h.key
 	k.DPort, k.Kind = h.dport, h.kind
 	if r.gp != nil && hasFrame(fs, httpWriters) && r.gp.timesHTTP(uint32(k.PID)) {
@@ -88,7 +88,7 @@ func (r *traceReporter) onDur(id uint64, e netEvent) {
 // netCall adds one timed network call (start: unix ns) to prioby_net, in its latency bucket, with its
 // claim on the calls not unwound (addW), and offers it to prioby_slow. fs nil: a call not unwound.
 func (r *traceReporter) netCall(k seriesKey, fs []frame, dur uint64, start int64, claimNs, claimN float64) {
-	if k.Proto == "" && k.Kind&0xf0 != kindUDP {
+	if k.Proto == "" && k.Kind&0xf0 != kindUDP && k.Kind&0xf0 != kindUnix {
 		k.Proto = "tcp" // every call carries proto: Parca's regex matchers never match a missing label
 	}
 	k.Le = leOf(dur)
@@ -230,6 +230,7 @@ func run() int {
 	doGC := flag.Bool("gc", false, "time Go GC stop-the-world pauses per process, kernel 6.6+, Go 1.21+ (profile prioby_gc)")
 	doFileio := flag.Bool("fileio", false, "time reads and writes of regular files per stack (profile prioby_fileio, label op)")
 	doRunq := flag.Bool("runq", false, "time CPU run-queue delay, waits to run after a wakeup or a preemption (the kernel's schedstat run_delay), per stack (profile prioby_runq)")
+	flag.BoolVar(&unixRounds, "unix", false, "with -net, also time rounds on Unix stream sockets: databases and other servers reached over a socket path (label proto=unix, no dport)")
 	doIn := flag.Bool("in", false, "time incoming HTTP/1.x requests on server sockets, from the request's first bytes read to its last response write, per route, status class and listening port, under the stack that wrote the response (profile prioby_in); HTTPS, HTTP/2 and gRPC servers are not seen")
 	callNames := flag.String("calls", "", "count calls of these native functions, comma-separated, named as Parca shows them (e.g. main.scoreOrders, score_orders); uprobes, kernel >= 6.6 (profile prioby_calls)")
 	every := flag.Duration("flush", 10*time.Second, "how often profiles are written to Parca")
