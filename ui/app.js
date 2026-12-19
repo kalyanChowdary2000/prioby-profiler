@@ -609,10 +609,10 @@ async function fnPage(q) {
   // share of the app
   // every kind of wait in the app's own code (each wait once, in its deepest own function: "Its own"), counted like
   // "measured"; idle threads' futex sleeps and other waits outside your code are left out
-  const kOf = Object.fromEntries(Object.keys(out.waits).map((t, i) => [t, SIGNALS[i][0]]))
+  const kOf = Object.fromEntries(Object.keys(out.waits).map((t, i) => [t, SIGNALS[i]?.[0]])) // WAITS may end with kinds that have no signal (GC, incoming requests)
   const tot = Object.fromEntries(Object.keys(out.waits).map((t) => [t, Object.values(out.self?.[t] ?? {}).reduce((x, y) => x + y, 0)]))
   const appNet = Object.entries(tot).some(([t, v]) => kOf[t] === "net" && v > 0)
-  const appWait = Object.entries(tot).reduce((s, [t, v]) => s + ((appNet && (kOf[t] === "db" || kOf[t] === "http")) || kOf[t] === "stream" || kOf[t] === "chan" ? 0 : v), 0)
+  const appWait = Object.entries(tot).reduce((s, [t, v]) => s + (!kOf[t] || (appNet && (kOf[t] === "db" || kOf[t] === "http")) || kOf[t] === "stream" || kOf[t] === "chan" ? 0 : v), 0)
   const fnWait = summed.filter((p) => p.sig.k !== "cpu").reduce((t, p) => t + p.total, 0)
   const cpuShare = cpu && out.cpuTotalNs.a ? cpu.total / out.cpuTotalNs.a : 0, waitShare = appWait ? Math.min(1, fnWait / appWait) : 0
   const file = fileOf(fn, per), lines = waits.flatMap((p) => p.f.lines.map(([l, v]) => ({ l, v, sig: p.sig }))).filter((x) => x.l && x.v >= total * 0.005 && file && !(goroot(file) && !stdGo(fn)))
