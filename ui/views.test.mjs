@@ -41,13 +41,13 @@ test("compareRows: judged like the gate, most slower first", () => {
   assert.equal(by.fewCpu.change, null) // counted calls on both sides, too few: compare.mjs does not fall back to the share
 })
 
-test("dataStart: the first slice with data, the server's first when given", () => {
+test("dataStart: the first slice with data, the server's dataFrom when given", () => {
   const apps = [{ spark: { cpuNs: [0, 0, 0, 5], netNs: [0, 0, 0, 0] } }, { spark: { cpuNs: [0, 0, 7, 0], netNs: [0, 0, 0, 0] } }]
   assert.equal(dataStart({ apps, from: 0, to: 400, buckets: 4 }), 200)
   assert.equal(dataStart({ apps: [{ spark: { cpuNs: [1, 0, 0, 0] } }], from: 0, to: 400, buckets: 4 }), null) // from the start
   assert.equal(dataStart({ apps: [], from: 0, to: 400, buckets: 4 }), null)
-  assert.equal(dataStart({ apps, from: 0, to: 400, buckets: 4, first: 50 }), 50)
-  assert.equal(dataStart({ apps, from: 100, to: 400, buckets: 4, first: 50 }), null)
+  assert.equal(dataStart({ apps, from: 0, to: 400, buckets: 4, dataFrom: 50 }), 50)
+  assert.equal(dataStart({ apps, from: 100, to: 400, buckets: 4, dataFrom: 50 }), null)
 })
 
 test("rangeOf: from/to, a preset, or nothing", () => {
@@ -67,4 +67,13 @@ test("times: the day on ranges over a day, datetime-local values read back", () 
 
 test("sortValue reads times as shown", () => {
   assert.ok(sortValue("5.97 s") > sortValue("604 ms"))
+})
+
+test("compareRows: idle kinds are shown, not judged; a zero CPU per call in build A is no change", () => {
+  const w = (calls, a, b) => ({ fn: "f", a: { calls, nsPerCall: a }, b: { calls, nsPerCall: b } })
+  const out = { waits: { "Channel waits (Go)": [w(20, 1e6, 9e6)] }, cpu: [{ fn: "g", a: { calls: 20, nsPerCall: 0, share: 0 }, b: { calls: 20, nsPerCall: 5e6, share: 0.1 } }] }
+  const rows = compareRows(out, () => null, ["CPU", "c"], new Set(["Channel waits (Go)"]))
+  const idle = rows.find((r) => r.fn === "f"), cpu = rows.find((r) => r.fn === "g")
+  assert.equal(idle.change, null); assert.equal(idle.note, "includes idle time, not judged")
+  assert.equal(cpu.change, null)
 })

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Prioby UI: the page to read Prioby's data. Parca is its store: it reads Parca's HTTP query API (with the
 // code of tools/compare/compare.mjs, so the numbers are the same) and the collectors' /status, and draws the
-// tables, charts and flame graphs itself. Parca stays unmodified. Needs only Node 18 or newer: no packages.
+// tables, charts and flame graphs itself. Parca stays unmodified. Needs only Node 20.3 or newer (AbortSignal.any): no packages.
 //
 // Settings (environment variables):
 //   PARCA          Parca server this UI reads                      default http://localhost:7070
@@ -22,7 +22,7 @@ import { lookup } from "node:dns/promises"
 import { gzipSync } from "node:zlib"
 import { pathToFileURL } from "node:url"
 import { AsyncLocalStorage } from "node:async_hooks"
-import { parcaClient, collect, compare, fnTotals, parseProfile, flameTree, neighbours, stepOf, CPU, JS_CPU, WAITS, IDLE, MARKER, typeQuery, esc } from "../tools/compare/compare.mjs"
+import { parcaClient, collect, compare, fnTotals, parseProfile, flameTree, neighbours, stepOf, CPU, JS_CPU, WAITS, IDLE, MARKER, OWN_FILES, typeQuery, esc } from "../tools/compare/compare.mjs"
 
 const url = (s) => (/^https?:\/\//.test(s) ? s : `http://${s}`).replace(/\/$/, "")
 const PARCA = url(process.env.PARCA || "http://localhost:7070")
@@ -117,8 +117,6 @@ function rootsOf(totals) {
 // The app's own code by its file, for names with no namespace (JavaScript, Bun, Python, Ruby): a source file of the
 // app, not a package (node_modules, site-packages, gems), the runtime (node:, bun:, [native code]) or the standard
 // library. match=own-files picks it; it is tested on a function's name and file, like compare()'s match.
-const SRC = /\.(?:[cm]?[jt]sx?|py|rb)$/, DEP = /node_modules\/|site-packages\/|dist-packages\/|\/gems\/|\/lib\/(?:python\d|ruby\/)|^(?:node|internal|bun):|^<frozen /
-const OWN_FILES = { source: "own-files", test: (fn, file) => SRC.test(file ?? "") && !DEP.test(file) }
 // Which functions a page lists: match=auto picks the app's own code (Go's package main, else a namespace named like
 // the container: cartservice in ob-cartservice, else its own source files), else every function; any other match is
 // a regular expression.
@@ -162,12 +160,12 @@ async function hotOf(queries, re, r) {
   return { hot: [...by.values()].sort((a, b) => b.ns - a.ns).slice(0, 5), self }
 }
 // A pattern from the page (match, hide): own-files, or a regular expression of at most 200 characters with no
-// repeated group that repeats inside ((a+)+) and no back-reference: the server has one thread, and such a pattern can
-// hold it for minutes. shortcut: alternations that overlap ((a|aa)+) still pass; run patterns in a worker if that bites.
+// quantifier on a group ((a+)+, ((.+))+x) and no back-reference: the server has one thread, and such a pattern can
+// hold it for minutes. A function-name filter has no need to repeat a group; `(a|b)?` is allowed.
 const regex = (s, name = "match") => {
   if (!s) return null
   if (s === OWN_FILES.source) return OWN_FILES
-  if (s.length > 200 || /\([^)]*[+*{][^)]*\)[+*{]/.test(s) || /\\[1-9]/.test(s)) throw new Bad(`${name}: want a pattern of at most 200 characters, with no repeated group that repeats inside ((a+)+) and no back-references`)
+  if (s.length > 200 || /\)[+*{]/.test(s) || /\\[1-9]/.test(s)) throw new Bad(`${name}: want a pattern of at most 200 characters, with no quantifier on a group ((a+)+) and no back-references`)
   try { return new RegExp(s) } catch (e) { throw new Bad(`${name}: ${e.message}`) }
 }
 const exact = (s) => { if (!s) throw new Bad("container is required"); return "^" + s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$" }
@@ -219,7 +217,7 @@ const api = {
     const fn = q.get("fn"), hide = regex(q.get("hide"), "hide") // fn: only the stacks that pass through it; hide: frames to leave out
     let all = await samplesOf(query, range(q))
     if (fn) all = all.filter((s) => s.frames.some((f) => f.fn === fn))
-    if (hide) all = all.map((s) => ({ ...s, frames: s.frames.filter((f) => !hide.test(f.fn)) }))
+    if (hide) all = all.map((s) => ({ ...s, frames: s.frames.filter((f) => !hide.test(f.fn, f.file)) }))
     if (q.get("invert") === "1") all = all.map((s) => ({ ...s, frames: [...s.frames].reverse() })) // bottom-up: from where the time is spent to its callers
     const tree = flameTree(all, min)
     return { unit: type.unit, delta: type.delta, sampleType: type.sampleType, tree }
@@ -497,12 +495,12 @@ const api = {
 // /metrics, for Prometheus alerts: per app (container, version) its network and disk waits, and per function of its own
 // code (the app page's top 5, `hot`) its waits, all over the last 5 minutes. Built at most once a minute, in the
 // background after the first scrape: each app costs about 15 Parca queries (20 apps took 12 s in the lab, more than
-// Prometheus' 10 s scrape timeout). Numbers older than 5 minutes are not served: the scrape waits, or fails with Parca.
+// Prometheus' 10 s scrape timeout). Built outside the scrape's request, so a scrape that times out does not cancel it. Numbers older than 5 minutes are not served: the scrape waits, or fails with Parca.
 const KINDS = ["network", "fsync", "db", "http", "grpc", "connect", "dns", "failed", "stream", "lock", "fileio", "runq", "chan", "gc", "in"] // WAITS in order
 const metricsCache = { at: 0, text: null, running: null }
 async function metrics() {
   if (Date.now() - metricsCache.at > 60e3)
-    metricsCache.running ??= buildMetrics().then((text) => Object.assign(metricsCache, { at: Date.now(), text })).finally(() => { metricsCache.running = null })
+    metricsCache.running ??= request.exit(buildMetrics).then((text) => Object.assign(metricsCache, { at: Date.now(), text })).finally(() => { metricsCache.running = null })
   const run = metricsCache.running
   if (metricsCache.text == null || Date.now() - metricsCache.at > 300e3) await run
   else run?.catch(() => {}) // a failed refresh is tried again at the next scrape

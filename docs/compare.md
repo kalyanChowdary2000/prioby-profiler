@@ -1,6 +1,6 @@
 # Compare two deploys
 
-`tools/compare/compare.mjs` puts one app's two builds side by side, per function: CPU, share of the app's CPU, waits on the database, other services and the disk, time per call, and with the SDKs async waits and memory. It reads your Parca server; it needs Node 18 or newer and no packages, so you can copy the one file anywhere (`curl -O https://raw.githubusercontent.com/kalyanChowdary2000/prioby-profiler/main/tools/compare/compare.mjs`).
+`tools/compare/compare.mjs` puts one app's two builds side by side, per function: CPU, share of the app's CPU, waits on the database, other services and the disk, time per call, and with the SDKs async waits and memory. It reads your Parca server; it needs Node 20.3 or newer and no packages, so you can copy the one file anywhere (`curl -O https://raw.githubusercontent.com/kalyanChowdary2000/prioby-profiler/main/tools/compare/compare.mjs`).
 
 ## 1. Label your builds
 
@@ -69,7 +69,7 @@ permissions:
   pull-requests: write # the comment
 jobs:
   prioby:
-    runs-on: ubuntu-24.04 # needs Node 18 or newer, bash and gh: GitHub's runners have them
+    runs-on: ubuntu-24.04 # needs Node 20.3 or newer, bash and gh: GitHub's runners have them
     steps:
       # ... deploy the pull request's build to staging with version=${{ github.event.pull_request.head.sha }} and let it take traffic ...
       - uses: kalyanChowdary2000/prioby-profiler/.github/actions/prioby-compare@main # pin a release tag or commit

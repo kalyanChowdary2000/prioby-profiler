@@ -55,7 +55,7 @@ Read the flame graph from the top down: each box is a function, its width is its
 
 ## 5. Get the numbers in a terminal
 
-The compare script prints the same tables (the one to use in CI). It needs Node 18 or newer and nothing else:
+The compare script prints the same tables (the one to use in CI). It needs Node 20.3 or newer and nothing else:
 
 ```sh
 node tools/compare/compare.mjs --container demo-shop --a version=1.0 --b version=1.0 --since 10m --match '^main\.'

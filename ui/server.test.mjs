@@ -201,7 +201,7 @@ test("hot: waits of the app's own code only, never the time of incoming requests
 })
 
 test("patterns are bounded: long, nested-quantifier and back-reference patterns are refused; ranges at most 7 days", async () => {
-  for (const m of ["a".repeat(201), "(a+)+$", "(\\w*)*x", "(a)\\1"]) assert.equal((await get(`/api/app?container=shop&match=${enc(m)}`))[0], 400, m)
+  for (const m of ["a".repeat(201), "(a+)+$", "(\\w*)*x", "(a)\\1", "((.+))+x$", "(?:(.+))+x$", "((a+))+$"]) assert.equal((await get(`/api/app?container=shop&match=${enc(m)}`))[0], 400, m)
   assert.equal((await get(`/api/flame?query=${enc(NETQ + "{}")}&hide=${enc("(x+)+")}`))[0], 400)
   assert.equal((await get("/api/apps?since=8d"))[0], 400)
   assert.equal((await get(`/api/apps?from=1&to=${8 * 864e5}`))[0], 400)

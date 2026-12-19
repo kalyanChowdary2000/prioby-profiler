@@ -353,7 +353,6 @@ const tile = ({ color, label, big, sub = "", link, jump, sparkline = "" }) => {
   return `<${tag} class="tile" style="--k:${color}"><span class="label">${label}</span>${big}<span class="sub">${sub}</span>${sparkline}</${end}>`
 }
 // where Parca's data starts, when that is well inside the range: before it there is no data, not no activity
-const dataNote = (out) => out.dataFrom && out.dataFrom - out.from > 0.05 * (out.to - out.from) ? `<p class="small muted">Parca holds data from ${clock(out.dataFrom)} only: earlier in this time range the charts are empty for want of data, not of activity (Parca keeps what its memory allows: docs/install.md).</p>` : ""
 const sum = (arrs) => arrs.length ? arrs[0].map((_, i) => arrs.reduce((t, a) => t + a[i], 0)) : []
 async function apps() {
   const out = await get("apps"), d = out.to - out.from
@@ -380,11 +379,10 @@ async function apps() {
     coverage(out) + `<div class="tiles">${tile({ color: "var(--accent)", label: "Apps watched", big: `<b>${int(list.length)}</b>`, sub: `<span class="dot${live ? " on" : ""}"></span>${int(live)} live now · ${int(hosts.size)} host${hosts.size === 1 ? "" : "s"}` })}
     ${tile({ color: "var(--cpu)", label: "CPU in use", big: `<b>${cpuText(cpu)}</b>`, sub: `${fmt(cpu / 100, 2)} cores on average`, sparkline: spark(sum(list.map((a) => a.series.cpu)), "var(--cpu)", { w: 200, h: 30, title: "CPU over the range" }) })}
     ${tile({ color: "var(--net)", label: "Calls and flushes timed", big: `<b>${int(calls)}</b>`, sub: "every one measured, not sampled", sparkline: spark(sum(list.map((a) => sum([a.series.net, a.series.disk]))), "var(--net)", { w: 200, h: 30, title: "Calls per second over the range" }) })}
-    ${tile({ color: "var(--wait)", label: "Time spent waiting", big: `<b>${wait ? amount(wait, "nanoseconds") : "none"}</b>`, sub: waiter?.wait ? `most: ${H(waiter.container)}` : "databases, services, disk", link: waiter?.wait ? href("app", { container: waiter.container, version: waiter.version }) : null, sparkline: spark(sum(list.map((a) => a.series.wait)), "var(--wait)", { w: 200, h: 30, title: "Waiting over the range" }) })}
-    ${busiest ? tile({ color: "var(--disk)", label: "Busiest app", big: `<b class="fn">${H(busiest.container)}</b>`, sub: `${cpuText(busiest.cpuPct)} CPU · open it →`, link: href("app", { container: busiest.container, version: busiest.version }) }) : ""}</div>
+    ${tile({ color: "var(--wait)", label: "Time spent waiting", big: `<b>${wait ? amount(wait, "nanoseconds") : "none"}</b>`, sub: waiter?.wait ? `most: ${H(waiter.container)}` : "databases, services, disk", link: waiter?.wait ? href("app", { container: waiter.container, version: waiter.version, ...(waiter.namespace ? { namespace: waiter.namespace } : {}) }) : null, sparkline: spark(sum(list.map((a) => a.series.wait)), "var(--wait)", { w: 200, h: 30, title: "Waiting over the range" }) })}
+    ${busiest ? tile({ color: "var(--disk)", label: "Busiest app", big: `<b class="fn">${H(busiest.container)}</b>`, sub: `${cpuText(busiest.cpuPct)} CPU · open it →`, link: href("app", { container: busiest.container, version: busiest.version, ...(busiest.namespace ? { namespace: busiest.namespace } : {}) }) }) : ""}</div>
     <div class="introbar"><h2 style="margin:0">Activity monitor</h2><button type="button" class="iconbtn" id="intro">${intro ? "Hide intro" : "Show getting started"}</button></div>
     <p class="lead">Every container on your hosts, one row per build. ${layer("L1")} the kernel measured it, no code change; ${layer("L3")} the app also sends SDK data (Node.js, Python, Ruby, Java, .NET: one line, docs/sdk). Sort by CPU, memory, network, disk or time waiting (or click any column), and click an app to see what it is doing.</p>
-    ${dataNote(out)}
     <div class="toolbar">${appsSeg()}<input id="appq" type="search" placeholder="Filter apps" aria-label="Filter apps by name" size="22" value="${H(appsState.filter)}">
     ${own ? `<label class="check"><input type="checkbox" id="own"${showOwn ? " checked" : ""}> Show Prioby's own containers (${own})</label>` : ""}</div>
     <div id="apptable">${appsTable()}</div>`
@@ -425,7 +423,7 @@ async function app(q) {
   let h = `<div class="crumb"><a href="#/apps">Apps</a> › ${H(container)}</div>
     <div class="apphead"><div><h1>${H(container)}</h1><div class="meta"><span><span class="dot${A.live ? " on" : ""}"></span>${A.live ? "Live" : "Idle"} · last data ${ago(A.last)}</span><span>·</span><span>host ${H(A.nodes.join(", ") || "?")}</span></div></div>
     <div class="spacer"></div><div class="toolbar" style="margin:0">${versions.length ? `<div class="seg" role="group" aria-label="Build">${versions.length > 1 ? `<a href="${href("app", { ...keep, version: "" })}" class="${version ? "" : "on"}">all builds</a>` : ""}${versions.map((v) => `<a href="${href("app", { ...keep, version: v })}" class="${v === version || versions.length === 1 ? "on" : ""}">${H(v)}</a>`).join("")}</div>` : ""}
-    ${versions.length > 1 ? `<a class="iconbtn" href="${href("compare", { container, a: versions[0], b: versions[1] })}">Compare builds →</a>` : ""}</div></div>
+    ${versions.length > 1 ? `<a class="iconbtn" href="${href("compare", { container, a: versions[0], b: versions[1], ...(appNs ? { namespace: appNs } : {}) })}">Compare builds →</a>` : ""}</div></div>
     <div class="srcs"><span class="muted small">Data from:</span>${src(has.parca, "Parca agent", out.sides.a.jsCpu ? "the app's CPU" : "CPU per function", "no CPU data")}${src(has.prioby, "Prioby collector", "network and disk waits per function", "no network or disk waits seen")}${src(has.sdk || out.sides.a.jsCpu, "Prioby SDK", `${out.sides.a.jsCpu ? "JS CPU, " : ""}async calls and memory per function`, "not installed (optional, adds async calls and memory)")}</div>${coverage(all)}`
   const big = [[0, "waiting on databases and services"], [1, "waiting on disk flushes"], [2, "in async database calls"], [3, "in async HTTP calls"], [4, "in gRPC calls"]]
     .flatMap(([i, what]) => waitsOf(i).slice(0, 1).map((r) => ({ ...r, what }))).sort((x, y) => y.a.ns - x.a.ns)[0]
@@ -614,7 +612,7 @@ const median = (v) => { const s = [...v].sort((a, b) => a - b); return s.length 
 async function fnPage(q) {
   const container = q.get("container"), version = q.get("version") ?? "", fn = q.get("fn")
   appNs = q.get("namespace") ?? ""
-  const crumb = `<div class="crumb"><a href="#/apps">Apps</a> › <a href="${href("app", { container, version })}">${H(container)}</a> › function</div><h1 class="mono fnh">${H(fn)}</h1>`
+  const crumb = `<div class="crumb"><a href="#/apps">Apps</a> › <a href="${href("app", { container, version, ...(appNs ? { namespace: appNs } : {}) })}">${H(container)}</a> › function</div><h1 class="mono fnh">${H(fn)}</h1>`
   let out
   try { [out] = await Promise.all([get("app", { container, version, namespace: appNs, match: "auto", top: 1 }), loadConfig()]) } catch (e) { return crumb + `<p class="err">${H(e.message)}</p>` }
   const sigs = signalsOf(out), Q = out.queries
@@ -680,7 +678,7 @@ async function fnPage(q) {
   // the one-line answer
   const runText = exact ? `${int(exact)} runs` : est ? `≈ ${int(est)} runs` : "runs not counted"
   const parts1 = rows.filter((r) => !r.dup && r.ns / total >= 0.01).map((r) => `${pct(r.ns / total)} ${r.label}${r.calls ? ` (${perCall(r.ns, r.calls, "nanoseconds")} per ${r.unit === "flushes" ? "flush" : r.unit === "round trips" ? "round trip" : "call"})` : ""}`)
-  let h = crumb + `<div class="meta">${file ? `<span class="mono">${srcLink(container, file, null, file)}</span> · ` : ""}in <a href="${href("app", { container, version })}">${H(container)}</a>${version ? ` <span class="tag">${H(version)}</span>` : ""} · last ran ${last != null ? ago(Math.min(Date.now(), pts[last][0] + width)) : "—"}</div>`
+  let h = crumb + `<div class="meta">${file ? `<span class="mono">${srcLink(container, file, null, file)}</span> · ` : ""}in <a href="${href("app", { container, version, ...(appNs ? { namespace: appNs } : {}) })}">${H(container)}</a>${version ? ` <span class="tag">${H(version)}</span>` : ""} · last ran ${last != null ? ago(Math.min(Date.now(), pts[last][0] + width)) : "—"}</div>`
   h += `<div class="answer"><span class="big" aria-hidden="true">🧭</span><div><b>${runText}${perRun ? `, ${exact ? "" : "≈ "}${amount(perRun, "nanoseconds")} per run` : ""}.</b> Its time: ${parts1.join(" · ")}.${ratio && ratio >= 1.5 ? ` <b class="delta bad">Now ${fmt(ratio, 1)}× slower than normal.</b>` : ""}</div></div>`
   const t = (color, label, big, sub) => tile({ color, label, big: `<b>${big}</b>`, sub })
   h += `<div class="tiles">${t("var(--accent)", "Runs", exact ? int(exact) : est ? `≈ ${int(est)}` : "not counted", exact ? `counted exactly · ${fmt(exact / Math.max(activeMin, 1 / 6), 1)} per minute while it ran` : est ? `estimated from its steps (each step's calls) · ${fmt(est / Math.max(activeMin, 1 / 6), 1)} per minute while it ran` : parts.some((p) => p.sig.k !== "cpu" && p.steps.some((x) => x.fn !== "(itself)" && x.calls > 0)) ? "its steps run different numbers of times, so its runs cannot be told from them; the collector's -calls counts them (native code)" : "the collector's -calls counts them (native code)")}
@@ -821,6 +819,7 @@ const GATE = 25 // percent, as compare.mjs --fail-over in docs/compare.md: uncha
 // One question: did the new build of an app make any of its functions slower? Per function, time per call before
 // and after (or its share of the CPU when calls are not counted), worst first; the gate of compare.mjs on top.
 async function comparePage(q) {
+  appNs = q.get("namespace") ?? ""
   const { apps } = await get("apps")
   const withBuilds = [...new Set(apps.filter((a) => a.version).map((a) => a.container))].filter((c) => apps.filter((a) => a.container === c && a.version).length > 1)
   const c = q.get("container") ?? withBuilds[0] ?? ""
@@ -835,10 +834,10 @@ async function comparePage(q) {
   if (!A || !B || A === B) return h + `<p class="muted">Pick two different builds.</p>`
   const top = Number(q.get("top")) || 15
   let out
-  try { out = await get("compare", { container: c, a: A, b: B, match: asked ?? "auto", failOver: GATE, top }) } catch (e) { return h + `<p class="err">${H(e.message)}</p>` }
+  try { out = await get("compare", { container: c, a: A, b: B, namespace: appNs, match: asked ?? "auto", failOver: GATE, top }) } catch (e) { return h + `<p class="err">${H(e.message)}</p>` }
   const match = asked ?? out.match ?? ""
   // one row per function and kind: before, after, change; a kind with no signal of its own (GC, incoming requests) by its title
-  const rows = compareRows(out, (title, i) => SIGNALS[i] && [KIND_LABEL[SIGNALS[i][0]], SIGNALS[i][2]], [cpuLabel(out), "var(--cpu)"])
+  const rows = compareRows(out, (title, i) => SIGNALS[i] && [KIND_LABEL[SIGNALS[i][0]], SIGNALS[i][2]], [cpuLabel(out), "var(--cpu)"], new Set(["Waiting for gRPC stream messages", "Channel waits (Go)"])) // compare.mjs IDLE: the gate skips them
   // the verdict is the server's gate (compare.mjs, the same code as CI)
   const reg = out.regressions ?? [], better = rows.filter((r) => r.change < -GATE)
   h += reg.length
@@ -903,6 +902,7 @@ let seq = 0
 async function render(silent = false) {
   const { page, q } = route(), n = ++seq, nav = page === "app" || page === "fn" ? "apps" : page
   applyRange(q)
+  appNs = "" // the app, function and compare pages set it again from their address
   document.querySelectorAll("nav a[data-page]").forEach((a) => a.dataset.page === nav ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"))
   if (!silent) { $("#main").innerHTML = `<div class="loading">Loading…</div>`; $("#status").textContent = "Loading" }
   $("#bar").className = "on"

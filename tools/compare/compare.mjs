@@ -57,6 +57,10 @@ const collapse = (fs) => fs.filter((f, i) => !(twin(fs[i - 1], f) && !twin(fs[i 
 const GENERIC = /^(?:<anonymous>|\(anonymous\)|anonymous|<lambda>|<module>|<listcomp>|<genexpr>|<dictcomp>|execute|run|call|apply|then|emit|map|next|handler|callback|wrapper|inner|__call__|default)$/
 const keyed = (f) => GENERIC.test(f.fn) && f.file ? { ...f, fn: `${f.fn} (${f.file.split("/").slice(-2).join("/")})` } : f
 // the collector's placeholders for a wait with no stack, not functions (docs/numbers.md)
+// match=own-files: the app's own JavaScript, TypeScript, Python and Ruby files, not dependencies or the runtime (by the
+// frame's file; used as a pattern with test(fn, file)). The page and this CLI judge the same functions with it.
+const SRC = /\.(?:[cm]?[jt]sx?|py|rb)$/, DEP = /node_modules\/|site-packages\/|dist-packages\/|\/gems\/|\/lib\/(?:python\d|ruby\/)|^(?:node|internal|bun):|^<frozen /
+export const OWN_FILES = { source: "own-files", test: (fn, file) => SRC.test(file ?? "") && !DEP.test(file) }
 export const MARKER = /^\[(?:not unwound|counted elsewhere)\]$/
 
 // Every sample with its stack, leaf first: one frame per line of each location (inlined functions included),
@@ -326,8 +330,8 @@ const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ?
 
 async function main() {
   const CONTAINER = arg("container"), TOP = Number(arg("top", 15)), FNS = arg("fn")?.split(",").map((s) => s.trim()).filter(Boolean)
-  const MATCH = arg("match") ? new RegExp(arg("match")) : null
-  const usage = "usage: node compare.mjs --container <name> --a version=<v>|<from>/<to> --b version=<v>|<from>/<to> [--since 1h] [--fn a,b | --match <regex>] [--top 15] [--parca http://localhost:7070] [--out results] [--fail-over 20]"
+  const MATCH = arg("match") === OWN_FILES.source ? OWN_FILES : arg("match") ? new RegExp(arg("match")) : null
+  const usage = "usage: node compare.mjs --container <name> --a version=<v>|<from>/<to> --b version=<v>|<from>/<to> [--since 1h] [--fn a,b | --match <regex>|own-files] [--top 15] [--parca http://localhost:7070] [--out results] [--fail-over 20]"
   if (!CONTAINER || !arg("a") || !arg("b")) { console.error(usage); process.exit(2) }
   const since = /^(\d+)([smhd])$/.exec(arg("since", "1h"))
   if (!since) { console.error(`--since ${arg("since")}: want e.g. 30m, 6h, 2d`); process.exit(2) }

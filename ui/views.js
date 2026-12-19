@@ -22,9 +22,9 @@ export function rangeOf(q, presets) {
 }
 // Where the data starts in an /api/apps answer: the start of the first slice with any app's data, when slices before
 // it are empty (Parca no longer holds them, or nothing ran); null when the data reaches the range's start, or no data.
-// The server's first (the oldest point) wins when it sends one.
-export function dataStart({ apps, from, to, buckets, first }) {
-  if (first != null) return first > from ? first : null
+// The server's dataFrom (Parca's oldest point) wins when it sends one.
+export function dataStart({ apps, from, to, buckets, dataFrom }) {
+  if (dataFrom != null) return dataFrom - from > 0.05 * (to - from) ? dataFrom : null // a first point a moment in is no gap
   for (let i = 0; i < buckets; i++) if (apps.some((a) => Object.values(a.spark).some((s) => s[i] > 0))) return i ? from + i * (to - from) / buckets : null
   return null
 }
@@ -32,20 +32,21 @@ export function dataStart({ apps, from, to, buckets, first }) {
 // ---------- compare ----------
 // Compare's rows, one per function and kind: before, after and the change in percent, most slower first. Waits are
 // judged per call; CPU per call when both builds count calls, else by its share of the app's CPU (compare.mjs's gate).
-// sigOf(title, i): [label, color] for a wait kind of out.waits, or nothing to use its title; cpuSig: [label, color].
-export function compareRows(out, sigOf, cpuSig) {
+// sigOf(title, i): [label, color] for a wait kind of out.waits, or nothing to use its title; cpuSig: [label, color];
+// idle: the titles the gate skips because they include idle time (compare.mjs IDLE).
+export function compareRows(out, sigOf, cpuSig, idle = new Set()) {
   const t = (ns) => ns == null ? "—" : amount(ns, "nanoseconds"), rows = []
   Object.entries(out.waits).forEach(([title, list], i) => {
     const sig = sigOf(title, i) || [title, "var(--wait)"]
     for (const r of list) {
-      const judged = r.a.calls >= 10 && r.b.calls >= 10
-      rows.push({ fn: r.fn, sig, before: t(r.a.nsPerCall), after: t(r.b.nsPerCall), what: "per call", change: judged && r.a.nsPerCall ? 100 * (r.b.nsPerCall - r.a.nsPerCall) / r.a.nsPerCall : null, note: judged ? "" : "too few calls to judge" })
+      const judged = !idle.has(title) && r.a.calls >= 10 && r.b.calls >= 10
+      rows.push({ fn: r.fn, sig, before: t(r.a.nsPerCall), after: t(r.b.nsPerCall), what: "per call", change: judged && r.a.nsPerCall ? 100 * (r.b.nsPerCall - r.a.nsPerCall) / r.a.nsPerCall : null, note: idle.has(title) ? "includes idle time, not judged" : judged ? "" : "too few calls to judge" })
     }
   })
   for (const r of out.cpu) {
     const perCall = r.a.calls >= 10 && r.b.calls >= 10, byShare = !perCall && !(r.a.calls && r.b.calls) && r.a.share >= 0.01
     rows.push({ fn: r.fn, sig: cpuSig, before: perCall ? t(r.a.nsPerCall) : pct(r.a.share), after: perCall ? t(r.b.nsPerCall) : pct(r.b.share), what: perCall ? "CPU per call" : "share of CPU",
-      change: perCall ? 100 * (r.b.nsPerCall - r.a.nsPerCall) / r.a.nsPerCall : byShare ? 100 * (r.b.share - r.a.share) / r.a.share : null, note: perCall || byShare ? "" : r.a.calls && r.b.calls ? "too few calls to judge" : "too small to judge" })
+      change: perCall ? (r.a.nsPerCall ? 100 * (r.b.nsPerCall - r.a.nsPerCall) / r.a.nsPerCall : null) : byShare ? 100 * (r.b.share - r.a.share) / r.a.share : null, note: perCall || byShare ? "" : r.a.calls && r.b.calls ? "too few calls to judge" : "too small to judge" })
   }
   return rows.sort((x, y) => (y.change ?? -Infinity) - (x.change ?? -Infinity))
 }
