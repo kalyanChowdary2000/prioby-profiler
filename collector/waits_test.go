@@ -44,16 +44,21 @@ func TestWaitValueAndOpLabel(t *testing.T) {
 	w := &waitProbe{agg: newAgg("prioby_fileio", "fileio_wait", "nanoseconds"), ops: []string{"read", "write"}}
 	for _, c := range []struct {
 		v   uint64
-		dur int64
+		dur uint64
+		e   uint
 		op  string
-	}{{250_000, 250_000, "read"}, {1<<63 | 3_000_000, 3_000_000, "write"}} {
-		d, op := w.value(c.v)
-		if d != c.dur || op != c.op {
-			t.Errorf("value(%x) = %d %q", c.v, d, op)
+	}{{24<<57 | 250_000, 250_000, 24, "read"}, {1<<63 | 20<<57 | 3_000_000, 3_000_000, 20, "write"}} {
+		d, e, op := w.value(c.v)
+		if d != c.dur || e != c.e || op != c.op {
+			t.Errorf("value(%x) = %d %d %q", c.v, d, e, op)
 		}
-		w.agg.add(seriesKey{Comm: "app", PID: 1, Op: op}, []frame{{Fn: "readCatalog"}}, d)
+		cNs, cN := ppsClaim(d, e)
+		w.agg.addW(seriesKey{Comm: "app", PID: 1, Op: op}, []frame{{Fn: "readCatalog"}}, int64(d), cNs, cN)
+		if op == "read" { // the same claim under dropFrames (a goIdle wait): it takes half the rest, then is left out
+			w.agg.addW(seriesKey{Comm: "app", PID: 1, Op: op}, dropFrames, int64(d), cNs, cN)
+		}
 	}
-	w.agg.addN(seriesKey{Comm: "app", PID: 1, Op: "read"}, []frame{{Fn: "[waits under 100µs, not unwound]"}}, 900, 30)
+	w.agg.addRest(seriesKey{PID: 1, Op: "read"}, 900, 30) // the fast sums: shared, as the write (2^20 ns or more) claims none
 	got := map[string][2]int64{}
 	for _, s := range w.agg.flush(time.Unix(0, 0), 10*time.Second) {
 		var v, n int64
@@ -63,11 +68,11 @@ func TestWaitValueAndOpLabel(t *testing.T) {
 		}
 		got[s.labels["op"]] = [2]int64{v, n}
 	}
-	if got["read"] != [2]int64{250_900, 31} || got["write"] != [2]int64{3_000_000, 1} {
+	if got["read"] != [2]int64{250_450, 16} || got["write"] != [2]int64{3_000_000, 1} {
 		t.Errorf("per op (ns, calls): %v", got)
 	}
 	l := &waitProbe{}
-	if _, op := l.value(5); op != "" {
+	if _, _, op := l.value(5); op != "" {
 		t.Errorf("a probe without ops must not set the op label: %q", op)
 	}
 }
@@ -139,9 +144,9 @@ func TestFutexHooks(t *testing.T) {
 	}
 }
 
-// go-idle totals feed the idle counters and are never written; futex totals are written as before.
+// go-idle totals feed the idle counters and are never written; futex totals with no stack to share them go under [not unwound].
 func TestAddFastGoIdle(t *testing.T) {
-	w := &waitProbe{agg: newAgg("prioby_lock", "lock_wait", "nanoseconds"), ops: []string{"futex", "go-idle"}, min: lockMin, last: map[fastKey]fastVal{}}
+	w := &waitProbe{agg: newAgg("prioby_lock", "lock_wait", "nanoseconds"), ops: []string{"futex", "go-idle"}, last: map[fastKey]fastVal{}}
 	pid := uint32(os.Getpid())
 	w.addFast(map[fastKey]fastVal{{pid, 0}: {2, 300}, {pid, 1}: {10, 5000}})
 	w.addFast(map[fastKey]fastVal{{pid, 0}: {3, 400}, {pid, 1}: {15, 9000}})
@@ -151,6 +156,9 @@ func TestAddFastGoIdle(t *testing.T) {
 	ss := w.agg.flush(time.Unix(0, 0), 10*time.Second)
 	if len(ss) != 1 || ss[0].labels["op"] != "futex" {
 		t.Fatalf("series: %d %+v", len(ss), ss)
+	}
+	if fn := ss[0].prof.Sample[0].Location[0].Line[0].Function.Name; fn != notUnwound[0].Fn || ss[0].labels["comm"] == "" {
+		t.Errorf("frame %q, comm %q", fn, ss[0].labels["comm"])
 	}
 	var v, n int64
 	for _, s := range ss[0].prof.Sample {

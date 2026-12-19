@@ -158,16 +158,18 @@ func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMe
 	default:
 		if w := r.waits[m.ProfileType.SampleTypes[0].Type]; w != nil {
 			r.traces.Add(1)
-			v, op := w.value(m.ContextValues[0])
+			w.st.seen()
+			v, e, op := w.value(m.ContextValues[0])
 			k.Op = op
 			fs := toFrames(t)
+			cNs, cN := ppsClaim(v, e)
 			if op == "futex" && goIdle(fs) { // not contention, and nearly all of a Go app's futex time (docs/numbers.md)
 				w.idleN.Add(1)
-				w.idleNs.Add(uint64(v))
+				w.idleNs.Add(v)
 				w.learnGo(uint32(m.PID)) // its next ones are summed in the kernel, never unwound
-				return nil
+				fs = dropFrames          // takes its share of the futex waits not unwound, then is left out
 			}
-			w.agg.add(k, fs, v)
+			w.agg.addW(k, fs, int64(v), cNs, cN)
 		}
 	}
 	return nil
