@@ -276,7 +276,7 @@ What was fixed, and what cannot be finished in this repository and why. Measurem
 | B8 Support check | ✅ | `prioby -check`, the same checks at start, [support.md](../support.md) |
 | B9 Guide to finding the slow function | ✅ | first done as a guide to Parca's page; since D31 it is [ui.md](../ui.md) (profile types, labels, reading the flame graph) on the Prioby page |
 | B10 App name and version labels | ✅ | `container`, `version`, `node` (Kubernetes: `namespace`, `pod`) on every series |
-| B11 Packaged compare | ✅ | One file, Node 18+, no packages; by version; SDK data; `--fail-over` gate ([compare.md](../compare.md)) |
+| B11 Packaged compare | ✅ | One file, Node 20.3+, no packages; by version; SDK data; `--fail-over` gate ([compare.md](../compare.md)) |
 | B12 SDK activation recipes | ✅ | `docs/sdk/*.md`; `python -m prioby -m uvicorn …` and `prioby-run`. Untested recipes are marked (PM2, Celery, Rails, Sidekiq) |
 | B13 Troubleshooting | ✅ | [troubleshooting.md](../troubleshooting.md) |
 | B14 Owner decisions | 🔴 open | Section 8, unchanged: they are the owner's |

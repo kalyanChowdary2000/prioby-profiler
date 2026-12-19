@@ -145,7 +145,7 @@ The page finds collectors through `PRIOBY_STATUS`. The collector must run with `
 | `SOURCE_STRIP` | none | a regular expression cut from the start of a file path first, e.g. `^/src/` (the build directory) |
 | `TRACE_URL` | none | a search in your tracing tool for the traces around one slow call, with `{service}` (the container), `{start}` and `{end}` (Unix ms, a second either side of the call) or `{start_us}` and `{end_us}` (µs). Jaeger: `http://jaeger:16686/search?service={service}&start={start_us}&end={end_us}`. Each slowest call then has a **traces ↗** link |
 
-Without Docker: `PARCA=http://my-parca:7070 node ui/server.mjs` (Node 18 or newer, no packages).
+Without Docker: `PARCA=http://my-parca:7070 node ui/server.mjs` (Node 20.3 or newer, no packages).
 
 Every endpoint is listed in [api.md](api.md): scripts can read the same numbers, download a profile as a pprof file (`/api/pprof`), and Prometheus can alert on slow functions (`/metrics`).
 

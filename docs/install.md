@@ -227,7 +227,7 @@ A lower block rate or mutex fraction records more and costs more; 1 ms and 10 ar
 
 ## Compare two builds (optional)
 
-`tools/compare/compare.mjs` compares one app's two builds per function (CPU, waits, time per call), and can fail a CI/CD step when a function got slower. It needs Node 18 or newer and nothing else. Label your builds with `org.opencontainers.image.version`, then:
+`tools/compare/compare.mjs` compares one app's two builds per function (CPU, waits, time per call), and can fail a CI/CD step when a function got slower. It needs Node 20.3 or newer and nothing else. Label your builds with `org.opencontainers.image.version`, then:
 
 ```sh
 node tools/compare/compare.mjs --container shop --a version=1.4.1 --b version=1.4.2 --since 6h --match 'shop'

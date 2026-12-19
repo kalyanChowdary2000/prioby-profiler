@@ -5,7 +5,7 @@
 //   waits (collector): database and other services (prioby_net), disk flushes (prioby_fsync): calls, time,
 //                      time per call
 //   SDKs:              async database and HTTP waits (prioby_async), memory (prioby_memory), when an app sends them
-// Needs only Node 18 or newer: no packages. Reads Parca's HTTP query API.
+// Needs only Node 20.3 or newer (AbortSignal.any): no packages. Reads Parca's HTTP query API.
 //
 // usage: node compare.mjs --container <name> --a <side> --b <side> [options]
 //   <side>        version=<v>      the app's build, by its version label (searched in the last --since)

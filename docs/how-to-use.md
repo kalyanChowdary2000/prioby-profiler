@@ -323,7 +323,7 @@ Give each build a version: the `org.opencontainers.image.version` label in Docke
 
 **On the page**: **Compare**, pick the app and the two versions. Every function gets its time per call for A and B and the change. The gate at the top says pass or fail at your threshold. At the bottom, a flame graph of build B colored by what grew (red) and shrank (green).
 
-**In CI**: the same numbers and the same gate, from a terminal. Node 18 or newer, no packages:
+**In CI**: the same numbers and the same gate, from a terminal. Node 20.3 or newer, no packages:
 
 ```sh
 node tools/compare/compare.mjs --parca http://10.0.0.5:7070 --container shop \
