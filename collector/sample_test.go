@@ -145,3 +145,18 @@ func TestSampledIDs(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 }
+
+func TestSlowestOff(t *testing.T) {
+	s := newSlowest(0)
+	s.add(seriesKey{PID: 1, Dur: 5, Start: 1}, nil) // -slow 0: nothing kept, no panic
+	if out := s.flush(time.Unix(0, 0), time.Second); len(out) != 0 {
+		t.Fatalf("got %d series", len(out))
+	}
+	s = newSlowest(1)
+	for _, d := range []uint64{5, 9, 7} {
+		s.add(seriesKey{Comm: "a", PID: 1, Dur: d, Start: int64(d)}, []frame{{Fn: "f"}})
+	}
+	if out := s.flush(time.Unix(0, 0), time.Second); len(out) != 1 || out[0].labels["duration"] != "9" {
+		t.Fatalf("got %v", out)
+	}
+}

@@ -1,15 +1,15 @@
 # Prioby on Kubernetes: one collector per node, next to Parca's own server and agent manifests
 # (namespace parca). Install and check: docs/kubernetes.md.
 #   kubectl apply -f deploy/kubernetes/prioby.yaml
-# Labels on every profile: node, namespace, pod, container, container_id, and version from the
-# pod label app.kubernetes.io/version (the same names parca-agent-config.yaml gives the agent).
+# Labels on every profile: node, namespace, pod, container, container_id, container_image, region, zone, every
+# pod label, and version from the pod label app.kubernetes.io/version (the same names parca-agent-config.yaml gives the agent).
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: prioby
   namespace: parca
 ---
-# Read-only: the pods of this node, for the namespace, pod, container and version labels.
+# Read-only: the pods of this node, for the namespace, pod, container, version and pod labels; this node, for region and zone.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -18,6 +18,9 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list]
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

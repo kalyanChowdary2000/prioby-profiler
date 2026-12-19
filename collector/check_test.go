@@ -33,14 +33,16 @@ func TestHostChecks(t *testing.T) {
 
 	// Old kernel, no BTF, own PID namespace, only CAP_SYS_ADMIN, no uprobe_multi.
 	bad := host{osrelease: "5.4.0", status: "CapEff:\t0000000000200000\n", arch: "amd64", pid1Self: true,
-		exists: func(p string) bool { return p == "/sys/kernel/debug/tracing/events" }, uprobeMulti: errors.New("not supported")}
+		exists: func(p string) bool { return p == "/sys/kernel/debug/tracing/events" }, uprobeMulti: errors.New("not supported"),
+		kprobeWrite: errors.New("permission denied")}
 	out = nil
 	if report(hostChecks(bad, true), func(l string) { out = append(out, l) }) {
 		t.Fatal("bad host passed")
 	}
 	txt := strings.Join(out, "\n")
 	for _, want := range []string{"FAIL  kernel 5.4.0", "FAIL  BTF", "ok    tracefs", "FAIL  host PID namespace",
-		"ok    CAP_BPF", "ok    CAP_CHECKPOINT_RESTORE", "warn  CAP_SYS_PTRACE", "warn  architecture amd64", "call counting is turned off", "warn  schedstat"} {
+		"ok    CAP_BPF", "ok    CAP_CHECKPOINT_RESTORE", "warn  CAP_SYS_PTRACE", "warn  architecture amd64", "call counting is turned off", "warn  schedstat",
+		"warn  kernel 5.15+ (for -lock)", "warn  kernel 6.4+ (for -runq)", "warn  tracefs kprobe_events writable: -lock, -fileio and -in add return probes there, and cannot: permission denied"} {
 		if !strings.Contains(txt, want) {
 			t.Errorf("missing %q in:\n%s", want, txt)
 		}
@@ -64,6 +66,24 @@ func TestValidate(t *testing.T) {
 	}{{"parca:7070", "", 10e9}, {"ftp://x", "", 10e9}, {"http://", "", 10e9}, {"http://p:7070", "", 1e8}, {"http://p:7070", "a,,b", 10e9}, {"http://p:7070", "a b", 10e9}} {
 		if _, err := validate(c.server, c.calls, timeDur(c.every)); err == nil {
 			t.Errorf("accepted %+v", c)
+		}
+	}
+}
+
+func TestKernelMinimumsPerFlag(t *testing.T) {
+	for rel, want := range map[string]string{"5.10.0": "warn warn", "5.15.0": "ok warn", "6.1.0": "ok warn", "6.4.0": "ok ok", "7.0": "ok ok"} {
+		var lock, runq string
+		for _, c := range hostChecks(host{osrelease: rel, exists: func(string) bool { return true }}, false) {
+			v := map[bool]string{true: "ok", false: "warn"}[c.ok]
+			switch c.name {
+			case "kernel 5.15+ (for -lock)":
+				lock = v
+			case "kernel 6.4+ (for -runq)":
+				runq = v
+			}
+		}
+		if got := lock + " " + runq; got != want {
+			t.Errorf("%s: -lock, -runq %s, want %s", rel, got, want)
 		}
 	}
 }

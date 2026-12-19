@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestSymbolMatches(t *testing.T) {
 	for _, c := range []struct {
@@ -21,5 +24,45 @@ func TestSymbolMatches(t *testing.T) {
 		if got := symbolMatches(c.sym, c.name); got != c.want {
 			t.Errorf("symbolMatches(%q, %q) = %v", c.sym, c.name, got)
 		}
+	}
+}
+
+func TestCallDeltas(t *testing.T) {
+	a, b, c, d := callKey{1, 0}, callKey{1, 1}, callKey{2, 0}, callKey{3, 0}
+	last := map[callKey]uint64{a: 10, b: 5, c: 100, d: 7}
+	now := map[callKey]uint64{a: 15, b: 5, c: 3, {4, 0}: 2} // a grew, b no calls, c evicted and counted again, d gone, new key
+	got := callDeltas(last, now)
+	want := map[callKey]uint64{a: 5, c: 3, {4, 0}: 2}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%v: got %d, want %d", k, got[k], v)
+		}
+	}
+	if len(callDeltas(nil, map[callKey]uint64{a: 0})) != 0 {
+		t.Error("a zero count is not a call")
+	}
+}
+
+func TestProcCacheKeepsExitedProcess(t *testing.T) {
+	c := &procCache{m: map[uint32]seriesKey{}}
+	self := uint32(os.Getpid())
+	c.warm(self)
+	if k := c.key(self); k.Comm == "" || k.PID != int64(self) {
+		t.Fatalf("own process: %+v", k)
+	}
+	const gone = 1 << 30 // above pid_max: never a live process
+	c.m[gone] = seriesKey{Comm: "worker", Container: "abc", PID: gone}
+	if k := c.key(gone); k.Comm != "worker" || k.Container != "abc" {
+		t.Fatalf("exited before the flush: %+v", k)
+	}
+	c.forget()
+	if _, ok := c.m[gone]; ok {
+		t.Fatal("kept after the flush")
+	}
+	if _, ok := c.m[self]; !ok {
+		t.Fatal("a live process forgotten")
 	}
 }

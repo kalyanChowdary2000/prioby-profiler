@@ -4,14 +4,56 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 )
+
+// httpClient talks to Parca: the system's CA certificates (or SSL_CERT_FILE), and a client certificate with -tls-cert.
+var httpClient = http.DefaultClient
+
+// useClientCert makes httpClient present a client certificate (mutual TLS); both empty: none.
+func useClientCert(cert, key string) error {
+	if cert == "" && key == "" {
+		return nil
+	}
+	if cert == "" || key == "" {
+		return errors.New("-tls-cert and -tls-key: give both or neither")
+	}
+	c, err := tls.LoadX509KeyPair(cert, key)
+	if err != nil {
+		return fmt.Errorf("-tls-cert: %w", err)
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{Certificates: []tls.Certificate{c}}
+	httpClient = &http.Client{Transport: tr}
+	return nil
+}
+
+// statusError is a write Parca (or a proxy) answered with an HTTP error.
+type statusError struct {
+	code int
+	msg  string
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("writeraw: %d %s: %s", e.code, http.StatusText(e.code), e.msg)
+}
+
+// permanent: a 4xx other than 408 and 429 fails the same way when the window is sent again.
+func permanent(err error) bool {
+	var se *statusError
+	return errors.As(err, &se) && se.code >= 400 && se.code < 500 && se.code != http.StatusRequestTimeout && se.code != http.StatusTooManyRequests
+}
 
 // writeRaw sends profiles to Parca's ProfileStoreService.WriteRaw through the HTTP
 // gateway (POST /api/profiles/writeraw). Parca itself has no auth on this endpoint; token, when
@@ -68,14 +110,14 @@ func writeRaw(ctx context.Context, server, token string, ss []series) error {
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("writeraw: %s: %s", resp.Status, msg)
+		return &statusError{resp.StatusCode, string(msg)}
 	}
 	return nil
 }
@@ -95,7 +137,13 @@ func (s *sender) send(ctx context.Context, ss []series) {
 	}
 	for len(s.pending) > 0 {
 		w := s.pending[0]
-		if err := writeRaw(ctx, s.server, s.token, w); err != nil {
+		if err := writeRaw(ctx, s.server, s.token, w); permanent(err) {
+			s.m.writeErrors.Add(1)
+			s.m.windowsDropped.Add(1)
+			s.pending = s.pending[1:]
+			logf("write: %v (window dropped: sending it again would fail the same way)", err)
+			continue
+		} else if err != nil {
 			s.m.writeErrors.Add(1)
 			logf("write: %v (%d windows kept, retried at the next flush)", err, len(s.pending))
 			break
@@ -110,4 +158,44 @@ func (s *sender) send(ctx context.Context, ss []series) {
 		logf("write: Parca unreachable; dropped the oldest window (%d kept)", s.max)
 	}
 	s.m.pendingWindows.Store(int64(len(s.pending)))
+}
+
+// agentNodes: the node labels on the stock agent's CPU data in Parca in the last 15 minutes.
+func agentNodes(ctx context.Context, server, token string) ([]string, error) {
+	now := time.Now().UTC()
+	q := url.Values{"query": {"parca_agent:samples:count:cpu:nanoseconds:delta{}"}, "start": {now.Add(-15 * time.Minute).Format(time.RFC3339)},
+		"end": {now.Format(time.RFC3339)}, "step": {"60s"}, "sumBy": {"node"}}
+	var r struct {
+		Series []struct {
+			Labelset struct {
+				Labels []struct{ Name, Value string }
+			}
+		}
+	}
+	if err := getJSON(ctx, httpClient, server+"/api/profiles/query_range?"+q.Encode(), token, &r); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, s := range r.Series {
+		for _, l := range s.Labelset.Labels {
+			if l.Name == "node" && !slices.Contains(out, l.Value) {
+				out = append(out, l.Value)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// nodeLine is the -check line on the agent's node label: per-node views join on it, so both must write the same.
+func nodeLine(node string, agent []string, err error) string {
+	switch {
+	case err != nil:
+		return "warn  agent's node label: cannot read it from Parca: " + err.Error()
+	case len(agent) == 0:
+		return "info  agent's node label: no agent CPU data in Parca in the last 15 minutes"
+	case slices.Contains(agent, node):
+		return "ok    agent's node label: the same (" + node + ")"
+	}
+	return fmt.Sprintf("warn  agent's node label: the agent writes node=%s, this collector node=%s: give both the same name (NODE_NAME, -node), or one host shows as two half-empty nodes", strings.Join(agent, ","), node)
 }

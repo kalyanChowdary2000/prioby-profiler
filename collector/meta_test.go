@@ -38,7 +38,7 @@ func TestDockerSource(t *testing.T) {
 	if l := ss[1].labels; l["container"] != "db" || l["version"] != "" {
 		t.Errorf("def: %v", l)
 	}
-	if l := ss[2].labels; len(l) != 1 || l["node"] != "node-1" {
+	if l := ss[2].labels; len(l) != 2 || l["node"] != "node-1" || l["prioby_version"] != version {
 		t.Errorf("no container: %v", l)
 	}
 }
@@ -77,9 +77,16 @@ func TestMetaCacheRateLimit(t *testing.T) {
 
 func TestKubeSource(t *testing.T) {
 	var gotAuth, gotQuery string
+	nodeGets := 0
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/nodes/n1" {
+			nodeGets++
+			w.Write([]byte(`{"metadata":{"labels":{"topology.kubernetes.io/region":"eu-west-1","topology.kubernetes.io/zone":"eu-west-1a"}}}`))
+			return
+		}
 		gotAuth, gotQuery = r.Header.Get("Authorization"), r.URL.Query().Get("fieldSelector")
-		w.Write([]byte(`{"items":[{"metadata":{"name":"shop-7d9","namespace":"prod","labels":{"app.kubernetes.io/version":"2.0"}},
+		w.Write([]byte(`{"items":[{"metadata":{"name":"shop-7d9","namespace":"prod","labels":{"app.kubernetes.io/version":"2.0","app":"shop","pod-template-hash":"7d9","container":"x"}},
+		  "spec":{"containers":[{"name":"app","image":"ghcr.io/acme/shop:2.0"}]},
 		  "status":{"containerStatuses":[{"name":"app","containerID":"containerd://c1"},{"name":"waiting","containerID":""}],
 		  "initContainerStatuses":[{"name":"init","containerID":"cri-o://c2"}]}}]}`))
 	}))
@@ -102,4 +109,25 @@ func TestKubeSource(t *testing.T) {
 	if m["c2"]["container"] != "init" || len(m) != 2 {
 		t.Errorf("all: %v", m)
 	}
+	// like the agent's relabel config: pod labels (sanitized, labeldrop applied), image, region, zone
+	if l := m["c1"]; l["app"] != "shop" || l["app_kubernetes_io_version"] != "2.0" || l["pod_template_hash"] != "" ||
+		l["container_image"] != "ghcr.io/acme/shop:2.0" || l["region"] != "eu-west-1" || l["zone"] != "eu-west-1a" {
+		t.Errorf("c1 labels: %v", l)
+	}
+	if _, err := k.list(context.Background()); err != nil || nodeGets != 1 {
+		t.Errorf("node read %d times (want once): %v", nodeGets, err)
+	}
 }
+
+func TestAddLabelsKeepsOwn(t *testing.T) {
+	mc := newMetaCache(fakeSource{"abc": {"container": "shop", "status": "pod-label", "zone": "z1"}})
+	ss := []series{{labels: map[string]string{"container_id": "abc", "status": "2xx"}}}
+	addLabels(context.Background(), ss, "n1", mc)
+	if l := ss[0].labels; l["status"] != "2xx" || l["container"] != "shop" || l["zone"] != "z1" || l["node"] != "n1" || l["prioby_version"] != version {
+		t.Errorf("labels %v", l)
+	}
+}
+
+type fakeSource map[string]map[string]string
+
+func (f fakeSource) list(context.Context) (map[string]map[string]string, error) { return f, nil }

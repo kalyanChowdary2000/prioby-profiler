@@ -213,10 +213,19 @@ func routeOf(line string) string {
 	return m + " " + strings.Join(seg, "/")
 }
 
-// isID: all digits, a UUID, or hex of 16 digits or more.
+// isID: all digits, a UUID, hex of 16 digits or more, a generated token, an email address (anything with @),
+// a JWT (eyJ…, three dot-separated parts), or 20 or more of [A-Za-z0-9_-] that are a token without the - and _
+// (reset and magic-link tokens, session ids); a long slug of words (notification-preferences) stays.
 func isID(s string) bool {
 	if s == "" {
 		return false
+	}
+	if strings.Contains(s, "@") || strings.HasPrefix(s, "eyJ") && strings.Count(s, ".") == 2 {
+		return true
+	}
+	if len(s) >= 20 && strings.Trim(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == "" &&
+		token(strings.NewReplacer("-", "", "_", "").Replace(s)) {
+		return true
 	}
 	digits, hex := true, true
 	for _, c := range s {

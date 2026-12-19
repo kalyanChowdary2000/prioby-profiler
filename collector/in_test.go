@@ -28,6 +28,13 @@ func TestRouteOf(t *testing.T) {
 		"GET relative HTTP/1.1":                                                   "other",
 		"SET k v":                                                                 "other",
 		"GET":                                                                     "other",
+		"GET /users/alice@example.com/orders HTTP/1.1":                            "GET /users/:id/orders",
+		"GET /verify/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl HTTP/1.1": "GET /verify/:id",
+		"GET /reset/Xk9_q2Lm-Pw7Zr4Tb8Yv1Nc3 HTTP/1.1":                           "GET /reset/:id",
+		"GET /magic/a1b2c3d4-e5f6a7b8-c9d0e1f2 HTTP/1.1":                         "GET /magic/:id",
+		"GET /api/notification-preferences HTTP/1.1":                             "GET /api/notification-preferences",
+		"GET /static/jquery.min.js HTTP/1.1":                                     "GET /static/jquery.min.js",
+		"GET /docs/getting_started_with_the_api HTTP/1.1":                        "GET /docs/getting_started_with_the_api",
 	} {
 		if got := routeOf(line); got != want {
 			t.Errorf("routeOf(%q) = %q, want %q", line, got, want)

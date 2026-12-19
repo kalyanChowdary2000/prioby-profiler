@@ -28,7 +28,7 @@ func (m *metrics) write(w io.Writer) {
 		{"prioby_net_unjoined_total", "counter", "Network rounds dropped because the stack or the duration never arrived.", m.unjoined()},
 		{"prioby_series_written_total", "counter", "Series written to Parca.", m.seriesWritten.Load()},
 		{"prioby_write_errors_total", "counter", "Failed writes to Parca (the window is retried).", m.writeErrors.Load()},
-		{"prioby_windows_dropped_total", "counter", "Flush windows dropped because Parca stayed unreachable.", m.windowsDropped.Load()},
+		{"prioby_windows_dropped_total", "counter", "Flush windows dropped because Parca stayed unreachable or rejected them (HTTP 4xx).", m.windowsDropped.Load()},
 		{"prioby_pending_windows", "gauge", "Flush windows waiting to be written.", m.pendingWindows.Load()},
 		{"prioby_last_write_timestamp_seconds", "gauge", "Unix time of the last successful write.", m.lastWrite.Load()},
 	} {
