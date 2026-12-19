@@ -12,7 +12,7 @@
 | `prioby_gc` | collector (`-gc`, kernel 6.6+, Go 1.21+) | one Go GC stop-the-world pause of a process, under the single frame `[GC stop-the-world]` | `gc_pause` (nanoseconds), `pauses` (count) |
 | `prioby_fileio` | collector (`-fileio`) | one read or write call on a regular file; label `op` = `read` or `write` | `fileio_wait` (nanoseconds), `calls` (count) |
 | `prioby_in` | collector (`-in`) | one incoming HTTP/1.x request on a server socket, from the read that brought its first bytes to the last write of its response; labels `route`, `status`, `port`, `le` ([below](#what-a-call-is)) | `request_time` (nanoseconds), `requests` (count) |
-| `prioby_runq` | collector (`-runq`) | one wait for a CPU: from a thread's wakeup until it runs | `runq_wait` (nanoseconds), `calls` (count) |
+| `prioby_runq` | collector (`-runq`) | one wait for a CPU: from when a thread could run until it runs | `runq_wait` (nanoseconds), `calls` (count) |
 | `prioby_calls` | collector (`-calls`) | calls of a function you named | `calls` (count) |
 | `prioby_async` | SDKs | one async database or HTTP call, from its start to its end, under the function that started it | `async_wait` (nanoseconds), `calls` (count) |
 | `prioby_memory` | SDKs | the runtime's own memory sample | `inuse_space` (live bytes) or `alloc_space` (allocated bytes) |
@@ -21,9 +21,14 @@
 
 Every type starts with `prioby_`. Collectors built before 0.1.0 wrote the first two as `fireweave_net` and `fireweave_fsync`; data stored under those names stays under them.
 
-## Exact, not sampled
+## Exact totals, sampled stacks
 
-Prioby times every network round and every `fsync`. Lock waits, file reads and writes and run-queue waits are timed every one too, but only the long ones get a stack: those shorter than 100 µs (`-lock`, `-fileio`) or 1 ms (`-runq`) are added per process under one frame, `[waits under 100µs, not unwound]`, because walking the stack would cost more than the wait ([overhead](#overhead)). Their time and count are in every total; only the function is missing. Its numbers are totals: 1,000 database queries of 30 ms each show as about 30 s, and the `calls` value shows 1,000. Divide the two for the time per call (the compare script does this).
+Prioby times every network round, every `fsync`, every incoming request, every Go call and wait and, with their flags, every lock wait, file read and write and run-queue wait. Every count and every summed time per process, port, kind, route and latency bucket is exact. Its numbers are totals: 1,000 database queries of 30 ms each show as about 30 s, and the `calls` value shows 1,000. Divide the two for the time per call (the compare script does this).
+
+The stacks are sampled, like the Parca agent's CPU samples, so the cost stays bounded however busy the apps are. Each kind of event (network rounds, connects, DNS, incoming requests, lock waits, file I/O, run-queue waits, and each kind of Go call and wait) may walk about 2 stacks per second per CPU; the collector adjusts each kind's rate every second to stay near that. On a quiet host every event still gets its stack.
+- **Waits and Go calls** are picked in proportion to their length: a wait of at least the current threshold (it moves between about 130 µs and a few seconds; the log line `sampling (shift per stream)` gives it as a power of two in ns) is always walked and is exact under its stack, and a shorter one is walked with a chance of its length over the threshold.
+- **Network rounds and incoming requests** are picked by a coin at their start, before their length is known (one in 2^s; s is in the same log line).
+- The time and count of the events not walked are shared out at each flush over the walked events of the same series (process, labels, latency bucket), each in proportion to what it stands for. So a function's share is an estimate on a busy host, with the same totals. A series that had no walked event in that 10-second window keeps its time under one frame, `[not unwound]`.
 
 The stock agent's CPU profile is sampled (19 times a second by default), so small numbers are rough. Its off-CPU profile, if you look at it, records a share of the waits only: at the install's `--off-cpu-threshold=0.1`, Parca's own wait values are about 10% of the real time. Prioby's are the real time.
 
@@ -49,14 +54,14 @@ The stock agent's CPU profile is sampled (19 times a second by default), so smal
     Buckets: all slow requests but one in `le="268435456"` (2^28 ns: 134–268 ms), 99.3% or more of fast ones in `8388608` (4–8 ms), err in `2097152` (1–2 ms): p50 and p99 are read to within a factor of 2, and each bucket's mean is exact. Go's server reads one byte ahead while a handler runs; a request whose first letter it took is still counted, from that byte.
 - **`prioby_fsync`**: one flush system call. The counts were exact in every lab language (Go: 2,184 of 2,185).
 - **`prioby_lock`**: one futex wait (`FUTEX_WAIT`, `WAIT_BITSET`, `LOCK_PI`, `LOCK_PI2`, `WAIT_REQUEUE_PI`, `futex_waitv`), from the call until the thread is woken: the blocking locks, condition variables and semaphores of C, C++, Rust, Java, .NET, Python and Ruby. Not counted: waits that ran out (a timed sleep, not a wait for a lock), and waits ended by a client library's writer thread (StackExchange.Redis): `prioby_net` already has that time, under the caller.
-  - **Go's idle threads are left out.** A Go runtime thread with no goroutine to run parks on a futex (`runtime.notesleep` under `runtime.stopm`; sysmon and stop-the-world waits on `runtime.notetsleep`). These waits are not contention, and they were nearly all of a Go app's futex time: 210 s of 211 s for the test program below, and on the demo host 65,500 s of 75,100 s in 140 s (87%), which overloaded a shared Parca. Prioby still walks their stack (it needs it to tell them apart) and then drops them; the log says how many every minute (`lock: dropped … futex waits (… s) of idle Go runtime threads`). Waits on the runtime's own locks (`runtime.lock2`) stay. Idle Go waits under 100 µs cannot be told apart (no stack) and stay in `[waits under 100µs, not unwound]`: 0.62 s in the test.
+  - **Go's idle threads are left out.** A Go runtime thread with no goroutine to run parks on a futex (`runtime.notesleep` under `runtime.stopm`; sysmon and stop-the-world waits on `runtime.notetsleep`). These waits are not contention, and they were nearly all of a Go app's futex time: 210 s of 211 s for the test program below, and on the demo host 65,500 s of 75,100 s in 140 s (87%), which overloaded a shared Parca. The first wait of a Go process is walked to learn that it is Go; after that, the kernel tells them apart without a stack (the thread is inside the Go binary's own code, the runtime, not a library), whatever their length; the log says how many every minute (`lock: dropped … futex waits (… s) of idle Go runtime threads`). Waits on the runtime's own locks (`runtime.lock2`) are dropped with them (0.12 s per 100 s in the test below).
   - **Other runtimes' idle threads are still waits.** A thread pool's worker waiting for work and the main thread in `join` show up under the runtime's frames. On the Online Boutique host, after the Go filter, they were 390 to 1,830 s per service in 140 s: Java (`adservice`), .NET (`cartservice`), Node.js (`currencyservice`, `paymentservice`) and Python's gRPC thread pools (`emailservice`, `recommendationservice`). The Prioby page scopes an app to its own code, so they stay out of its functions; in Parca, filter on your function.
   - **Go `sync.Mutex` and `RWMutex`** (`lock="go-mutex"`, kernel 6.6+, Go 1.17+ amd64 / 1.18+ arm64): Go parks the goroutine, not the thread, so these make no futex wait. Prioby times the runtime functions the `sync` package calls only to sleep (`runtime_SemacquireMutex`, `runtime_SemacquireRWMutexR`, `runtime_SemacquireRWMutex`) per goroutine, under the waiting goroutine's stack. The spinning before the sleep (a few µs) is not counted; `sync.WaitGroup` and `sync.Cond` waits are not.
   - **Python:** named when the libc is glibc. A Python app started after the collector used to keep native frames only (its container's first process, `runc init`, left its libc layout behind: fixed in the bundled profiler). On musl (Alpine) images the stack stops in musl, which has no unwind tables, so lock and network waits of Alpine Python apps keep one or two native frames, while CPU samples (inside `libpython`) are named. Use a glibc image (`python:3.x-slim`) for names.
 - **`prioby_chan`** (`-chan`, kernel 6.6+): one wait of a goroutine inside `runtime.chansend`, `runtime.chanrecv` or `runtime.selectgo`, from its call to `runtime.gopark` until it runs again, under the goroutine's stack. Waits of the runtime's own goroutines are left out. **Idle goroutines dominate:** a worker blocked on its job channel waits the whole time it has no work, so worker pools, tickers and `select` loops show their idle time (in the test below, 722 s of 902 s were 8 idle workers and 4 ticker loops). A goroutine that never wakes is never counted: the time is written when the wait ends. Read it per function, not as a total.
 - **`prioby_gc`** (`-gc`, kernel 6.6+, Go 1.21+): one stop-the-world pause, from `runtime.stopTheWorldWithSema` (reason GC sweep termination or mark termination: two pauses per GC cycle) to the return of `runtime.startTheWorldWithSema`, per process; stops for other reasons (`ReadMemStats`, goroutine profiles) are left out. The value includes stopping the threads and restarting them, so it is a few µs above `GODEBUG=gctrace=1`'s pause clocks (see below).
 - **`prioby_fileio`**: one `read`, `pread64`, `readv`, `preadv` (`op="read"`) or `write`, `pwrite64`, `writev`, `pwritev` (`op="write"`) on a regular file, from the call to its return. Sockets, pipes and terminals are not regular files and are skipped, and so are the kernel's own files (`/proc`, `/sys`, cgroups, tracing). A read served from the page cache is a microsecond or two; a slow one waited for the disk. Not seen: `io_uring`, `mmap`ed files (page faults), `sendfile` and `splice`. A write usually only copies into the page cache: the disk wait is in `fsync` (`prioby_fsync`) or in the kernel's own flusher.
-- **`prioby_runq`**: one wait for a CPU, from the thread's wakeup (`sched_wakeup`, `sched_wakeup_new`) until it runs, charged to the stack it resumes in. A thread that was preempted while running and waits to run again is not counted (it had no wakeup): on a busy CPU that part is missing (6% of the kernel's own run-queue time in our test). In Go, a goroutine woken by a channel or a timer resumes on a thread that was idle in the scheduler, so the wait shows under `runtime.findRunnable`, not under your function; a blocking system call made from your function is charged to it.
+- **`prioby_runq`**: one wait for a CPU, from the moment the thread could run (a wakeup, or being preempted while running) until it runs, charged to the stack it resumes in. It is the kernel's own count (`run_delay` in `/proc/<tid>/schedstat`, kernels with `CONFIG_SCHED_INFO`), read as the thread runs: 99.4% of it in our test (a thread pinned with 3 busy loops). In Go, a goroutine woken by a channel or a timer resumes on a thread that was idle in the scheduler, so the wait shows under `runtime.findRunnable`, not under your function; a blocking system call made from your function is charged to it.
 - **`prioby_calls`**: one entry into the function.
 - **`prioby_async`**: one call of a hooked library function (a `pg` query, a `fetch`).
 
@@ -98,27 +103,41 @@ A network wait is charged to the stack that sent the request: the function at th
 
 ### What it costs your app, next to stock Parca
 
-Measured 2026-12-18 with `lab/tool-matrix/overhead.mjs` on Docker Desktop (Linux 7.0, arm64, 15 CPUs), with the Online Boutique and the demo store running beside it. Four apps, each capped at 1 CPU so that time taken from them shows, under the same mixed load (CPU, memory, disk, database and HTTP endpoints, 8 workers, 30 s), in four modes: no profiler; the Parca agent alone (19 Hz CPU, off-CPU 0.1, as shipped); the agent and Prioby with its defaults (`-fsync -net`); and every optional probe on as well (`-lock -fileio -runq -in -chan -gc`). Three rounds, each starting at a different mode; medians. Without a profiler the same app varied by up to 4% between rounds (Node 234 to 244 requests a second), so changes under about 3% are noise.
+Measured 2026-12-19 with `lab/tool-matrix/overhead.mjs` on Docker Desktop (Linux 7.0, arm64, 15 CPUs), with the Online Boutique and the demo store running beside it. Four apps, each capped at 1 CPU so that time taken from them shows, under the same mixed load (CPU, memory, disk, database and HTTP endpoints, 8 workers, 30 s), in four modes: no profiler; the Parca agent alone (19 Hz CPU, off-CPU 0.1, as shipped); the agent and Prioby with its defaults (`-fsync -net`); and every optional probe on as well (`-lock -fileio -runq -in -chan -gc`). Three rounds, each starting at a different mode; medians. Without a profiler the same app varied by up to 4% between rounds, so changes under about 3% are noise.
 
-| App | Parca agent alone | Agent + Prioby (defaults) | Agent + Prioby (every probe) |
-|---|---|---|---|
-| Go | +0.9% | +1.3% | +0.3% |
-| Node.js | −2.7% | −4.6% | −6.0% |
-| Python | −1.3% | −2.9% | −6.9% |
-| Java | −0.8% | +0.4% | +0.7% |
+Requests a second against no profiler (before: the collector of 2026-12-18, which walked a stack for every event):
 
-Requests a second against no profiler. Median latency moved by 1.7% or less in every mode. With every probe on, Python's p99 rose 11% (80 → 89 ms) and its rate fell in all three rounds: `-fileio` times every `read` and `write`, sockets included. Node's p99 varied too much between rounds (108 to 182 ms) to say.
+| App | Parca agent alone | Agent + Prioby (defaults) | Agent + Prioby (every probe) | Every probe, before |
+|---|---|---|---|---|
+| Go | +1.0% | −0.8% | +0.9% | +0.3% |
+| Node.js | −1.1% | −3.0% | +0.2% | −6.0% |
+| Python | −3.4% | −0.6% | −1.8% | −6.9% |
+| Java | −0.3% | +0.2% | +0.5% | +0.7% |
+
+Median latency moved by 2.7% or less in every mode, the agent alone included. Python's p99 with every probe: +3.0% (was +11%). Node's p99 varies between rounds by more than any mode's effect (+8.7% with the agent alone).
 
 What the profilers used, in % of one core (docker stats every 5 s during the load):
 
 | | CPU, median | CPU, highest | Memory |
 |---|---|---|---|
-| Parca agent | 4% | 33 to 105% | 330 to 380 MiB |
-| Prioby collector, defaults | 6% | 68% (reading new binaries at start) | 265 MiB |
-| Prioby collector, every probe | 17% | 160% | 382 MiB |
-| Parca server | about 1% | 38 to 99% | about 2.1 GiB |
+| Parca agent | 5% | 38 to 48% | 340 to 365 MiB |
+| Prioby collector, defaults | 1.1% (was 6%) | 27% | 211 MiB |
+| Prioby collector, every probe | 2.3% (was 17%) | 55% | 291 MiB |
+| Parca server | about 1% | 14 to 105% | about 2 GiB |
 
-With its defaults Prioby costs the apps about what the Parca agent does and uses about as much CPU and less memory. The optional probes cost more; turn one on while you look for a problem. Raw results: `lab/tool-matrix/results/overhead-2026-12-18T08-41-44-067Z.json`.
+The eBPF programs' own run time across the host (`kernel.bpf_stats_enabled`, the same load, 20 s):
+
+| | Python app under load | Go app | Node.js app | Java app |
+|---|---|---|---|---|
+| Parca agent | 6.0 to 6.4 ms/s | 3.5 | 3.4 | 3.0 |
+| Prioby, defaults | 14 ms/s (was 41) | 9 (was 21) | | |
+| Prioby, every probe | 48 ms/s (was 160) | 31 (was 103) | 33 (was 96) | 26 (was 80) |
+
+In both modes Prioby now costs the apps about what the Parca agent does, within noise, and its collector uses less CPU and memory than the agent. Raw results: `lab/tool-matrix/results/overhead-2026-12-19T01-28-13-453Z.json`.
+
+**What made it cheaper:** stacks are walked to a budget (about 2 per second per CPU per kind of event, like the agent's 19 Hz sampling; [exact totals, sampled stacks](#exact-totals-sampled-stacks)), Go's idle futex waits are told apart in the kernel instead of after a stack walk, futex probes sit on the wait functions only (not on every wake), the run-queue probe reads the kernel's own `run_delay` at each switch instead of hooking every wakeup and switch, and the collector reads its ring buffers in batches.
+
+**What is left** with every probe on is the cost of timing every event, which sampling cannot remove: a probe on every context switch (`-runq`), on every Go channel and mutex park (`-chan`, `-lock`), on every futex wait and every `read`/`write` (`-lock`, `-fileio`). The kernel's own trap cost of these probes is not in the run times above; the app throughput is the measure of it.
 
 ### Per call, per probe
 

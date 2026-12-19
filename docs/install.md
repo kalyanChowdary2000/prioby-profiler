@@ -98,7 +98,7 @@ Check: `docker exec prioby /prioby -check -server http://<parca-host>:7070`, the
 | `-chan` | off | Go channel waits (send, receive, `select`) per goroutine stack, kernel 6.6+ → `prioby_chan`; includes idle workers' waits |
 | `-gc` | off | Go GC stop-the-world pauses per process, kernel 6.6+, Go 1.21+ → `prioby_gc` |
 | `-fileio` | off | reads and writes of regular files per stack → `prioby_fileio` (label `op`) |
-| `-runq` | off | CPU run-queue delay, from wakeup to running, per stack → `prioby_runq` |
+| `-runq` | off | CPU run-queue delay, from a wakeup or a preemption to running, per stack (the kernel's `schedstat` `run_delay`) → `prioby_runq` |
 | `-in` | off | incoming HTTP/1.x requests per route, status class and listening port → `prioby_in` ([numbers](numbers.md#what-a-call-is)) |
 | `-calls` | off | count calls of these native functions → `prioby_calls` (see below) |
 | `-flush` | `10s` | how often profiles are written (1s to 10m) |
@@ -123,7 +123,7 @@ Operator metrics (`-metrics`): `prioby_traces_total`, `prioby_net_unjoined_total
 - a symbol table in the binary: Go built with `-ldflags=-s` and stripped binaries have none;
 - a function that is not inlined everywhere: a Rust release build often inlines small functions (in the lab, `score_orders` has no symbol). `#[inline(never)]` on the function should keep its symbol (not tested here).
 
-`-lock`, `-fileio` and `-runq` are off by default: each adds a fraction of a microsecond to every futex wait, every `read`/`write` (of any file descriptor) or every wakeup, and walks the stack of every wait over 100 µs (1 ms for `-runq`); a busy host pays a few percent of one CPU for each ([numbers](numbers.md#overhead)). Shorter waits are counted per process without a stack. They use return probes with room for 4,096 threads inside a call at once, which need tracefs (the `-check` line); prioby removes the probes a killed earlier run left behind.
+`-lock`, `-fileio` and `-runq` are off by default: each adds a fraction of a microsecond to every futex wait, every `read`/`write` (of any file descriptor) or every context switch; stacks are walked to a budget of about 2 per second per CPU each ([numbers](numbers.md#exact-totals-sampled-stacks), [overhead](numbers.md#overhead)). They use return probes with room for 4,096 threads inside a call at once, which need tracefs (the `-check` line); prioby removes the probes a killed earlier run left behind.
 
 Each call costs one trap into the kernel. In the lab, counting a 9 ms Go function at about 800 calls per second cost nothing measurable ([NOTES](project/NOTES.md), section "P3"); the cost for functions called far more often was not measured. The compare script shows CPU per call for counted functions. A name no running program has yet is logged once at start; counting starts when a program with it starts.
 
@@ -136,10 +136,9 @@ Fixed sizes in this version. Past them data is lost, not memory: none of them gr
 | Open network rounds (one per TCP connection with a request in flight) | 65,536 | the least recently used round is forgotten and not reported |
 | Threads inside an `fsync` at one time | 16,384 | the oldest start time is forgotten; that call is not reported |
 | Threads inside a futex wait, or a file read or write, at one time (`-lock`, `-fileio`) | 4,096 per kernel function | the kernel skips the return of the others: those calls are not reported |
-| Woken threads not yet running (`-runq`) | 65,536 | a wakeup past it is not timed |
 | Server connections with a request open (`-in`) | 16,384 | the least recently used request is forgotten and not reported |
 | Routes per process (`-in`) | 100 | later routes are counted as `route="other"` |
-| Processes with short waits counted (`-lock`, `-fileio`, `-runq`) | 16,384 per flag | the least recently used process restarts from zero |
+| Processes with waits counted without a stack (`-lock`, `-fileio`, `-runq`) | 16,384 per flag | the least recently used process restarts from zero |
 | Ring buffer for round durations | 4 MiB | durations are dropped; `prioby_net_unjoined_total` rises |
 | Counted (process, function) pairs for `-calls` | 16,384 | the least recently used pair restarts from zero |
 | A network round's two halves must meet within | 30 s | the half is dropped and counted as unjoined (an idle pooled connection can lose its last round) |
