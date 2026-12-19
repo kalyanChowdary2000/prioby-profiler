@@ -235,7 +235,7 @@ What you get without and with an SDK, measured in this repository's lab ([suppor
 | Python | database, network and disk named, blocking and asyncio | named `asyncpg`, `psycopg`, `aiohttp`, `httpx` and gRPC (`grpcio`) calls, memory (live bytes) | [Python](sdk/python.md) |
 | Ruby | database, network and disk named | memory (live bytes); `pg` and `Net::HTTP` from the SDK too | [Ruby](sdk/ruby.md) |
 | Node.js | disk named; database and network timed per app and port, not per function | **database (`pg`), HTTP (`fetch`, `http`, `https`) and gRPC (`@grpc/grpc-js`) calls named**, memory (live bytes) | [Node.js](sdk/node.md) |
-| Bun | disk counted; database and network per app; CPU not named | **CPU per JavaScript function**, database (`pg`, `ioredis`, `Bun.sql`, postgres.js, `Bun.redis`, node-redis 5) and HTTP calls named (no memory) | [Bun](sdk/node.md#bun) |
+| Bun | disk counted; database and network per app; CPU not named | **CPU per JavaScript function**, database (`pg`, `ioredis`, `Bun.sql`, postgres.js, `Bun.redis`, node-redis 5) and HTTP calls named (memory: heap total only) | [Bun](sdk/node.md#bun) |
 
 In short: **Node.js and Bun apps need the SDK** to see which function waits on the database or another service. **gRPC clients in Python and Node.js need it too**: the collector does not time HTTP/2 connections, because one connection carries many calls at once; Go gRPC clients are timed without an SDK. Other languages need it only for memory, or for the async calls listed.
 
@@ -252,7 +252,7 @@ Each SDK is off unless `PRIOBY_SDK_ENABLED=1`, and never stops your app: if it c
 | Language | Copy into the image | Load it |
 |---|---|---|
 | Node.js | `sdk/node/index.cjs` | `NODE_OPTIONS="--require /opt/prioby/index.cjs"` |
-| Bun | `sdk/node/index.cjs` | `BUN_OPTIONS=--preload=/opt/prioby/index.cjs` (with `=`) and `BUN_JSC_useSamplingProfiler=1`; the start command stays as it is ([Bun](sdk/node.md#bun): not with busy Worker threads) |
+| Bun | `sdk/node/index.cjs` | `BUN_OPTIONS=--preload=/opt/prioby/index.cjs` (with `=`) and `BUN_JSC_useSamplingProfiler=1`; the start command stays as it is ([Bun](sdk/node.md#bun)) |
 | Python | `sdk/python`, then `pip install /opt/prioby` | `prioby-run app.py` (or `python -m prioby -m gunicorn …`) |
 | Ruby | `sdk/ruby` | `RUBYLIB=/opt/prioby/lib RUBYOPT=-rprioby` |
 | Java | `sdk/java/build/prioby.jar` (built with `sh sdk/java/build.sh`) | `JAVA_TOOL_OPTIONS="-javaagent:/opt/prioby/prioby.jar"` |

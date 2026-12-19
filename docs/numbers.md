@@ -16,6 +16,7 @@
 | `prioby_calls` | collector (`-calls`) | calls of a function you named | `calls` (count) |
 | `prioby_async` | SDKs | one async database or HTTP call, from its start to its end, under the function that started it | `async_wait` (nanoseconds), `calls` (count) |
 | `prioby_memory` | SDKs | the runtime's own memory sample | `inuse_space` (live bytes) or `alloc_space` (allocated bytes) |
+| `prioby_cpu` | Node SDK under Bun | one 52.6 ms sample (19 Hz) of a JavaScript stack, from JavaScriptCore's own sampler ([below](#what-a-call-is)) | `samples` (count), `cpu` (nanoseconds) |
 | `prioby_ping` | collector (`-ping`) | the health check's tiny test profile; ignore it | |
 | `parca_agent` … | stock Parca agent | CPU samples, and off-CPU (wall-clock) samples | |
 
@@ -64,6 +65,7 @@ The stock agent's CPU profile is sampled (19 times a second by default), so smal
 - **`prioby_runq`**: one wait for a CPU, from the moment the thread could run (a wakeup, or being preempted while running) until it runs, charged to the stack it resumes in. It is the kernel's own count (`run_delay` in `/proc/<tid>/schedstat`, kernels with `CONFIG_SCHED_INFO`), read as the thread runs: 99.4% of it in our test (a thread pinned with 3 busy loops). In Go, a goroutine woken by a channel or a timer resumes on a thread that was idle in the scheduler, so the wait shows under `runtime.findRunnable`, not under your function; a blocking system call made from your function is charged to it.
 - **`prioby_calls`**: one entry into the function.
 - **`prioby_async`**: one call of a hooked library function (a `pg` query, a `fetch`).
+- **`prioby_cpu`** (Bun only): one sample of the JavaScript running on a thread the SDK is in (the main thread and Workers), 19 times a second; `cpu` is samples × 52.6 ms. Only JavaScript is counted: Bun's native work with no JavaScript on the stack is in the agent's CPU instead. Measured against the thread's own CPU time (`/proc/thread-self/stat`), two known functions in a 70 ms busy / 30 ms idle loop for 20 s on one CPU (`oven/bun:1.3`, `BUN_JSC_useSamplingProfiler=1`): the total was 98–100% of the thread's CPU, and each function's share was within 4 points of its share timed in the app (`fnA` 64% sent against 67–68% timed).
 
 ## Kinds and failed calls
 

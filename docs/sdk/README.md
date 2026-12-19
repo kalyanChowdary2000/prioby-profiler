@@ -5,7 +5,7 @@ The collector names waits from the kernel. Two things are not visible from the k
 | Language | Page | Async DB / HTTP named | Memory |
 |---|---|---|---|
 | Node.js | [node.md](node.md) | `pg`, `mysql2`, `ioredis`, `mongodb`, `fetch`, `http`/`https` (axios, node-fetch, ...), `@grpc/grpc-js` unary calls | live bytes |
-| Bun | [node.md](node.md#bun) | the same as Node, plus `Bun.sql`, postgres.js, `Bun.redis`, node-redis 5; also CPU per JavaScript function, which the agent cannot name under Bun | none: Bun has no heap profiler the SDK can use |
+| Bun | [node.md](node.md#bun) | the same as Node, plus `Bun.sql`, postgres.js, `Bun.redis`, node-redis 5; also CPU per JavaScript function, which the agent cannot name under Bun | heap total only (`[JS heap]`): Bun has no sampling heap profiler, so no stacks |
 | Python | [python.md](python.md) | `asyncpg`, `psycopg` (async), `aiohttp`, `httpx` (async), `grpcio` unary calls | live bytes, sampled 0.2 s of every 10 s |
 | Ruby | [ruby.md](ruby.md) | `pg`, `Net::HTTP` | live bytes, sampled 0.2 s of every 10 s |
 | Java | [java.md](java.md) | `HttpClient.send`, JDBC (`Statement.execute*`) | allocated bytes |
@@ -76,7 +76,7 @@ The SDKs use each runtime's own heap profiler, and the runtimes measure differen
 | Language | Profile type in Parca | What the number is | Limits |
 |---|---|---|---|
 | Node.js | `prioby_memory` `inuse_space` | bytes still alive, sampled about once per 32 KiB allocated | a function V8 inlines into its caller is shown as the caller ([node.md](node.md)) |
-| Bun | none | — | Bun has no sampling heap profiler |
+| Bun | `prioby_memory` `inuse_space` | JavaScriptCore's live heap bytes as of its last collection, under one frame `[JS heap]` | no stacks: Bun has no sampling heap profiler |
 | Python | `prioby_memory` `inuse_space` | bytes still alive of the objects allocated during 0.2 s of every 10 s | `tracemalloc` is too slow to keep on ([python.md](python.md)) |
 | Ruby | `prioby_memory` `inuse_space` | bytes still alive of the objects allocated during 0.2 s of every 10 s | one frame per sample: the method that owns the allocating line, not the whole stack |
 | Java | `prioby_memory` `alloc_space` | bytes allocated (the allocation rate), not what is still alive | JFR samples at most 150 allocations a second |
