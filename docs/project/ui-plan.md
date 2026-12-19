@@ -1,6 +1,6 @@
 # The Prioby page: UI plan
 
-Status: plan only, 2026-12-17. Nothing here is built yet.
+Status (2026-12-19): built. The page in `ui/` (docs/ui.md) implements this plan; it shipped in the v1.0.0 image and was reworked since (CHANGELOG v1.1.0). Compare by time range in the UI is not built.
 
 It was written from four inventories:
 - the current page

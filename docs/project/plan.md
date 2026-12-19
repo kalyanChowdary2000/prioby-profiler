@@ -232,7 +232,7 @@ Also required (tested, NOTES Phase 9): `pid: host`, `cgroup: host`, `/sys/kernel
 
 | Dimension | Supported (tested) | Documented, not tested | Not supported / gap |
 |---|---|---|---|
-| Kernel | Linux 7.0 | ≥ 5.10 with BTF (the probes use CO-RE, `vmlinux.h`). The collector does not check the version (NOTES) | < 5.10; no BTF |
+| Kernel | Linux 7.0 | ≥ 5.10 with BTF (the probes use CO-RE, `vmlinux.h`). `prioby -check`, and the same checks at start, test the version, BTF, tracefs and capabilities | < 5.10; no BTF |
 | Architecture | arm64 | x86_64: image builds (Step 4), not run on an x86 kernel yet (P9) | others |
 | Parca server | v0.30.1 | other versions | — |
 | parca-agent | v0.52.1 alongside. **Required** for CPU, off-CPU, and native (Rust/C) names: the server symbolizes them from the agent's debuginfo upload (NOTES Phase 6 + 7) | other versions | collector without the agent: native frames unnamed |
@@ -243,7 +243,7 @@ Also required (tested, NOTES Phase 9): `pid: host`, `cgroup: host`, `/sys/kernel
 | DB wait named | Java, .NET (blocking + async), Go, Python (+ asyncio), Rust (blocking + async), Ruby (P4) | — | Node, Bun: per app only |
 | Network wait named | .NET, Python, Rust blocking, Ruby (P4). Java, lab async Rust: only with agent `--off-cpu-threshold` > 0 | — | Go HTTP, Node, real async Rust, Bun: per app only |
 | Disk (fsync) | exact counts in all 8; named in Java, .NET, Go, Python, Node, Rust, Ruby (P4) | — | Bun names |
-| Security | — | — | **WriteRaw has no auth** (`writer.go:15`): the Parca server's network must be private |
+| Security | — | — | **WriteRaw has no auth** in Parca: keep it private, or a proxy with a token (`PRIOBY_TOKEN`; tested overlay `deploy/compose.parca-secure.yml`) |
 
 ---
 
@@ -902,16 +902,16 @@ Hard rules:
 | Phase | Status | What you get | Gate | Risk if skipped |
 |---|---|---|---|---|
 | P0 | Done (D16) | Three pinned versions; internal vs customer-facing | NOTES complete | Wrong version; config requirement found late |
-| P1 | To do | Verified collector state | All six items confirmed | Build on a wrong assumption |
+| P1 | Done (IMPLEMENTATION.md Step 2) | Verified collector state | All six items confirmed | Build on a wrong assumption |
 | P2 | Done (Step 19) | App version label + compare script (Metric A + C + B1) | Script produces table; label appears | No old-vs-new comparison possible |
 | P3 | Done for Go; Rust `scoreOrders` inlined, no symbol (Step 20) | Call counter for native (Metric B2) | Rust `scoreOrders` call count in Parca; probe cost measured | CPU-per-call unmeasurable for native |
-| P4 | Half done (`SkipNativeResume`) | Ruby names fixed; GC frames counted | Ruby disk/DB/network named via the vendored `third_party/` patch | Ruby stays blind |
+| P4 | Done for the collector (Ruby names via `third_party/`); stock agent's Ruby CPU still unnamed | Ruby names fixed; GC frames counted | Ruby disk/DB/network named via the vendored `third_party/` patch | Ruby stays blind |
 | P5 | Blocked on decision (D9) | Bun CPU/disk names fixed | Bun CPU/disk JS functions named | Bun stays blind |
 | P6 | Superseded (D20) | — | — | — |
 | P7 | After P4 (and P5 if run) | Judge delta table | Expected deltas; no regressions | "Works" without evidence |
 | P8 | License section exists | Docs and results page updated | Page and NOTES agree | Stale numbers |
 | P9 | Done on Docker Desktop | Measured overhead on real node; x86_64 + second kernel | Numbers in NOTES | Quoted instead of measured; coverage overstated |
-| P10 | To do (after P1) | Publishable repo: licenses, NOTICE, GPL source, image, install doc | A stranger runs the image against their own Parca | Published without license compliance; nothing to run |
+| P10 | Done: v1.0.0 published 2026-12-17; v1.1.0 prepared 2026-12-19 | Publishable repo: licenses, NOTICE, GPL source, image, install doc | A stranger runs the image against their own Parca | Published without license compliance; nothing to run |
 | P11 | v1.0 (D18) | Sampling rate measured and set (L2) | 19/100/1000 Hz numbers; default chosen | Short bursts missed |
 | P12 | v1.0 | SDK spec; build-or-reuse decided | Spec reviewed | SDKs diverge |
 | P13–P18 | v1.0 | SDKs: Node, Python, Ruby, Java, .NET, Bun | Each lab app names its async functions | Async and memory stay blind |
