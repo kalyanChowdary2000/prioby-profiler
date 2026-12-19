@@ -6,12 +6,18 @@
 // like the collector does. DB calls also carry a bounded `operation` label ("SELECT orders", "GET", "orders.find").
 // Also reports prioby_memory: live heap bytes by allocation stack, from V8's sampling heap profiler (in-process inspector),
 // and, with PRIOBY_COUNT, prioby_calls: calls and time of the app functions named there.
+// Under Bun, also prioby_cpu: JS CPU by stack from JSC's sampling profiler (bun:jsc) at 19 Hz, as eBPF cannot name JSC frames.
 // Never stops the app: every failure of the SDK is caught and logged (at most once a minute).
 // shortcut: no gRPC streams, Prisma or undici.request; PRIOBY_COUNT reaches top-level function declarations only.
 const VERSION = '0.1.0'
 const OPS_MAX = 50 // operation labels per process (cardinality)
+const JSC_US = 52632 // Bun: JSC sampler interval, 19 Hz like Parca's agent
+// any value but 0 or false turns it on (Bun 1.3.14); without it FTL-inlined functions are credited to their caller
+const jscSampling = !!process.versions.bun && !/^(0|false)?$/i.test(process.env.BUN_JSC_useSamplingProfiler || '')
 if (process.env.PRIOBY_SDK_ENABLED === '1') {
   try { start() } catch (e) { console.error(`prioby: not started: ${e?.message}`) }
+} else if (jscSampling) { // the variable starts JSC's sampler at 1 ms and its traces pile up unread: profile() stops it
+  try { require('bun:jsc').profile(() => {}, JSC_US) } catch (e) { console.error(`prioby: JSC sampler not stopped: ${e?.message}`) }
 }
 
 function start() {
@@ -88,21 +94,27 @@ function start() {
     }
   }
 
+  // Bun installs a package it cannot find from npm when no node_modules folder is in the cwd or above (seconds at startup,
+  // and the package then loads into the app): the app's packages are looked up only where one exists
+  const path = require('node:path')
+  const modules = !process.versions.bun || (() => { for (let d = process.cwd(); ; d = path.dirname(d)) { if (require('node:fs').existsSync(path.join(d, 'node_modules'))) return true; if (d === path.dirname(d)) return false } })()
+  const resolve = (id) => { if (!modules) throw new Error('no node_modules'); return require.resolve(id, { paths: [process.cwd()] }) }
+
   const hooks = []
   try {
-    const pg = require(require.resolve('pg', { paths: [process.cwd()] })) // the app's own copy, shared with its ESM import
+    const pg = require(resolve('pg')) // the app's own copy, shared with its ESM import
     for (const C of [pg.Pool, pg.Client]) if (C?.prototype?.query) C.prototype.query = wrap('db', C.prototype.query, sqlOf)
     hooks.push('pg')
   } catch { /* app does not use pg */ }
   try {
     // callback API; mysql2/promise calls these with a callback too. A pool's own call on its connection runs inside the
     // pool's recorded call and is not counted again.
-    const my = require(require.resolve('mysql2', { paths: [process.cwd()] }))
+    const my = require(resolve('mysql2'))
     for (const C of [my.Connection, my.Pool]) for (const m of ['query', 'execute']) if (C?.prototype?.[m]) C.prototype[m] = wrap('db', C.prototype[m], sqlOf)
     hooks.push('mysql2')
   } catch { /* app does not use mysql2 */ }
   try {
-    const R = require(require.resolve('ioredis', { paths: [process.cwd()] }))
+    const R = require(resolve('ioredis'))
     const sent = new WeakSet() // a command sent again (offline queue at connect, cluster redirect) is timed once, from its first send
     for (const C of [R, R.Cluster]) {
       const send = C?.prototype?.sendCommand
@@ -118,7 +130,7 @@ function start() {
   } catch { /* app does not use ioredis */ }
   try {
     // every Collection, Db and cursor call goes through executeOperation, read from the module object at each call
-    const eo = require(require('node:path').join(require.resolve('mongodb', { paths: [process.cwd()] }), '../operations/execute_operation.js'))
+    const eo = require(path.join(resolve('mongodb'), '../operations/execute_operation.js'))
     eo.executeOperation = wrap('db', eo.executeOperation, ([, o]) => {
       const n = o.commandName || o.constructor.name.replace(/Operation$/, '').replace(/^./, (c) => c.toLowerCase())
       const c = o.ns?.collection
@@ -129,7 +141,7 @@ function start() {
   try {
     // Generated clients call a copy of Client.prototype.makeUnaryRequest taken when grpc-js loaded, so the unary
     // methods of each client class are wrapped where the classes are made (make-client: plain, writable exports).
-    const mc = require(require.resolve('@grpc/grpc-js/build/src/make-client', { paths: [process.cwd()] }))
+    const mc = require(resolve('@grpc/grpc-js/build/src/make-client'))
     const timed = (Ctor) => {
       for (const [name, d] of Object.entries(Ctor?.service || {})) {
         if (d.requestStream || d.responseStream) continue
@@ -218,6 +230,16 @@ function start() {
     session.post('HeapProfiler.startSampling', { samplingInterval: 32768 }, (err) => { if (err) session = null; announce(err ? `off (${err.message})` : 'on') })
   } catch (e) { session = null; announce(`off (${e?.message})`) }
 
+  let jsc = null
+  if (process.versions.bun) {
+    try {
+      jsc = require('bun:jsc')
+      jsc.profile(() => {}, JSC_US) // sets the interval, which startSamplingProfiler keeps
+      jsc.startSamplingProfiler()
+      if (!jscSampling) console.error('prioby: BUN_JSC_useSamplingProfiler=1 is not set: inlined functions are credited to their caller')
+    } catch (e) { jsc = null; warn(`cpu: ${e?.message}`) }
+  }
+
   setInterval(flush, flushMs).unref()
 
   function series(name, extra, prof) {
@@ -246,6 +268,22 @@ function start() {
     return cells
   }
 
+  function cpuCells() { // JSC's traces since the last read (reading empties its buffer), counted by stack
+    const cells = new Map()
+    try {
+      for (const t of jsc ? jsc.samplingProfilerStackTraces().traces : []) {
+        const frames = t.frames.filter((f) => f.sourceURL !== __filename && f.name !== 'samplingProfilerStackTraces') // leaf first
+          .map((f) => ({ fn: f.name || (f.sourceURL ? '<anonymous>' : '(native)'), file: f.sourceURL || '', line: f.line >= 0xffffffff ? 0 : f.line }))
+        if (!frames.length) continue
+        const k = frames.map((f) => `${f.fn}|${f.file}|${f.line}`).join('\n')
+        const c = cells.get(k) || cells.set(k, { frames, values: [0, 0] }).get(k)
+        c.values[0]++
+        c.values[1] += JSC_US * 1000
+      }
+    } catch (e) { warn(`cpu: ${e?.message}`) }
+    return [...cells.values()]
+  }
+
   async function flush() { // never rejects: a rejected promise from a timer would end the app
     if (uploading) return // the data waits for the next flush
     uploading = true
@@ -260,6 +298,8 @@ function start() {
       const mem = heapCells()
       // duration 0: Parca stores it as a snapshot (gauge), not a delta (upstream/parca pkg/parcacol/querier.go)
       if (mem.length) out.push(series('prioby_memory', {}, { types: [['inuse_space', 'bytes']], period: ['space', 'bytes'], cells: mem, startMs: Date.now(), durMs: 0 }))
+      const cpu = cpuCells()
+      if (cpu.length) out.push(series('prioby_cpu', {}, { types: [['samples', 'count'], ['cpu', 'nanoseconds']], period: ['cpu', 'nanoseconds'], periodValue: JSC_US * 1000, cells: cpu, startMs: start, durMs: Date.now() - start }))
       if (!out.length) return
       const r = await origFetch(server + '/api/profiles/writeraw', { method: 'POST', headers, body: JSON.stringify({ series: out }), signal: AbortSignal.timeout(10000) })
       if (!r.ok) warn(`writeraw: ${r.status} ${(await r.text()).slice(0, 200)}`)
@@ -303,7 +343,7 @@ function bytes(no, b, o) { key(no, 2, o); varint(b.length, o); for (const x of b
 function packed(no, ns, o) { const t = []; for (const n of ns) varint(n, t); bytes(no, t, o) }
 function msg(build) { const o = []; build(o); return o }
 
-function pprof({ types, period, cells, startMs, durMs }) {
+function pprof({ types, period, periodValue = 1, cells, startMs, durMs }) {
   const strings = [''], sidx = new Map([['', 0]])
   const s = (x) => { if (!sidx.has(x)) { sidx.set(x, strings.length); strings.push(x) } return sidx.get(x) }
   const funcs = new Map(), locs = new Map(), out = []
@@ -328,11 +368,34 @@ function pprof({ types, period, cells, startMs, durMs }) {
   u(9, startMs * 1e6, out)
   u(10, durMs * 1e6, out)
   bytes(11, pt, out)
-  u(12, 1, out)
+  u(12, periodValue, out)
   return out
 }
 
-if (require.main === module) { // self-check: node sdk/node/index.cjs
+if (require.main === module && process.versions.bun) { // self-check under Bun: bun sdk/node/index.cjs
+  const assert = require('node:assert'), fs = require('node:fs'), path = require('node:path'), os = require('node:os')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prioby-check-')) // no node_modules: no package is looked up (or installed)
+  fs.writeFileSync(path.join(dir, 'app.cjs'), `const got = []
+    const srv = Bun.serve({ port: 0, async fetch(q) { got.push(...(await q.json()).series); return new Response('') } })
+    process.env.PRIOBY_SERVER = 'http://127.0.0.1:' + srv.port
+    require(${JSON.stringify(__filename)})
+    function busyLoop() { let x = 0; for (let i = 0; i < 1e5; i++) x += Math.sqrt(i); return x }
+    for (const end = Date.now() + 1000; Date.now() < end;) busyLoop()
+    if (process.env.PRIOBY_SDK_ENABLED !== '1') { console.log(require('bun:jsc').samplingProfilerStackTraces().traces.length); process.exit() }
+    setTimeout(() => { console.log(JSON.stringify(got)); srv.stop(true) }, 800)`)
+  const run = (env) => require('node:child_process').spawnSync(process.execPath, ['app.cjs'], { cwd: dir, encoding: 'utf8',
+    env: { ...process.env, PRIOBY_FLUSH: '0.3', BUN_JSC_useSamplingProfiler: '1', ...env } })
+  const r = run({ PRIOBY_SDK_ENABLED: '1' }), off = run({ PRIOBY_SDK_ENABLED: '0' })
+  fs.rmSync(dir, { recursive: true })
+  assert.ok(r.status === 0, `app stopped: ${r.status} ${r.stderr}`)
+  assert.match(r.stderr, /hooks: fetch, http, https;/)
+  assert.doesNotMatch(r.stderr, /is not set/)
+  const cpu = JSON.parse(r.stdout).filter((s) => s.labels.labels.some((l) => l.name === '__name__' && l.value === 'prioby_cpu'))
+  const prof = Buffer.concat(cpu.map((s) => require('node:zlib').gunzipSync(Buffer.from(s.samples[0].rawProfile, 'base64'))))
+  assert.ok(prof.includes('busyLoop') && prof.includes('samples'), `prioby_cpu: no busyLoop in ${cpu.length} series`)
+  assert.strictEqual(off.stdout.trim(), '0', `SDK off: the JSC sampler still runs: ${off.stdout} ${off.stderr}`)
+  console.log('self-check ok')
+} else if (require.main === module) { // self-check: node sdk/node/index.cjs
   const assert = require('node:assert')
   const o = []; varint(300, o); assert.deepStrictEqual(o, [0xac, 0x02])
   const p = pprof({ types: [['async_wait', 'nanoseconds'], ['calls', 'count']], period: ['calls', 'count'], cells: [{ frames: [{ fn: 'listProducts', file: 'a.ts', line: 3 }], values: [5e6, 2] }], startMs: 1000, durMs: 10000 })
