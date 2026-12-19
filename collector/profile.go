@@ -87,6 +87,8 @@ func kindLabels(kind uint16, l map[string]string) {
 		l["phase"] = "connect"
 	case kindUDP:
 		l["proto"] = "udp"
+	case kindUnix:
+		l["proto"] = "unix"
 	}
 	if e := kind & 0xf; e != 0 && int(e) < len(replyNames) {
 		l["reply"] = replyNames[e]

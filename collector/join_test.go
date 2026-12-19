@@ -155,11 +155,12 @@ func TestNetCallProto(t *testing.T) {
 	r.netCall(seriesKey{PID: 1, DPort: 443, Kind: kindConnect}, fr, 10, 2, 0, 0)
 	r.netCall(seriesKey{PID: 1, DPort: 53, Kind: kindUDP}, fr, 10, 3, 0, 0)
 	r.netCall(seriesKey{PID: 1, DPort: 8080, Proto: "http"}, fr, 10, 4, 0, 0)
+	r.netCall(seriesKey{PID: 1, Kind: kindUnix}, fr, 10, 5, 0, 0) // a Unix socket: no dport
 	got := map[string]string{}
 	for _, s := range r.net.flush(time.Unix(0, 0), time.Second) {
 		got[s.labels["dport"]] = s.labels["proto"]
 	}
-	want := map[string]string{"5432": "tcp", "443": "tcp", "53": "udp", "8080": "http"}
+	want := map[string]string{"5432": "tcp", "443": "tcp", "53": "udp", "8080": "http", "": "unix"}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("proto: got %v, want %v", got, want)
 	}

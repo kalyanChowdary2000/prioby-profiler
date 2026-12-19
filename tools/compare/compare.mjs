@@ -224,7 +224,7 @@ export const CALLS = "prioby_calls:calls:count:calls:count:delta"
 export const WAITS = [ // title, wait type, calls type, extra matcher
   // network: the TCP rounds, Go gRPC calls and Go HTTP requests that got a reply; connects, DNS, failed calls and gRPC
   // stream receives (an idle stream waits as long as it is idle) are their own kinds below
-  ["Waits on the database and other services (network)", "prioby_net:net_wait:nanoseconds:calls:count:delta", "prioby_net:calls:count:calls:count:delta", ',phase="",proto=~"tcp|grpc|http",reply=""'], // the collector puts proto on every call: Parca's regex matchers skip series without the label
+  ["Waits on the database and other services (network)", "prioby_net:net_wait:nanoseconds:calls:count:delta", "prioby_net:calls:count:calls:count:delta", ',phase="",proto=~"tcp|unix|grpc|http",reply=""'], // the collector puts proto on every call: Parca's regex matchers skip series without the label
   ["Disk flushes (fsync)", "prioby_fsync:fsync_wait:nanoseconds:calls:count:delta", "prioby_fsync:calls:count:calls:count:delta", ""],
   ["Async database calls (SDK)", "prioby_async:async_wait:nanoseconds:calls:count:delta", "prioby_async:calls:count:calls:count:delta", ',kind="db"'],
   ["Async HTTP calls (SDK)", "prioby_async:async_wait:nanoseconds:calls:count:delta", "prioby_async:calls:count:calls:count:delta", ',kind="http"'],
