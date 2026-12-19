@@ -430,21 +430,30 @@ func run() int {
 			logf("grpc: Go gRPC and HTTP calls, mutex and channel waits and GC pauses are not timed: %v", h.uprobeMulti)
 		} else if h.pidNested { // its events carry the kernel's PIDs, which /proc here does not show: calls would be lost or mislabelled
 			logf("grpc: Go gRPC calls, mutex and channel waits and GC pauses are not timed in a nested PID namespace (kind); HTTP calls are timed as network rounds")
-		} else if gp, err = newGrpcProbe(goFuncsOf(kinds...), func(k seriesKey, fs []frame, dur uint64) {
+		} else if gp, err = newGrpcProbe(goFuncsOf(kinds...), func(k seriesKey, fs []frame, dur uint64, e uint) {
+			claimNs, claimN := ppsClaim(dur, e)
+			add := func(a *agg) { // fs nil: not unwound, its time shared among the stacks that were
+				if fs == nil {
+					a.addRest(k, int64(dur), 1)
+				} else {
+					a.addW(k, fs, int64(dur), claimNs, claimN)
+				}
+			}
 			switch kind := k.Proto; kind {
 			case "go-mutex":
 				k.Proto, k.Op = "", kind
-				r.waits["lock_wait"].agg.add(k, fs, int64(dur))
+				add(r.waits["lock_wait"].agg)
 			case "chan":
-				if userWait(fs) {
-					k.Proto = ""
-					chans.add(k, fs, int64(dur))
+				k.Proto = ""
+				if fs != nil && !userWait(fs) {
+					fs = dropFrames // the runtime's own goroutines: they take their share of the waits not unwound, then are left out
 				}
+				add(chans)
 			case "gc":
 				k.Proto = ""
 				gcs.add(k, gcFrame, int64(dur))
 			default:
-				r.netCall(k, fs, dur, time.Now().UnixNano()-int64(dur), 0, 0) // sent when the call returns
+				r.netCall(k, fs, dur, time.Now().UnixNano()-int64(dur), claimNs, claimN) // sent when the call returns
 			}
 		}); err != nil {
 			logf("grpc: %v (Go gRPC and HTTP calls, mutex and channel waits and GC pauses are not timed)", err)
