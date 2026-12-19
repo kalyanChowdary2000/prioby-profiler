@@ -1,0 +1,31 @@
+Upstream patch for open-telemetry/opentelemetry-ebpf-profiler (also Parca's fork, which parca-agent
+v0.52.1 ships). Apply from the profiler's root: git apply ruby-3.3-arm64-gc-objspace.patch
+
+Why (gaps.md COV-5): the stock agent names no Ruby 3.3 frame on arm64, CPU included (lab: ruby-plain
+CPU 0%), because before each Ruby walk the eBPF code reads rb_vm_t.gc.objspace->flags.during_gc at
+this offset; with 1320 it reads the wrong word, sees "in GC", and pushes only the
+"(garbage collection)" placeholder. Measured 1328 from Ruby's own memory on the official ruby:3.3.0,
+3.3.6, 3.3.9, 3.3.11 and 3.3.14 arm64 images (amd64 1304 is right). Every other Ruby version has
+arm64 = amd64 + 24; 3.3 had + 16. Verified in prioby's collector, which vendors the profiler with
+this one line (third_party/, commit 19db4f57): Ruby frames ruby=101493, placeholders 0.09%
+(were 100%); docs/project/NOTES.md "P4".
+Before sending: check upstream main still has 1320 at this branch (case version < 3.4.0).
+
+Not in this patch (a second, separate upstream issue): for waits inside a C method at the top of the
+Ruby stack (IO#fsync, socket writes), "native resume" in support/ebpf/ruby_tracer.ebpf.c drops the
+C frame and every Ruby frame (NOTES.md "Ruby track"). CPU samples in Ruby code are not affected;
+prioby works around it with interp.Ruby.SkipNativeResume, which parca-agent has no flag for.
+
+diff --git a/interpreter/ruby/ruby.go b/interpreter/ruby/ruby.go
+index 91e81327..cf8a5378 100644
+--- a/interpreter/ruby/ruby.go
++++ b/interpreter/ruby/ruby.go
+@@ -1679,7 +1679,7 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo,
+ 		if runtime.GOARCH == "amd64" {
+ 			vms.vm_struct.gc_objspace = 1304
+ 		} else {
+-			vms.vm_struct.gc_objspace = 1320
++			vms.vm_struct.gc_objspace = 1328 // was 1320; measured 1328 on Ruby 3.3.0-3.3.14 arm64
+ 		}
+ 		vms.objspace.flags = 16
+ 	case version >= rubyVersion(4, 0, 0) && version < rubyVersion(4, 1, 0):

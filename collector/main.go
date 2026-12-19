@@ -300,6 +300,10 @@ func run() int {
 		}
 		return 0
 	}
+	if unixRounds && !*doNet {
+		logf("-unix needs -net: Unix-socket rounds are part of the network probe")
+		return 2
+	}
 	if !*doFsync && !*doNet && !*doLock && !*doFileio && !*doRunq && !*doChan && !*doGC && !*doIn && len(calls) == 0 {
 		logf("nothing to do: pass -fsync, -net, -lock, -fileio, -runq, -chan, -gc, -in and/or -calls")
 		return 2
