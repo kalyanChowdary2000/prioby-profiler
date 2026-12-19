@@ -47,7 +47,7 @@ func attachUnix(o *netObjects) []io.Closer {
 	}{{"unix_stream_sendmsg", false, u.Send}, {"unix_stream_recvmsg", false, u.Recv}, {"unix_stream_recvmsg", true, u.RecvExit}, {"unix_release", false, u.Close}} {
 		var l link.Link
 		if a.ret {
-			l, err = link.Kretprobe(a.sym, a.prg, nil)
+			l, err = link.Kretprobe(a.sym, a.prg, retOpts)
 		} else {
 			l, err = link.Kprobe(a.sym, a.prg, nil)
 		}
