@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Overhead cut to Parca's level.** Stacks are walked to a budget (about 2 per second per CPU for each kind of event, adjusted every second) instead of for every event; counts and summed times stay exact, and the time of events not walked is shared over the walked ones of the same series. With every optional probe on, apps lost under 2% of throughput (Node 6.0% and Python 6.9% before), the collector's median CPU fell from 17% to 2.3% of one core and its eBPF time about 3x; with the defaults, 1.1% CPU (was 6%). [numbers](docs/numbers.md#what-it-costs-your-app-next-to-stock-parca)
+- Go's idle futex waits are told apart in the kernel (no stack walk); `-lock` probes the futex wait functions only, not every wake, and now needs kernel 5.15.
+- `-runq` reads the kernel's `run_delay` (`schedstat`) at each switch: waits after a preemption are now counted too (99.4% of the kernel's count, was 93.7%), with one probe instead of three. Needs kernel 6.4 and `CONFIG_SCHED_INFO` (a new `-check` line).
+- The collector reads its ring buffers in batches, scans listening ports once for `-net` and `-in`, keeps Go binaries' probes across rescans, and reuses its gzip writer.
 - **Incoming requests per route** (collector `-in`, off by default): every HTTP/1.x server in any language, no code change: requests, 5xx share, average and p50/p95/p99 per route (`GET /orders/:id`), under the handler that answered (`prioby_in`, `/api/routes`, **Requests to this app** on the app page). 8,398 of 8,400 test requests counted, means within 0.4 ms. HTTPS servers and gRPC/HTTP/2 servers are not seen.
 - **Outgoing TLS:** no more bogus rounds: a connection that offers HTTP/2 (ALPN) is not timed by rounds, and `close_notify` and handshake records start no round (each closed Go TLS connection added a false "reset" call before).
 - **Go waits per goroutine** (kernel 6.6+): `sync.Mutex`/`RWMutex` waits under `prioby_lock` (`lock="go-mutex"`; futex waits `lock="futex"`, 99.8% of the test program's own time), channel waits (`-chan`, `prioby_chan`, shown but not added: idle workers wait there) and GC stop-the-world pauses (`-gc`, `prioby_gc`, a line on the app page).
