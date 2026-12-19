@@ -154,7 +154,7 @@ Measured in this repository's lab ([compared with other tools](#compared-with-ot
 - Docker tested. Kubernetes: manifests in `deploy/kubernetes/`, not yet run on a real node ([kubernetes](docs/kubernetes.md)).
 - Parca server v0.30.1 and parca-agent v0.52.1 tested. The agent is **required**: it provides CPU profiles and the debuginfo that names native (Rust, C) frames.
 - Privileges: six capabilities, host PID and cgroup namespaces, no `--privileged` ([SECURITY.md](SECURITY.md)).
-- Not covered by the collector: async calls in Node and Bun (the function returned before the wait), Bun function names (the `bun` binary has no unwind tables), memory. The opt-in SDKs below cover async calls and memory. Per language: [support](docs/support.md).
+- Not covered by the collector: async calls in Node and Bun (the function returned before the wait), Bun function names (the `bun` binary has no unwind tables), memory. The opt-in SDKs below cover async calls and memory, and under Bun also CPU per JavaScript function. Per language: [support](docs/support.md).
 
 ## Opt-in SDKs
 

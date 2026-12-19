@@ -45,7 +45,7 @@ Measured in this repository's lab: one test app per language with known slow fun
 | Python | named (blocking and asyncio) | named; gRPC (`grpcio`) only with the SDK | named | named without the SDK in the lab (asyncio); the SDK adds asyncpg, psycopg, aiohttp, httpx, grpcio | Python SDK |
 | Ruby | named | named | named | Ruby SDK | Ruby SDK |
 | Node.js | app only | app only | named | Node SDK (pg, fetch, http/https, grpc-js) | Node SDK |
-| Bun | app only | app only | counts only | Node SDK under Bun (fetch, http/https, pg, ioredis, Bun.sql, postgres.js, Bun.redis, node-redis); CPU per JavaScript function also from the SDK ([Bun](sdk/node.md#bun)) | none |
+| Bun | app only | app only | counts only | Node SDK under Bun (fetch, http/https, pg, ioredis, Bun.sql, postgres.js, Bun.redis, node-redis 5) ([Bun](sdk/node.md#bun)) | none |
 
 Client libraries that send from their own thread hide the caller: the wait shows under the library's writer thread. Prioby follows the hand-off for **StackExchange.Redis** (.NET; its socket threads are named `DefaultSocketMa`, kernel 5.16+): the Redis wait shows under the method that made the call, above a `[handed off to another thread]` frame. Other libraries with a writer thread (Lettuce, Netty) are not followed. Go's `net/http` client sends from its own `persistConn.writeLoop` goroutine too; on kernel 6.6+ Prioby times each request on the goroutine that made it instead (below), and drops the writer goroutines' rounds for that process (HTTP/1.1 `writeLoop`, HTTP/2 `doRequest`), so a request is not counted twice.
 
