@@ -425,6 +425,13 @@ func run() int {
 		if err := trc.Enable(ctx, p); err != nil {
 			_ = p.Unload() // what it attached before the error
 			skip("probe "+p.meta.SampleTypes[0].Type, err)
+			for i, w := range waits { // a skipped wait probe is not flushed: its maps are closed
+				if w.extProbe == p {
+					waits = append(waits[:i], waits[i+1:]...)
+					delete(r.waits, w.meta.SampleTypes[0].Type)
+					break
+				}
+			}
 			continue
 		}
 		defer p.Unload()

@@ -165,3 +165,26 @@ func TestNetCallProto(t *testing.T) {
 		t.Fatalf("proto: got %v, want %v", got, want)
 	}
 }
+
+// The in probe can send one request's duration twice (its sweep and its close at the same moment): the second is
+// not counted again, whether it comes after the join or before the stack.
+func TestJoinDuplicateDur(t *testing.T) {
+	j := newJoiner()
+	now := time.Unix(100, 0)
+	k, fr := seriesKey{Comm: "app", PID: 7}, []frame{{Fn: "handler"}}
+	j.addStack(1, k, fr, now)
+	if _, ok := j.addDur(1, netEvent{dur: 5e6}, now); !ok {
+		t.Fatal("first duration must join")
+	}
+	if _, ok := j.addDur(1, netEvent{dur: 5e6}, now); ok {
+		t.Fatal("second duration after the join must be dropped")
+	}
+	j.addDur(2, netEvent{dur: 9e6}, now)
+	j.addDur(2, netEvent{dur: 9e6}, now) // twice before its stack
+	if durs := j.expire(now.Add(time.Minute), 30*time.Second); len(durs) != 1 {
+		t.Fatalf("one duration expected at expiry, got %d", len(durs))
+	}
+	if len(j.joined) != 0 {
+		t.Fatalf("joined ids must be forgotten at expiry: %d left", len(j.joined))
+	}
+}

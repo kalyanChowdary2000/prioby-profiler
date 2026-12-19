@@ -97,7 +97,7 @@ func fsyncProbe() *extProbe {
 			return cl, err
 		}
 		cl = append(cl, enter)
-		exit, err := link.Kretprobe("vfs_fsync_range", o.FsyncExit, retOpts)
+		exit, err := kretprobe("vfs_fsync_range", o.FsyncExit)
 		if err != nil {
 			return cl, err
 		}
@@ -176,7 +176,7 @@ func netProbe(onDur func(id uint64, e netEvent), server string) *extProbe {
 		}{{"tcp_sendmsg", false, o.SendEnter}, {"tcp_recvmsg", false, o.RecvEnter}, {"tcp_recvmsg", true, o.RecvExit}, {"tcp_close", false, o.CloseEnter}} {
 			var l link.Link
 			if a.ret {
-				l, err = link.Kretprobe(a.sym, a.prg, retOpts)
+				l, err = kretprobe(a.sym, a.prg)
 			} else {
 				l, err = link.Kprobe(a.sym, a.prg, nil)
 			}
@@ -201,7 +201,7 @@ func netProbe(onDur func(id uint64, e netEvent), server string) *extProbe {
 		} {
 			var l link.Link
 			if a.ret {
-				l, err = link.Kretprobe(a.sym, a.prg, retOpts)
+				l, err = kretprobe(a.sym, a.prg)
 			} else {
 				l, err = link.Kprobe(a.sym, a.prg, nil)
 			}
@@ -260,6 +260,9 @@ func parcaDests(server string) []netDest {
 
 // putDests fills m with parcaDests; an error means m is closed.
 func putDests(m *ebpf.Map, server string) error {
+	if m.FD() < 0 { // unloaded (closed): the caller's loop ends even when the name resolves to nothing
+		return errors.New("map closed")
+	}
 	for _, d := range parcaDests(server) {
 		if err := m.Put(d, uint8(1)); err != nil {
 			return err

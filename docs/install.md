@@ -121,7 +121,7 @@ At start prioby runs the same checks as `-check` and logs each line that is not 
 
 `-check` also asks Parca which `node` label the stock agent writes, and warns when it differs from the collector's: give both the same `NODE_NAME`, or one host shows as two half-empty nodes.
 
-When Parca cannot be reached, prioby keeps up to 30 unsent windows (5 minutes at `-flush 10s`) and sends them, oldest first, once it can; older windows are dropped and counted. A window Parca or a proxy rejects with a 4xx other than 408 and 429 (bad request, too large, a wrong token) is dropped at once and counted, so it does not hold back the newer ones. In the lab, a 46 s outage lost nothing: 199 of 200 fsync calls made during it arrived (the first call of a new process can be missed).
+When Parca cannot be reached, prioby keeps up to 30 unsent windows (5 minutes at `-flush 10s`) and sends them, oldest first, once it can; older windows are dropped and counted. A window Parca or a proxy rejects with a 4xx other than 401, 403, 408 and 429 (bad request, too large) is dropped at once and counted, so it does not hold back the newer ones; a 401 or 403 (a token being fixed or rotated) is kept and sent again like an outage. In the lab, a 46 s outage lost nothing: 199 of 200 fsync calls made during it arrived (the first call of a new process can be missed).
 
 Operator metrics (`-metrics`): `prioby_traces_total`, `prioby_net_unjoined_total`, `prioby_in_unjoined_total`, `prioby_ring_lost_total`, `prioby_go_calls_dropped_total`, `prioby_handoff_missed_total`, `prioby_sampling_shift`, `prioby_series_written_total`, `prioby_write_errors_total`, `prioby_windows_dropped_total`, `prioby_pending_windows`, `prioby_last_write_timestamp_seconds`, `prioby_build_info`.
 

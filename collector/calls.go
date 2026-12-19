@@ -205,13 +205,14 @@ func (c *procCache) key(pid uint32) seriesKey {
 	return procKey(pid)
 }
 
-// forget drops the processes that have exited; called after each flush.
-// shortcut: a PID reused within one window keeps the old process's labels until the next flush.
+// forget drops the processes that have exited, exec'd another program or whose PID was reused (comm changed), so a
+// live process is read again; called after each flush.
+// shortcut: a PID reused with the same comm within one window keeps the old process's container until the next flush.
 func (c *procCache) forget() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for pid := range c.m {
-		if _, err := os.Stat(fmt.Sprintf("/proc/%d", pid)); err != nil {
+	for pid, k := range c.m {
+		if comm, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid)); err != nil || strings.TrimSpace(string(comm)) != k.Comm {
 			delete(c.m, pid)
 		}
 	}

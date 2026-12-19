@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -193,5 +194,16 @@ func TestAgentNodes(t *testing.T) {
 		if l := nodeLine("docker-host", c.agent, c.err); !strings.HasPrefix(l, c.want) {
 			t.Errorf("%v %v: %s", c.agent, c.err, l)
 		}
+	}
+}
+
+func TestPermanent(t *testing.T) {
+	for code, want := range map[int]bool{400: true, 413: true, 401: false, 403: false, 408: false, 429: false, 500: false, 503: false} {
+		if got := permanent(&statusError{code: code}); got != want {
+			t.Errorf("%d: permanent=%v, want %v", code, got, want)
+		}
+	}
+	if permanent(errors.New("dial: refused")) {
+		t.Error("a network error is not permanent")
 	}
 }

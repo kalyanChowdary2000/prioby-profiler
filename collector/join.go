@@ -52,10 +52,13 @@ type joiner struct {
 	mu      sync.Mutex
 	pending map[uint64]*half
 	wakers  map[uint64]stackAt
-	dropped uint64 // halves that never found their partner (a duration is still counted: expire)
+	joined  map[uint64]time.Time // ids already joined: a second duration with one (the in probe's sweep and close both sending) is dropped
+	dropped uint64               // halves that never found their partner (a duration is still counted: expire)
 }
 
-func newJoiner() *joiner { return &joiner{pending: map[uint64]*half{}, wakers: map[uint64]stackAt{}} }
+func newJoiner() *joiner {
+	return &joiner{pending: map[uint64]*half{}, wakers: map[uint64]stackAt{}, joined: map[uint64]time.Time{}}
+}
 
 // addWaker records a waker's stack; a round that names it takes it in withWaker.
 func (j *joiner) addWaker(id uint64, frames []frame, now time.Time) {
@@ -94,6 +97,7 @@ func (j *joiner) addStack(id uint64, key seriesKey, frames []frame, now time.Tim
 	defer j.mu.Unlock()
 	if h, ok := j.pending[id]; ok && h.hasDur {
 		delete(j.pending, id)
+		j.joined[id] = now
 		h.key, h.frames, h.hasStk = key, frames, true
 		return *h, true
 	}
@@ -106,10 +110,17 @@ func (j *joiner) addStack(id uint64, key seriesKey, frames []frame, now time.Tim
 func (j *joiner) addDur(id uint64, e netEvent, now time.Time) (half, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if _, dup := j.joined[id]; dup {
+		return half{}, false
+	}
 	if h, ok := j.pending[id]; ok && h.hasStk {
 		delete(j.pending, id)
+		j.joined[id] = now
 		h.netEvent, h.hasDur = e, true
 		return *h, true
+	}
+	if h, ok := j.pending[id]; ok && h.hasDur {
+		return half{}, false // the same duration twice before its stack: keep the first
 	}
 	j.pending[id] = &half{netEvent: e, hasDur: true, at: now}
 	return half{}, false
@@ -130,6 +141,11 @@ func (j *joiner) expire(now time.Time, ttl time.Duration) (durs []netEvent) {
 	for id, w := range j.wakers {
 		if now.Sub(w.at) > ttl {
 			delete(j.wakers, id)
+		}
+	}
+	for id, at := range j.joined {
+		if now.Sub(at) > ttl {
+			delete(j.joined, id)
 		}
 	}
 	for id, h := range j.pending {

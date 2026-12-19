@@ -49,10 +49,18 @@ func (e *statusError) Error() string {
 	return fmt.Sprintf("writeraw: %d %s: %s", e.code, http.StatusText(e.code), e.msg)
 }
 
-// permanent: a 4xx other than 408 and 429 fails the same way when the window is sent again.
+// permanent: a 4xx that fails the same way when the window is sent again. Not 401 and 403 (a proxy's token being
+// rotated or fixed: the kept windows are what the resend buffer is for), 408 or 429.
 func permanent(err error) bool {
 	var se *statusError
-	return errors.As(err, &se) && se.code >= 400 && se.code < 500 && se.code != http.StatusRequestTimeout && se.code != http.StatusTooManyRequests
+	if !errors.As(err, &se) || se.code < 400 || se.code >= 500 {
+		return false
+	}
+	switch se.code {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout, http.StatusTooManyRequests:
+		return false
+	}
+	return true
 }
 
 // writeRaw sends profiles to Parca's ProfileStoreService.WriteRaw through the HTTP

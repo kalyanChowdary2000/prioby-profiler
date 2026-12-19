@@ -113,7 +113,7 @@ metadata:
 - `hostPath` mounts of `/sys/kernel/debug` and `/sys/fs/cgroup` (read-only).
 - A ClusterRole with `get` and `list` on pods; the collector asks for the pods of its own node only (`spec.nodeName`).
 - 50m CPU and 256 MiB requested, 512 MiB limit. In the Docker lab the collector used about 220 MiB.
-- `priorityClassName: system-node-critical`, so the collector is not the first pod evicted under memory pressure.
+- No priority class by default. `priorityClassName: system-node-critical` (commented in the manifest, `priorityClassName` in the chart) keeps the collector from being the first pod evicted under memory pressure, but outside `kube-system` GKE and clusters that limit the critical classes with a ResourceQuota then start no pods: add a ResourceQuota with a `scopeSelector` for that class in the namespace, or your own PriorityClass, first.
 - A liveness probe on the collector's own `/status` (port 9464). It does not write to Parca: a Parca outage must not restart every collector and lose the windows they keep to resend. Parca's reachability shows on the page's **Hosts** view and in `/metrics` ([alerts](install.md#alerts)).
 
 To send a token to a proxy in front of Parca, uncomment `PRIOBY_TOKEN` in the manifest and create the secret: `kubectl -n parca create secret generic prioby --from-literal=token=<token>`.

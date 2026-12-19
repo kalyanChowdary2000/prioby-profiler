@@ -17,8 +17,9 @@ args: ["-fsync", "-net", "-metrics", ":9464"]
 # A secret with key "token": sent as PRIOBY_TOKEN to a proxy in front of Parca. Empty: none.
 tokenSecret: ""
 
-# Kept on nodes under memory pressure, like other node agents. Empty: no priority class.
-priorityClassName: system-node-critical
+# Empty: no priority class. system-node-critical keeps it on nodes under memory pressure, like other node agents,
+# but outside kube-system GKE (and any cluster that limits the critical classes with a ResourceQuota) then starts no pods.
+priorityClassName: ""
 
 resources:
   requests: { cpu: 50m, memory: 256Mi }

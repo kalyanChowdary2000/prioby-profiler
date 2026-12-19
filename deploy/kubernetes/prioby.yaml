@@ -51,7 +51,8 @@ spec:
       serviceAccountName: prioby
       hostPID: true # sees every process on the node, like the agent
       tolerations: [{ operator: Exists }] # every node, control plane included
-      priorityClassName: system-node-critical # kept on nodes under memory pressure, like other node agents
+      # priorityClassName: system-node-critical # keeps it on nodes under memory pressure; outside kube-system GKE (and clusters that
+      # limit the critical classes with a ResourceQuota) then start no pods: add a ResourceQuota or your own PriorityClass first
       containers:
         - name: prioby
           image: ghcr.io/kalyanchowdary2000/prioby:v1.1.0

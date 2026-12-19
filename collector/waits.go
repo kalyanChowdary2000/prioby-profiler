@@ -119,6 +119,19 @@ const tracefsGroup = "prioby"
 // largest; it needs tracefs (checked at start).
 var retOpts = &link.KprobeOptions{RetprobeMaxActive: 4096, TraceFSPrefix: tracefsGroup}
 
+// kretprobe attaches with retOpts; where tracefs cannot be written (Docker's AppArmor profile on Ubuntu, a read-only
+// mount) it falls back to the kernel's perf path without the 4,096 room, as before: -fsync and -net need no tracefs.
+func kretprobe(sym string, prg *ebpf.Program) (link.Link, error) {
+	l, err := link.Kretprobe(sym, prg, retOpts)
+	if err != nil {
+		if l2, err2 := link.Kretprobe(sym, prg, nil); err2 == nil {
+			logf("%s: return probe without room for 4,096 threads at once (tracefs: %v)", sym, err)
+			return l2, nil
+		}
+	}
+	return l, err
+}
+
 // removeStaleKprobes removes the tracefs kprobe events of earlier prioby runs that did not exit
 // cleanly (killed, crashed): a kretprobe with a limit is a tracefs event, which outlives its
 // process. An event still in use (another prioby on this host) is busy and stays.
