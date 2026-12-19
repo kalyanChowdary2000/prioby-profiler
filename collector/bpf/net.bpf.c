@@ -14,18 +14,20 @@
 // Hand-off threads (a client library's own writer thread, named in the handoff map): the thread
 // that woke one through a futex just before its send is unwound too, so the round is charged to
 // the caller that queued the request (waker id in the event; the collector joins both stacks).
-// Budget (sample.h): a coin at each round's start decides whether its stack is unwound (cfg 0 for TCP
-// rounds and wakers, 1 connect, 2 DNS); a hand-off round follows its waker's coin. A round not
+// Budget (sample.h, sock.h walk_bits): a process's own walk or a coin at each round's start decides
+// whether its stack is unwound (cfg 0 for TCP rounds and wakers, 1 connect, 2 DNS); a hand-off round
+// follows its waker's. A round not
 // unwound is still emitted, its id marked ID_NOSTACK, and the collector sums it exactly.
 // Also timed, each marked in the event's kind: a round that got no reply (emitted at close, with how
 // the socket ended), TCP connect (SYN to established or failure), and DNS: UDP rounds to port 53.
+// Not timed: connections to the Parca server (the parca map), so an SDK's uploads are not the app's waits.
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
 #include <bpf/bpf_endian.h>
-#include "sock.h"
 #include "sample.h"
+#include "sock.h"
 
 char LICENSE[] SEC("license") = "GPL";
 
@@ -49,7 +51,7 @@ struct round {
   __u64 id;
   __u32 pid;
   __u16 dport;
-  __u16 h2; // 1: an HTTP/2 connection, never timed
+  __u16 skip; // 1: never timed (an HTTP/2 connection, or one to the Parca server)
   __u64 wid; // the waking thread's stack id, 0 if none
   __u16 kind; // K_CONNECT or K_UDP; the END_ value is added when it is emitted
 };
@@ -102,6 +104,37 @@ struct {
 } events SEC(".maps");
 
 const volatile __u32 self_pid = 0;
+
+#define AF_INET 2
+#define AF_INET6 10
+
+// The Parca server's addresses (IPv4 as ::ffff:a.b.c.d) and port, filled by the collector from its -server.
+struct dest {
+  __u8 addr[16];
+  __u16 port;
+  __u16 pad;
+};
+
+struct {
+  __uint(type, BPF_MAP_TYPE_LRU_HASH);
+  __uint(max_entries, 64);
+  __type(key, struct dest);
+  __type(value, __u8);
+} parca SEC(".maps");
+
+// to_parca: family, port (network order) and the IPv4 or IPv6 address (kernel pointers) are Parca's.
+static __always_inline int to_parca(__u16 family, __u16 port, const void *a4, const void *a6)
+{
+  struct dest d = {.port = bpf_ntohs(port)};
+  if (family == AF_INET) {
+    d.addr[10] = d.addr[11] = 0xff;
+    if (bpf_probe_read_kernel(d.addr + 12, 4, a4))
+      return 0;
+  } else if (family != AF_INET6 || bpf_probe_read_kernel(d.addr, 16, a6)) {
+    return 0;
+  }
+  return bpf_map_lookup_elem(&parca, &d) != 0;
+}
 
 struct comm {
   char c[16];
@@ -261,8 +294,10 @@ static __always_inline int tls_of(struct msghdr *msg, __u64 size)
 static __always_inline void emit(const struct round *r, __u64 end, __u16 how)
 {
   struct event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
-  if (!e)
-    return; // ring full: round lost (counted as a drop in user space by missing ids)
+  if (!e) { // ring full: the round is lost
+    count_lost();
+    return;
+  }
   e->id    = r->id;
   e->dur   = end - r->start;
   e->pid   = r->pid;
@@ -305,7 +340,7 @@ static __always_inline __u64 waker_of(void)
 // stack with its id.
 static __always_inline int begin(struct pt_regs *ctx, void *map, __u64 key, struct round *r, __u64 wid)
 {
-  __u64 bits = wid ? wid & (ID_NOSTACK | 63ULL << ID_S_SHIFT) : coin_bits(r->kind >> 4);
+  __u64 bits = wid ? wid & (ID_NOSTACK | 63ULL << ID_S_SHIFT) : walk_bits(r->kind >> 4);
   r->wid     = bits & ID_NOSTACK ? 0 : wid;
   r->id      = next_id(bits);
   if (!r->id)
@@ -353,7 +388,7 @@ int BPF_KPROBE(wake_enter, void *wake_q, struct futex_q___task *q)
   struct wake *w = bpf_map_lookup_elem(&wakes, &tid);
   if (w && now - w->at < WAKE_NS)
     return 0;
-  struct wake n = {.at = now, .id = next_id(WAKER_BIT | coin_bits(0))};
+  struct wake n = {.at = now, .id = next_id(WAKER_BIT | walk_bits(0))};
   if (!n.id)
     return 0;
   bpf_map_update_elem(&wakes, &tid, &n, BPF_ANY); // a waker not unwound is kept too: its round follows it
@@ -374,11 +409,11 @@ int BPF_KPROBE(send_enter, struct sock *sk, struct msghdr *msg, size_t size)
   __u64 key        = (__u64)sk;
   struct round *cur = bpf_map_lookup_elem(&rounds, &key);
   struct round n    = {};
-  if (cur && cur->h2)
+  if (cur && cur->skip)
     return 0;
   int tls = !cur || cur->last ? tls_of(msg, size) : 0;
   if ((!cur || cur->last) && (tls == TLS_H2 || is_h2(msg, size))) {
-    n.h2 = 1; // an open round on it is dropped: it was not one call
+    n.skip = 1; // an open round on it is dropped: it was not one call
     bpf_map_update_elem(&rounds, &key, &n, BPF_ANY);
     return 0;
   }
@@ -386,6 +421,13 @@ int BPF_KPROBE(send_enter, struct sock *sk, struct msghdr *msg, size_t size)
     // the end of the handshake (the request follows in its own round) or close_notify: not a call
     emit(cur, cur->last, 0);
     bpf_map_delete_elem(&rounds, &key);
+    return 0;
+  }
+  if (!cur && to_parca(BPF_CORE_READ(sk, __sk_common.skc_family), BPF_CORE_READ(sk, __sk_common.skc_dport),
+                       __builtin_preserve_access_index(&sk->__sk_common.skc_daddr),
+                       __builtin_preserve_access_index(&sk->__sk_common.skc_v6_daddr))) {
+    n.skip = 1;
+    bpf_map_update_elem(&rounds, &key, &n, BPF_ANY);
     return 0;
   }
   if (!cur) {
@@ -441,10 +483,13 @@ struct {
 } conns SEC(".maps");
 
 SEC("kprobe/tcp_v4_connect") // and tcp_v6_connect
-int BPF_KPROBE(connect_enter, struct sock *sk)
+int BPF_KPROBE(connect_enter, struct sock *sk, struct sockaddr *uaddr)
 {
   __u32 pid = bpf_get_current_pid_tgid() >> 32;
   if (pid == self_pid)
+    return 0;
+  __u16 sa[2]; // sockaddr_in and sockaddr_in6: family, port, then the address at 4 or 8
+  if (bpf_probe_read_kernel(sa, sizeof(sa), uaddr) || to_parca(sa[0], sa[1], (void *)uaddr + 4, (void *)uaddr + 8))
     return 0;
   __u64 key         = (__u64)sk;
   struct round *cur = bpf_map_lookup_elem(&conns, &key);
@@ -513,9 +558,9 @@ int BPF_KPROBE(close_enter, struct sock *sk)
   struct round *r = bpf_map_lookup_elem(&rounds, &key);
   if (!r)
     return 0;
-  if (r->last && !r->h2) {
+  if (r->last && !r->skip) {
     emit(r, r->last, 0);
-  } else if (!r->h2) {
+  } else if (!r->skip) {
     int st = BPF_CORE_READ(sk, __sk_common.skc_state);
     __u16 how = r->kind & K_UDP ? END_NONE : st == TCP_CLOSE_WAIT ? END_CLOSED : st == TCP_CLOSE ? END_RESET : END_NONE;
     emit(r, bpf_ktime_get_ns(), how);

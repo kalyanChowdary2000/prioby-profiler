@@ -184,7 +184,8 @@ int go_call(struct pt_regs *ctx)
   __builtin_memset(c->scheme, 0, sizeof(c->scheme)); // shorter schemes than the last call's
   if (kind == KIND_GC) { // no stack: a pause stops every goroutine
     c->n = 0;
-    bpf_ringbuf_output(&events, c, __builtin_offsetof(struct call, ip), 0);
+    if (bpf_ringbuf_output(&events, c, __builtin_offsetof(struct call, ip), 0))
+      count_lost();
     return 0;
   }
   __u32 e = cfg_get(kind & 7, 10, 40, 24); // a stream per kind (grpc.go goStreams)
@@ -195,6 +196,7 @@ int go_call(struct pt_regs *ctx)
   __u32 size = __builtin_offsetof(struct call, ip) + c->n * sizeof(c->ip[0]); // the frames in use only
   if (size > sizeof(*c))
     size = sizeof(*c);
-  bpf_ringbuf_output(&events, c, size, 0);
+  if (bpf_ringbuf_output(&events, c, size, 0))
+    count_lost();
   return 0;
 }

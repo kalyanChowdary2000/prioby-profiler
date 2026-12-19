@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -143,5 +144,11 @@ func TestSampledIDs(t *testing.T) {
 	// the round claims 63 x 100 ns and 63 calls; the one round not unwound (100 ns) is in its series
 	if got["writer"] != [2]int64{200, 2} {
 		t.Fatalf("got %v", got)
+	}
+}
+
+func TestOwnGapHalfBudget(t *testing.T) {
+	if perSec, budget := float64(time.Second)/float64(ownGap()), float64(walksPerCPU*runtime.NumCPU()); perSec > budget/2*1.001 { // 0.1%: the gap is whole ns
+		t.Fatalf("own walks %.2f/s, over half the budget %.0f/s", perSec, budget)
 	}
 }

@@ -91,9 +91,7 @@ func newWaitProbe(name, sampleType string, ops []string, st *stream, load func()
 			if h.kind == "kprobe" {
 				l, err = link.Kprobe(h.sym, p, nil)
 			} else {
-				// Threads sleep inside these calls: the default limit (2 per CPU) of returns in flight
-				// would lose most of them. 4096 is the kernel's largest; it needs tracefs (checked at start).
-				l, err = link.Kretprobe(h.sym, p, &link.KprobeOptions{RetprobeMaxActive: 4096, TraceFSPrefix: tracefsGroup})
+				l, err = link.Kretprobe(h.sym, p, retOpts)
 			}
 			if err != nil {
 				if h.why == "" {
@@ -115,6 +113,11 @@ func newWaitProbe(name, sampleType string, ops []string, st *stream, load func()
 
 // tracefsGroup prefixes the kprobe events prioby makes in tracefs, so removeStaleKprobes finds them.
 const tracefsGroup = "prioby"
+
+// retOpts: every kretprobe's options. Threads sleep inside these calls (waits, recv, fsync): the
+// default limit (2 per CPU) of returns in flight would lose most of them. 4096 is the kernel's
+// largest; it needs tracefs (checked at start).
+var retOpts = &link.KprobeOptions{RetprobeMaxActive: 4096, TraceFSPrefix: tracefsGroup}
 
 // removeStaleKprobes removes the tracefs kprobe events of earlier prioby runs that did not exit
 // cleanly (killed, crashed): a kretprobe with a limit is a tracefs event, which outlives its

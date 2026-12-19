@@ -260,3 +260,20 @@ func TestDecodeCall(t *testing.T) {
 		t.Fatal("a record shorter than the header was decoded")
 	}
 }
+
+func TestParcaDests(t *testing.T) {
+	for _, c := range []struct {
+		server string
+		addr   [16]byte
+		port   uint16
+	}{
+		{"http://127.0.0.1:7070", [16]byte{10: 0xff, 11: 0xff, 12: 127, 15: 1}, 7070},
+		{"https://[::1]", [16]byte{15: 1}, 443},
+		{"http://10.0.0.2", [16]byte{10: 0xff, 11: 0xff, 12: 10, 15: 2}, 80},
+	} {
+		got := parcaDests(c.server)
+		if len(got) != 1 || got[0].Addr != c.addr || got[0].Port != c.port {
+			t.Errorf("%s: got %+v", c.server, got)
+		}
+	}
+}

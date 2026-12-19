@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -95,7 +97,7 @@ func fsyncProbe() *extProbe {
 			return cl, err
 		}
 		cl = append(cl, enter)
-		exit, err := link.Kretprobe("vfs_fsync_range", o.FsyncExit, nil)
+		exit, err := link.Kretprobe("vfs_fsync_range", o.FsyncExit, retOpts)
 		if err != nil {
 			return cl, err
 		}
@@ -114,7 +116,7 @@ func fsyncProbe() *extProbe {
 // unrelated stacks.
 var handoffThreads = []string{"DefaultSocketMa"}
 
-func netProbe(onDur func(id uint64, e netEvent)) *extProbe {
+func netProbe(onDur func(id uint64, e netEvent), server string) *extProbe {
 	p := &extProbe{meta: typeMeta("net_wait")}
 	p.attach = func(ref *tracer.CollectTrampolineRef) ([]io.Closer, error) {
 		spec, err := loadNet()
@@ -124,11 +126,20 @@ func netProbe(onDur func(id uint64, e netEvent)) *extProbe {
 		if err := spec.Variables["self_pid"].Set(uint32(os.Getpid())); err != nil {
 			return nil, err
 		}
+		if err := spec.Variables["own_gap"].Set(ownGap()); err != nil {
+			return nil, err
+		}
 		var o netObjects
 		if err := spec.LoadAndAssign(&o, loadOpts(ref)); err != nil {
 			return nil, fmt.Errorf("load net: %w", err)
 		}
 		cl := []io.Closer{&o}
+		addLost(o.Lost)
+		go func() { // the server's addresses can change (a container restarted): again every minute, until unloaded
+			for putDests(o.Parca, server) == nil {
+				time.Sleep(time.Minute)
+			}
+		}()
 		for _, s := range netStreams {
 			if err := s.bind(o.Cfg); err != nil {
 				return cl, fmt.Errorf("net sampling: %w", err)
@@ -165,7 +176,7 @@ func netProbe(onDur func(id uint64, e netEvent)) *extProbe {
 		}{{"tcp_sendmsg", false, o.SendEnter}, {"tcp_recvmsg", false, o.RecvEnter}, {"tcp_recvmsg", true, o.RecvExit}, {"tcp_close", false, o.CloseEnter}} {
 			var l link.Link
 			if a.ret {
-				l, err = link.Kretprobe(a.sym, a.prg, nil)
+				l, err = link.Kretprobe(a.sym, a.prg, retOpts)
 			} else {
 				l, err = link.Kprobe(a.sym, a.prg, nil)
 			}
@@ -190,7 +201,7 @@ func netProbe(onDur func(id uint64, e netEvent)) *extProbe {
 		} {
 			var l link.Link
 			if a.ret {
-				l, err = link.Kretprobe(a.sym, a.prg, nil)
+				l, err = link.Kretprobe(a.sym, a.prg, retOpts)
 			} else {
 				l, err = link.Kprobe(a.sym, a.prg, nil)
 			}
@@ -218,6 +229,67 @@ func netProbe(onDur func(id uint64, e netEvent)) *extProbe {
 		return cl, nil
 	}
 	return p
+}
+
+// parcaDests: the Parca server's addresses and port, as keys of net.bpf.c's parca map (rounds to it
+// are not timed: an SDK's uploads are not the app's waits). nil if its name does not resolve now.
+func parcaDests(server string) []netDest {
+	u, err := url.Parse(server)
+	if err != nil {
+		return nil
+	}
+	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	if err != nil {
+		port = 80
+		if u.Scheme == "https" {
+			port = 443
+		}
+	}
+	ips, _ := net.LookupIP(u.Hostname())
+	var out []netDest
+	for _, ip := range ips {
+		d := netDest{Port: uint16(port)}
+		copy(d.Addr[:], ip.To16()) // IPv4 as ::ffff:a.b.c.d, as the probe reads it
+		out = append(out, d)
+	}
+	return out
+}
+
+// putDests fills m with parcaDests; an error means m is closed.
+func putDests(m *ebpf.Map, server string) error {
+	for _, d := range parcaDests(server) {
+		if err := m.Put(d, uint8(1)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// lostMaps: the lost counters (bpf/sample.h) of the loaded probes with a ring buffer.
+var lostMaps struct {
+	sync.Mutex
+	l []*ebpf.Map
+}
+
+func addLost(m *ebpf.Map) {
+	lostMaps.Lock()
+	defer lostMaps.Unlock()
+	lostMaps.l = append(lostMaps.l, m)
+}
+
+// ringLost: the events those ring buffers had no room for, summed over the CPUs.
+func ringLost() (n uint64) {
+	lostMaps.Lock()
+	defer lostMaps.Unlock()
+	for _, m := range lostMaps.l {
+		var per []uint64
+		if m.Lookup(uint32(0), &per) == nil {
+			for _, v := range per {
+				n += v
+			}
+		}
+	}
+	return n
 }
 
 // readRing hands each record of rd to f (which must not keep it) until rd is closed. It reads what

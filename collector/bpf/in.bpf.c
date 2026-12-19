@@ -4,7 +4,7 @@
 // to the last response write before the connection's next request is read, the socket closes, or
 // the collector finds it idle (in.go sweep). It is counted only once the server writes a response
 // line ("HTTP/1.x NNN "), so other protocols that happen to start like a method are never counted.
-// At that first response write a coin (sample.h, cfg 0) decides whether the profiler's trampoline
+// At that first response write the process's own walk or a coin (sock.h walk_bits, cfg 0) decides whether the profiler's trampoline
 // unwinds the stack with the request id (else the id is marked ID_NOSTACK and the request is summed);
 // the rest (duration, status, listening port, the request line's first bytes) follows through the
 // ring buffer when the request ends, and the collector joins the two by id.
@@ -16,8 +16,8 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
-#include "sock.h"
 #include "sample.h"
+#include "sock.h"
 
 char LICENSE[] SEC("license") = "GPL";
 
@@ -102,8 +102,10 @@ const volatile __u32 self_pid = 0;
 static __always_inline void emit(const struct http_req *r)
 {
   struct http_req *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
-  if (!e)
-    return; // ring full: lost (unjoined in user space)
+  if (!e) { // ring full: the request is lost
+    count_lost();
+    return;
+  }
   __builtin_memcpy(e, r, sizeof(*e));
   bpf_ringbuf_submit(e, 0);
 }
@@ -236,7 +238,7 @@ int BPF_KPROBE(send_enter, struct sock *sk, struct msghdr *msg, size_t size)
   if (!c || !v)
     return 0;
   *c += 1;
-  __u64 bits = coin_bits(0);
+  __u64 bits = walk_bits(0);
   r->id      = ((__u64)bpf_get_smp_processor_id() << 48) | bits | (*c & ID_COUNTER); // unique across the per-CPU counters; never 0
   r->status  = st;
   r->last    = bpf_ktime_get_ns();

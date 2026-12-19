@@ -324,7 +324,7 @@ func run() int {
 
 	r := &traceReporter{fs: newAgg("prioby_fsync", "fsync_wait", "nanoseconds"), net: newAgg("prioby_net", "net_wait", "nanoseconds"), slow: newSlowest(5), j: newJoiner(), fr: newFrameStats(), waits: map[string]*waitProbe{}, in: newAgg("prioby_in", "request_time", "nanoseconds"), inj: newJoiner(), routes: newRoutes()}
 	r.in.count = "requests"
-	m := &metrics{traces: r.traces.Load, unjoined: r.j.unjoined, node: *node, checks: cs}
+	m := &metrics{traces: r.traces.Load, unjoined: r.j.unjoined, inUnjoined: r.inj.unjoined, missed: r.missed.Load, node: *node, checks: cs}
 	if *metricsAddr != "" {
 		m.serve(*metricsAddr)
 	}
@@ -369,7 +369,7 @@ func run() int {
 		probes = append(probes, fsyncProbe())
 	}
 	if *doNet {
-		probes = append(probes, netProbe(r.onDur))
+		probes = append(probes, netProbe(r.onDur, *server))
 	}
 	var waits []*waitProbe
 	if *doLock {
@@ -391,9 +391,7 @@ func run() int {
 		in = newInProbe(r.onReq)
 		probes = append(probes, in.extProbe)
 	}
-	if len(waits) > 0 || in != nil {
-		removeStaleKprobes()
-	}
+	removeStaleKprobes()
 	for _, w := range waits {
 		r.waits[w.meta.SampleTypes[0].Type] = w
 		probes = append(probes, w.extProbe)
@@ -492,10 +490,15 @@ func run() int {
 			case <-ctx.Done():
 				return
 			case now := <-t.C:
-				r.j.expire(now, 2*time.Minute) // a call that waits longer (or the round before a longer idle gap) loses its stack
+				// a call that waits longer (or the round before a longer idle gap) loses its stack, not its time
+				for _, e := range r.j.expire(now, 2*time.Minute) {
+					r.onDur(noStackBit, e)
+				}
 				if in != nil {
 					in.sweep()
-					r.inj.expire(now, 2*time.Minute)
+					for _, e := range r.inj.expire(now, 2*time.Minute) {
+						r.onReq(noStackBit, e)
+					}
 					r.routes.forget()
 				}
 				ss := append(append(append(r.fs.flush(last, now.Sub(last)), r.net.flush(last, now.Sub(last))...), r.slow.flush(last, now.Sub(last))...), r.in.flush(last, now.Sub(last))...)
