@@ -1,6 +1,8 @@
 // prioby_memory for .NET: GC AllocationTick events (one per ~100 KB allocated, with the allocating stack) from a live
 // EventPipe session on this process, resolved to method names by TraceEvent's TraceLog. Value: alloc_space (bytes).
+// PRIOBY_MEMORY=0: no EventPipe session at all (it costs ~55 MiB and idle CPU).
 // prioby_calls (PRIOBY_COUNT=fn1,fn2): calls and time of the app's methods with these names, wrapped by Harmony.
+// At exit, one last upload (2 s limit).
 // shortcut: async waits are not hooked: the collector already names .NET async DB/HTTP waits (NOTES P1/P7).
 using System.Diagnostics;
 using System.Diagnostics.Tracing;
@@ -30,6 +32,31 @@ public static class Sdk
         var server = Env("PRIOBY_SERVER", "http://parca:7070");
         var every = TimeSpan.FromSeconds(double.Parse(Env("PRIOBY_FLUSH", "10"), System.Globalization.CultureInfo.InvariantCulture));
         var count = Env("PRIOBY_COUNT", "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Distinct().Order(StringComparer.Ordinal).ToArray();
+        var memory = Env("PRIOBY_MEMORY", "1") != "0";
+        if (memory) Memory();
+        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        if (Env("PRIOBY_TOKEN", "") is { Length: > 0 } token) http.DefaultRequestHeaders.Authorization = new("Bearer", token);
+        new Thread(() =>
+        {
+            while (true)
+            {
+                Thread.Sleep(every);
+                try { Flush(http, server); } catch (Exception e) { Warn($"writeraw: {e.Message}"); } // drop the batch
+            }
+        }) { IsBackground = true, Name = "prioby-flush" }.Start();
+        // the last batch (up to PRIOBY_FLUSH of data) at exit; a short limit so a stuck server barely delays shutdown
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            try { using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2)); Flush(http, server, cts.Token); }
+            catch (Exception e) { Warn($"writeraw: {e.Message}"); }
+        };
+        try { if (count.Length > 0) Count.Start(count); }
+        catch (Exception e) { Warn($"count not started: {e.Message}"); count = []; }
+        Console.Error.WriteLine($"prioby: sdk {Version} on, sending to {server}; hooks: {(count.Length > 0 ? "count " + string.Join(' ', count) : "none")} (the collector names .NET waits); memory: {(memory ? "on" : "off (PRIOBY_MEMORY=0)")}");
+    }
+
+    static void Memory()
+    {
         var client = new DiagnosticsClient(Environment.ProcessId);
         var keywords = ClrTraceEventParser.Keywords.GC | ClrTraceEventParser.Keywords.Jit | ClrTraceEventParser.Keywords.Loader;
         var session = client.StartEventPipeSession(new[] { new EventPipeProvider("Microsoft-Windows-DotNETRuntime", EventLevel.Verbose, (long)keywords) }, requestRundown: false);
@@ -55,22 +82,9 @@ public static class Sdk
             }
         };
         new Thread(() => { try { source.Process(); } catch (Exception e) { Warn($"eventpipe: {e.Message}"); } }) { IsBackground = true, Name = "prioby-eventpipe" }.Start();
-        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-        if (Env("PRIOBY_TOKEN", "") is { Length: > 0 } token) http.DefaultRequestHeaders.Authorization = new("Bearer", token);
-        new Thread(() =>
-        {
-            while (true)
-            {
-                Thread.Sleep(every);
-                try { Flush(http, server); } catch (Exception e) { Warn($"writeraw: {e.Message}"); } // drop the batch
-            }
-        }) { IsBackground = true, Name = "prioby-flush" }.Start();
-        try { if (count.Length > 0) Count.Start(count); }
-        catch (Exception e) { Warn($"count not started: {e.Message}"); count = []; }
-        Console.Error.WriteLine($"prioby: sdk {Version} on, sending to {server}; hooks: {(count.Length > 0 ? "count " + string.Join(' ', count) : "none")} (the collector names .NET waits); memory: on");
     }
 
-    static void Flush(HttpClient http, string server)
+    static void Flush(HttpClient http, string server, CancellationToken ct = default)
     {
         Dictionary<string, (List<string> Frames, long Bytes)> data;
         DateTime start, now = DateTime.UtcNow;
@@ -81,7 +95,7 @@ public static class Sdk
         if (data.Count > 0) series.Add(Series(Labels("prioby_memory"), Pprof(new[] { ("alloc_space", "bytes") }, ("space", "bytes"), data.Values.Select(v => (v.Frames, new[] { v.Bytes })), start, now - start)));
         if (series.Count == 0) return;
         var body = JsonSerializer.Serialize(new { series });
-        using var r = http.PostAsync(server + "/api/profiles/writeraw", new StringContent(body, Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+        using var r = http.PostAsync(server + "/api/profiles/writeraw", new StringContent(body, Encoding.UTF8, "application/json"), ct).GetAwaiter().GetResult();
         if (!r.IsSuccessStatusCode) Warn($"writeraw: {(int)r.StatusCode}");
     }
 
@@ -252,6 +266,12 @@ public static class Sdk
         {
             lock (Lock) return calls.Values.GroupBy(v => v.Frames[0]).ToDictionary(g => g.Key, g => (g.Sum(v => v.Calls), g.Sum(v => v.Ns)));
         }
+    }
+
+    /// <summary>Bytes recorded since the last upload on stacks with a frame starting with <paramref name="under"/> (the self-check app reads this).</summary>
+    public static long RecordedBytes(string under)
+    {
+        lock (Lock) return alloc.Values.Where(v => v.Frames.Any(f => f.StartsWith(under, StringComparison.Ordinal))).Sum(v => v.Bytes);
     }
 
     static string Env(string k, string d) => Environment.GetEnvironmentVariable(k) is { Length: > 0 } v ? v : d;

@@ -8,7 +8,7 @@ The collector names waits from the kernel. Two things are not visible from the k
 | Bun | [node.md](node.md#bun) | the same as Node, plus `Bun.sql`, postgres.js, `Bun.redis`, node-redis 5; also CPU per JavaScript function, which the agent cannot name under Bun | none: Bun has no heap profiler the SDK can use |
 | Python | [python.md](python.md) | `asyncpg`, `psycopg` (async), `aiohttp`, `httpx` (async), `grpcio` unary calls | live bytes, sampled 0.2 s of every 10 s |
 | Ruby | [ruby.md](ruby.md) | `pg`, `Net::HTTP` | live bytes, sampled 0.2 s of every 10 s |
-| Java | [java.md](java.md) | `HttpClient.send`, JDBC (`Statement.execute*`) | allocated bytes |
+| Java | [java.md](java.md) | `HttpClient.send`, `HttpClient.sendAsync` (Java 25+), JDBC (`Statement.execute*`) | allocated bytes |
 | .NET | [dotnet.md](dotnet.md) | not needed: the collector names .NET async waits | allocated bytes |
 
 Go and Rust have no SDK: their memory comes from their own pprof endpoints, which Parca scrapes.
@@ -37,9 +37,10 @@ After that the SDK writes only when something fails, at most one line a minute, 
 | `PRIOBY_VERSION` | unset | The app's build version, sent as the `version` label (compare before and after a release) |
 | `PRIOBY_TOKEN` | unset | Sent as `Authorization: Bearer <token>` with every upload, for a proxy in front of Parca. Parca itself does not check it. Use `https://` in `PRIOBY_SERVER` when you set it |
 | `PRIOBY_FLUSH` | `10` | Seconds between uploads |
+| `PRIOBY_MEMORY` | on | `0` switches memory off (no `prioby_memory`); the startup line then says `memory: off (PRIOBY_MEMORY=0)`. Java, .NET |
 | `PRIOBY_COUNT` | unset | Function names, comma-separated (`priced,Repo.save`), whose calls and time are counted exactly (`prioby_calls`). Node, Python 3.12+, Ruby, Java 25+, .NET. See [node.md](node.md#count-calls-of-your-functions), [python.md](python.md#count-calls-of-your-functions), [ruby.md](ruby.md#count-calls-of-your-methods), [java.md](java.md#count-calls-of-your-methods), [dotnet.md](dotnet.md#count-calls-of-your-methods) |
 
-Every upload has a 10 second time limit; a failed upload is not retried.
+Every upload has a 10 second time limit; a failed upload is not retried. Java and .NET also upload once when the app exits normally, with a 2 second limit.
 
 ### Reaching the Parca server
 
@@ -95,7 +96,7 @@ Requests served in 45 s by the same app with the SDK off and on, under the same 
 | Python | 9,142 → 7,409 (−19%); another run −25%; version 0.1.0: 8,617 → 6,218 (−28%) | Worst case: a GIL-bound app where every seventh request allocates 10,000 strings. Async hooks alone, no memory: −5%. Start-up ~15 s slower in the lab container (not measured precisely) |
 | Ruby | 4,849 → 4,877 (+0.6%) | — |
 | Java | 5,527 → 5,522 (−0.1%) | — |
-| .NET | 10,825 → 10,628 (−1.8%) | +55 MiB memory; idle CPU 0.1–0.2% → 0.5–3.4% |
+| .NET | 10,825 → 10,628 (−1.8%) | +55 MiB memory; idle CPU 0.1–0.2% → 0.5–3.4%. `PRIOBY_MEMORY=0` does not start the EventPipe session behind memory, the likely source of most of this (not measured with it off) |
 
 ## Find the data
 
