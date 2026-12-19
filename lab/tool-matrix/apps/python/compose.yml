@@ -21,7 +21,7 @@ services:
     image: python-tm-python
     container_name: tm-python-sdk
     command: ["python", "-u", "-m", "prioby", "app.py"]
-    environment: { PY_ONCPU: "true", PYROSCOPE: "off", PYTHONPATH: /sdk, PRIOBY_SDK_ENABLED: "1", PRIOBY_SERVER: "http://host.docker.internal:7070" }
+    environment: { PY_ONCPU: "true", PYROSCOPE: "off", PYTHONPATH: /sdk, PRIOBY_SDK_ENABLED: "1", PRIOBY_MEMORY: "1", PRIOBY_SERVER: "http://host.docker.internal:7070" }
     volumes: ["../../../../sdk/python:/sdk:ro"]
     networks: [toolmatrix]
 networks:

@@ -232,8 +232,8 @@ What you get without and with an SDK, measured in this repository's lab ([suppor
 | Rust | database, disk and blocking network named | — | none |
 | .NET | database, network and disk named, blocking and async | memory (bytes allocated) | [.NET](sdk/dotnet.md) |
 | Java | database and disk named; HTTP timed per app (the stock agent's off-CPU data names it) | async `HttpClient` calls named, memory (bytes allocated) | [Java](sdk/java.md) |
-| Python | database, network and disk named, blocking and asyncio | named `asyncpg`, `psycopg`, `aiohttp`, `httpx` and gRPC (`grpcio`) calls, memory (live bytes) | [Python](sdk/python.md) |
-| Ruby | database, network and disk named | memory (live bytes); `pg` and `Net::HTTP` from the SDK too | [Ruby](sdk/ruby.md) |
+| Python | database, network and disk named, blocking and asyncio | named `asyncpg`, `psycopg`, `redis.asyncio`, `aiohttp`, `httpx` and gRPC (`grpcio`) calls; memory with `PRIOBY_MEMORY=1` (bytes allocated in a short window and still alive) | [Python](sdk/python.md) |
+| Ruby | database, network and disk named | `pg`, `mysql2`, `trilogy`, `redis-client` and `Net::HTTP` from the SDK too, with the query or command as `operation`; memory with `PRIOBY_MEMORY=1` (bytes allocated in a short window and still alive) | [Ruby](sdk/ruby.md) |
 | Node.js | disk named; database and network timed per app and port, not per function | **database (`pg`), HTTP (`fetch`, `http`, `https`) and gRPC (`@grpc/grpc-js`) calls named**, memory (live bytes) | [Node.js](sdk/node.md) |
 | Bun | disk counted; database and network per app; CPU not named | **CPU per JavaScript function**, database (`pg`, `ioredis`, `Bun.sql`, postgres.js, `Bun.redis`, node-redis 5) and HTTP calls named (no memory) | [Bun](sdk/node.md#bun) |
 

@@ -15,7 +15,7 @@
 | `prioby_runq` | collector (`-runq`) | one wait for a CPU: from when a thread could run until it runs | `runq_wait` (nanoseconds), `calls` (count) |
 | `prioby_calls` | collector (`-calls`) | calls of a function you named | `calls` (count) |
 | `prioby_async` | SDKs | one async database or HTTP call, from its start to its end, under the function that started it | `async_wait` (nanoseconds), `calls` (count) |
-| `prioby_memory` | SDKs | the runtime's own memory sample | `inuse_space` (live bytes) or `alloc_space` (allocated bytes) |
+| `prioby_memory` | SDKs | the runtime's own memory sample | `inuse_space` (live bytes, Node), `alloc_space` (allocated bytes, Java, .NET) or `window_inuse_space` (Python, Ruby: bytes allocated during 0.2 s of every upload interval and still alive at its end) |
 | `prioby_ping` | collector (`-ping`) | the health check's tiny test profile; ignore it | |
 | `parca_agent` … | stock Parca agent | CPU samples, and off-CPU (wall-clock) samples | |
 

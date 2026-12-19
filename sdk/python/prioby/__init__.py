@@ -3,17 +3,20 @@
 Load with `python -m prioby app.py` (or `python -m prioby -m uvicorn ...`), or `import prioby` in sitecustomize.
 Does nothing unless PRIOBY_SDK_ENABLED=1. Never stops the app: every failure of the SDK is caught and logged.
 Reports to Parca's WriteRaw, like the collector:
-- prioby_async: for each asyncpg, psycopg (async) query or aiohttp, httpx (async) request, the stack of the coroutine
-  that STARTED it and the time until it completed; for each unary gRPC call (grpcio), the stack of the caller and the
-  time until the reply (the gRPC library sends from its own thread, so the collector cannot name the caller).
-  DB calls carry a bounded `operation` label: "SELECT orders" (the statement's first word and table).
-- prioby_memory: live bytes by allocation stack, from tracemalloc (standard library), traced for TRACE_S of every
-  flush interval: tracemalloc records every allocation (10-17x slower allocation-heavy code, NOTES "P14"), so it runs
-  duty-cycled. Value: bytes of objects allocated in that window and still alive at its end.
+- prioby_async: for each asyncpg, psycopg (async) query, redis.asyncio command or aiohttp, httpx (async) request, the
+  stack of the coroutine that STARTED it and the time until it completed; for each unary gRPC call (grpcio), the stack
+  of the caller and the time until the reply (the gRPC library sends from its own thread, so the collector cannot name
+  the caller). DB calls carry a bounded `operation` label: "SELECT orders" (the statement's first word and table), "GET".
+- prioby_memory (only with PRIOBY_MEMORY=1: it cost up to 28% of requests in the lab), sample type window_inuse_space:
+  bytes by allocation stack, from tracemalloc (standard library), traced for TRACE_S of every flush interval:
+  tracemalloc records every allocation (10-17x slower allocation-heavy code, NOTES "P14"), so it runs duty-cycled.
+  Value: bytes of objects allocated in that window and still alive at its end, not the process's memory in use.
 - prioby_calls (PRIOBY_COUNT=fn1,fn2, Python 3.12+): calls and time of the functions with these names.
-shortcut: hooks asyncpg, psycopg async, aiohttp, httpx async and grpcio unary calls on channels made after start
-(not grpc.aio, not streams); sync clients: the collector names those.
+At exit, one last upload of what was collected since the previous one (EXIT_TIMEOUT_S at most).
+shortcut: hooks asyncpg, psycopg async, redis.asyncio (not cluster), aiohttp, httpx async and grpcio unary calls on
+channels made after start (not grpc.aio, not streams); sync clients: the collector names those.
 """
+import atexit
 import base64
 import contextvars
 import gzip
@@ -39,6 +42,8 @@ _warned = 0.0
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _own_tracing = False  # tracemalloc is on because of the SDK (not the app)
 TRACE_S = 0.2  # tracemalloc on for this long per flush interval
+EXIT_TIMEOUT_S = 2  # the last upload at exit: a finished program waits at most this long per network step
+_memory = False  # PRIOBY_MEMORY=1
 FRAMES = 16  # stack depth per allocation; the function is usually within the first few
 
 
@@ -52,12 +57,12 @@ def _stack(f):
     return tuple(out)  # leaf first, like pprof
 
 
-def _add(kind, frames, t0, op=None):
+def _add(kind, frames, t0, op=None, calls=1):
     ns = time.perf_counter_ns() - t0
     with _lock:
         e = _agg.setdefault((kind, op, frames), [0, 0])
         e[0] += ns
-        e[1] += 1
+        e[1] += calls
 
 
 _SQL_VERB = re.compile(r"(?:\s|--[^\n]*\n?|/\*.*?\*/)*([A-Za-z]+)", re.S)
@@ -78,6 +83,15 @@ def _sql_op(args):
     return (verb + " " + re.sub(r"[\"`\[\]]", "", t.group(1)) if t else verb)[:80]
 
 
+def _redis_op(args):
+    """"GET": the command name (args[1], after self), never its keys or values."""
+    c = args[1] if len(args) > 1 else None
+    if isinstance(c, bytes):
+        c = c.decode(errors="replace")
+    m = re.match(r"[A-Za-z][\w.-]*", c) if isinstance(c, str) else None
+    return m.group(0).upper()[:80] if m else None
+
+
 def _operation(op, args):
     try:
         o = op(args)
@@ -92,7 +106,8 @@ def _operation(op, args):
     return "other"
 
 
-def _wrap(kind, fn, op=None):
+def _wrap(kind, fn, op=None, calls=1):
+    """calls=0: the time is added to the caller's stack without counting another call (a body read after its request)"""
     async def prioby(*args, **kwargs):
         try:
             frames = None if _inside.get() else _stack(sys._getframe(1))  # frame 1: the coroutine that awaited this call
@@ -108,7 +123,7 @@ def _wrap(kind, fn, op=None):
             return await fn(*args, **kwargs)
         finally:
             _inside.reset(token)
-            _add(kind, frames, t0, o)
+            _add(kind, frames, t0, o, calls)
     prioby.__wrapped__ = fn
     return prioby
 
@@ -133,12 +148,18 @@ def _hook_psycopg():
 def _hook_aiohttp():
     import aiohttp
     aiohttp.ClientSession._request = _wrap("http", aiohttp.ClientSession._request)  # until the headers
-    aiohttp.ClientResponse.read = _wrap("http", aiohttp.ClientResponse.read)  # the body (json()/text() call read())
+    aiohttp.ClientResponse.read = _wrap("http", aiohttp.ClientResponse.read, calls=0)  # the body (json()/text() call read()): same request
 
 
 def _hook_httpx():
     import httpx
     httpx.AsyncClient.send = _wrap("http", httpx.AsyncClient.send)  # get/post/request call send; reads the body too
+
+
+def _hook_redis():
+    from redis.asyncio.client import Redis, Pipeline
+    Redis.execute_command = _wrap("db", Redis.execute_command, _redis_op)  # every command method calls it; connects too
+    Pipeline.execute = _wrap("db", Pipeline.execute)  # Pipeline's own execute_command only queues
 
 
 def _hook_grpc():
@@ -200,7 +221,7 @@ def _hook_count(names):
 def _hook():
     hooked = []
     for name, fn in (("asyncpg", _hook_asyncpg), ("psycopg", _hook_psycopg), ("aiohttp", _hook_aiohttp), ("httpx", _hook_httpx),
-                     ("grpc", _hook_grpc)):
+                     ("redis", _hook_redis), ("grpc", _hook_grpc)):
         try:
             fn()
             hooked.append(name)
@@ -243,7 +264,7 @@ def _owner(filename, line):
 
 
 def _memory_cells():
-    if not tracemalloc.is_tracing():
+    if not _memory or not tracemalloc.is_tracing():
         return []
     snap = tracemalloc.take_snapshot().filter_traces([tracemalloc.Filter(False, tracemalloc.__file__), tracemalloc.Filter(False, _HERE + "/*")])
     cells = []
@@ -270,7 +291,7 @@ def _series(labels, prof):
     return {"labels": labels, "samples": [{"rawProfile": base64.b64encode(gzip.compress(pprof(**prof))).decode()}]}
 
 
-def _flush(server):
+def _flush(server, timeout=10, memory=True):
     global _agg, _since
     with _lock:
         data, start, _agg, _since = _agg, _since, {}, time.time()
@@ -285,16 +306,16 @@ def _flush(server):
         else:
             name, types, labels = "prioby_async", [("async_wait", "nanoseconds"), ("calls", "count")], {"kind": kind, **({"operation": op} if op else {})}
         out.append(_series(_labels(name, **labels), dict(types=types, period=("calls", "count"), cells=cells, start=start, dur=now - start)))
-    mem = _memory_cells()
-    if mem:  # duration 0: Parca stores it as a snapshot (gauge), not a delta
-        out.append(_series(_labels("prioby_memory"), dict(types=[("inuse_space", "bytes")], period=("space", "bytes"), cells=mem, start=now, dur=0)))
+    mem = memory and _memory_cells()
+    if mem:  # duration 0: Parca stores it as a snapshot (gauge), not a delta. Not inuse_space: only the window's objects
+        out.append(_series(_labels("prioby_memory"), dict(types=[("window_inuse_space", "bytes")], period=("space", "bytes"), cells=mem, start=now, dur=0)))
     if not out:
         return
     headers = {"content-type": "application/json"}
     if os.environ.get("PRIOBY_TOKEN"):
         headers["authorization"] = "Bearer " + os.environ["PRIOBY_TOKEN"]
     req = urllib.request.Request(server + "/api/profiles/writeraw", json.dumps({"series": out}).encode(), headers)
-    urllib.request.urlopen(req, timeout=10).read()  # an error drops the batch (caller logs it); never blocks the app
+    urllib.request.urlopen(req, timeout=timeout).read()  # an error drops the batch (caller logs it); never blocks the app
 
 
 def _warn(m):
@@ -316,13 +337,14 @@ def _loop(server, every):
     global _own_tracing
     while True:
         try:
-            time.sleep(max(0.0, every - TRACE_S))
+            window = TRACE_S if _memory else 0.0
+            time.sleep(max(0.0, every - window))
             # the app's own tracemalloc is left as it is. shortcut: an app that starts tracemalloc inside this 0.2 s
             # window has it stopped with ours; a per-app opt-out would fix it if anyone hits it
-            _own_tracing = not tracemalloc.is_tracing()
+            _own_tracing = _memory and not tracemalloc.is_tracing()
             if _own_tracing:
                 tracemalloc.start(FRAMES)
-            time.sleep(TRACE_S)
+            time.sleep(window)
             _flush(server)
         except Exception as e:  # drop the batch; never stop the app
             _warn(f"writeraw: {e}")
@@ -336,14 +358,24 @@ def _thread(server, every):
     threading.Thread(target=_loop, args=(server, every), name="prioby-flush", daemon=True).start()
 
 
+def _at_exit(server):
+    try:
+        _flush(server, EXIT_TIMEOUT_S, memory=False)
+    except Exception as e:  # drop the batch; never delay the exit further
+        _warn(f"writeraw at exit: {e}")
+
+
 def start():
+    global _memory
     try:
         server = os.environ.get("PRIOBY_SERVER", "http://parca:7070")
         every = float(os.environ.get("PRIOBY_FLUSH", "10"))
+        _memory = os.environ.get("PRIOBY_MEMORY") == "1"
         hooked = _hook()
         _thread(server, every)
         os.register_at_fork(after_in_child=lambda: _after_fork(server, every))
-        print(f"prioby: sdk {__version__} on, sending to {server}; hooks: {', '.join(hooked) or 'none'}; memory: on", file=sys.stderr)
+        atexit.register(_at_exit, server)  # a forked child inherits it and sends its own last batch
+        print(f"prioby: sdk {__version__} on, sending to {server}; hooks: {', '.join(hooked) or 'none'}; memory: {'on' if _memory else 'off'}", file=sys.stderr)
     except Exception as e:
         print(f"prioby: not started: {e!r}", file=sys.stderr)
 

@@ -4,13 +4,17 @@
 # Load with `ruby -rprioby app.rb` (RUBYLIB pointing at this lib/). Does nothing unless PRIOBY_SDK_ENABLED=1.
 # Never stops the app: every failure of the SDK is rescued and logged (at most once a minute).
 # Reports to Parca's WriteRaw, like the collector:
-# - prioby_async: for each pg query or Net::HTTP request, the stack of the method that STARTED it and the time until it
-#   completed. With blocking calls the collector already names the method; this matters under a fiber scheduler.
-# - prioby_memory: live bytes by allocating method, from ObjectSpace allocation tracing, on for TRACE_S of every flush
-#   interval (tracing slows allocation ~3x, NOTES "P15"). Value: bytes of objects allocated in that window and still
-#   alive at its end. One frame per sample: ObjectSpace keeps the allocation line, not the stack.
+# - prioby_async: for each pg, mysql2, trilogy query, redis-client command or Net::HTTP request, the stack of the method
+#   that STARTED it and the time until it completed. With blocking calls the collector already names the method; this
+#   matters under a fiber scheduler, and for the `operation` label of db calls ("SELECT orders", "GET").
+# - prioby_memory (only with PRIOBY_MEMORY=1), sample type window_inuse_space: bytes by allocating method, from
+#   ObjectSpace allocation tracing, on for TRACE_S of every flush interval (tracing slows allocation ~3x, NOTES "P15").
+#   Value: bytes of objects allocated in that window and still alive at its end, not the process's memory in use. One
+#   frame per sample: ObjectSpace keeps the allocation line, not the stack. Finding those objects walks the whole heap
+#   at every upload (~110 ms per 2 million live objects on one CPU, Ruby 3.3), so it is off unless asked for.
 # - prioby_calls (PRIOBY_COUNT=fn1,fn2): calls and time of the methods with these names.
-# shortcut: hooks pg and Net::HTTP only.
+# At exit, one last upload of what was collected since the previous one (EXIT_TIMEOUT_S at most).
+# shortcut: hooks pg, mysql2, trilogy, redis-client (and redis 5, built on it) and Net::HTTP only.
 require "json"
 require "net/http"
 require "objspace"
@@ -20,9 +24,12 @@ require "zlib"
 module Prioby
   VERSION = "0.1.0"
   TRACE_S = 0.2 # allocation tracing on for this long per flush interval
+  EXIT_TIMEOUT_S = 2 # the last upload at exit: a finished program waits at most this long per network step
+  OPS_MAX = 50 # operation labels: the first 50 get their own, later ones are "other" (cardinality)
   HERE = File.expand_path(__dir__)
   @lock = Mutex.new
-  @agg = Hash.new { |h, k| h[k] = [0, 0] } # [kind, frames] -> [ns, calls]
+  @agg = Hash.new { |h, k| h[k] = [0, 0] } # [kind, operation, frames] -> [ns, calls]
+  @ops = Set.new
   @since = Time.now.to_f
   @warned = 0.0
   @owners = {}
@@ -33,7 +40,8 @@ module Prioby
   def now_ns = Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
 
   # Thread#[] is fiber-local: set while a recorded call runs, so its inner calls are not recorded again
-  def record(kind)
+  # op: a lambda giving the operation label, called only for a call that is recorded
+  def record(kind, op = nil)
     return yield if Thread.current[:prioby_inside]
     frames = begin
       caller_locations(2, 64).reject { |l| l.path&.start_with?(HERE) }.map { |l| [l.label, l.path.to_s, l.lineno] }
@@ -41,6 +49,7 @@ module Prioby
       warn_once("stack: #{e.message}")
       return yield
     end
+    o = op && operation(op)
     t0 = now_ns
     Thread.current[:prioby_inside] = true
     begin
@@ -48,16 +57,58 @@ module Prioby
     ensure
       Thread.current[:prioby_inside] = nil
       ns = now_ns - t0
-      @lock.synchronize { e = @agg[[kind, frames]]; e[0] += ns; e[1] += 1 }
+      @lock.synchronize { e = @agg[[kind, o, frames]]; e[0] += ns; e[1] += 1 }
     end
   end
 
-  module PGConnection
-    %i[exec exec_params async_exec query close].each { |m| define_method(m) { |*a, **k, &b| Prioby.record("db") { super(*a, **k, &b) } } }
+  def operation(op)
+    o = op.call
+    return o if o.nil? || @ops.include?(o)
+    return "other" if @ops.size >= OPS_MAX
+    @ops << o
+    o
+  rescue StandardError => e
+    warn_once("operation: #{e.message}")
+    nil
   end
 
-  module PGConnect # PG.connect -> PG::Connection.new: connection setup is part of the DB wait
+  SQL_VERB = %r{\A(?:\s|--[^\n]*\n?|/\*.*?\*/)*([A-Za-z]+)}m
+  SQL_TABLE = { "SELECT" => /\bFROM\s+([\w$."`\[\]]+)/i, "DELETE" => /\bFROM\s+([\w$."`\[\]]+)/i, "INSERT" => /\bINTO\s+([\w$."`\[\]]+)/i,
+                "REPLACE" => /\bINTO\s+([\w$."`\[\]]+)/i, "UPDATE" => /\A\s*(?:ONLY\s+)?([\w$."`\[\]]+)/i }.freeze
+
+  # "SELECT orders": the statement's first word and the table after FROM, INTO or UPDATE (as the Node and Python SDKs). No values.
+  def sql_op(q)
+    return unless q.is_a?(String) && (m = SQL_VERB.match(q))
+    verb = m[1].upcase
+    t = SQL_TABLE[verb] && m.post_match[SQL_TABLE[verb], 1]
+    (t ? "#{verb} #{t.delete("\"`[]")}" : verb)[0, 80]
+  end
+
+  # "GET": the Redis command name, never its keys or values
+  def redis_op(c) = c.to_s[/\A[A-Za-z][\w.-]*/]&.upcase&.slice(0, 80)
+
+  module PGConnection
+    %i[exec exec_params async_exec query close].each do |m|
+      define_method(m) { |*a, **k, &b| Prioby.record("db", m == :close ? nil : -> { Prioby.sql_op(a[0]) }) { super(*a, **k, &b) } }
+    end
+  end
+
+  module Query # Mysql2::Client#query, Trilogy#query
+    def query(*a, **k, &b) = Prioby.record("db", -> { Prioby.sql_op(a[0]) }) { super(*a, **k, &b) }
+  end
+
+  module Execute # Mysql2::Statement#execute: a prepared statement, no SQL text
+    def execute(*a, **k, &b) = Prioby.record("db") { super(*a, **k, &b) }
+  end
+
+  module Connect # PG.connect -> PG::Connection.new, Mysql2::Client.new, Trilogy.new: connection setup is part of the DB wait
     def new(*a, **k, &b) = Prioby.record("db") { super(*a, **k, &b) }
+  end
+
+  module RedisCommands # RedisClient (redis-client; redis 5 is built on it): method -> argument holding the command
+    { call: 0, call_v: 0, call_once: 0, call_once_v: 0, blocking_call: 1, blocking_call_v: 1, pipelined: nil, multi: nil }.each do |m, i|
+      define_method(m) { |*a, **k, &b| Prioby.record("db", i && -> { Prioby.redis_op(Array(a[i]).first) }) { super(*a, **k, &b) } }
+    end
   end
 
   # PRIOBY_COUNT: each listed method, as it is defined, gets its own TracePoint aimed at it (enable(target:)), so no
@@ -102,7 +153,7 @@ module Prioby
       starts << [caller_locations(1, 64).reject { |l| l.path&.start_with?(HERE) }.map { |l| [l.label, l.path.to_s, l.lineno] }, now_ns]
     elsif (s = starts.pop)
       ns = now_ns - s[1]
-      @lock.synchronize { e = @agg[["call", s[0]]]; e[0] += ns; e[1] += 1 }
+      @lock.synchronize { e = @agg[["call", nil, s[0]]]; e[0] += ns; e[1] += 1 }
     end
   rescue StandardError => e
     warn_once("count: #{e.message}")
@@ -124,7 +175,10 @@ module Prioby
 
   def hook
     hooked = []
-    { "pg" => -> { require "pg"; PG::Connection.prepend(PGConnection); PG::Connection.singleton_class.prepend(PGConnect) },
+    { "pg" => -> { require "pg"; PG::Connection.prepend(PGConnection); PG::Connection.singleton_class.prepend(Connect) },
+      "mysql2" => -> { require "mysql2"; Mysql2::Client.prepend(Query); Mysql2::Client.singleton_class.prepend(Connect); Mysql2::Statement.prepend(Execute) },
+      "trilogy" => -> { require "trilogy"; Trilogy.prepend(Query); Trilogy.singleton_class.prepend(Connect) },
+      "redis-client" => -> { require "redis_client"; RedisClient.prepend(RedisCommands) },
       "net-http" => -> { Net::HTTP.prepend(HTTP) } }.each do |name, fn|
       fn.call
       hooked << name
@@ -187,27 +241,27 @@ module Prioby
     { "labels" => labels, "samples" => [{ "rawProfile" => [Zlib.gzip(pprof(**prof))].pack("m0") }] }
   end
 
-  def flush(server)
+  def flush(server, timeout: 10, memory: true)
     data = start = nil
     @lock.synchronize { data, start, @agg, @since = @agg, @since, Hash.new { |h, k| h[k] = [0, 0] }, Time.now.to_f }
     now = Time.now.to_f
-    by_kind = Hash.new { |h, k| h[k] = [] }
-    data.each { |(kind, frames), v| by_kind[kind] << [frames, v] }
-    out = by_kind.map do |kind, cells|
+    groups = Hash.new { |h, k| h[k] = [] } # one series per kind and operation
+    data.each { |(kind, op, frames), v| groups[[kind, op]] << [frames, v] }
+    out = groups.map do |(kind, op), cells|
       if kind == "call"
         series(labels("prioby_calls"), types: [%w[call_time nanoseconds], %w[calls count]], period: %w[calls count], cells: cells, start: start, dur: now - start)
       else
-        series(labels("prioby_async", "kind" => kind), types: [%w[async_wait nanoseconds], %w[calls count]], period: %w[calls count], cells: cells, start: start, dur: now - start)
+        series(labels("prioby_async", { "kind" => kind, "operation" => op }.compact), types: [%w[async_wait nanoseconds], %w[calls count]], period: %w[calls count], cells: cells, start: start, dur: now - start)
       end
     end
-    mem = memory_cells
-    # duration 0: Parca stores it as a snapshot (gauge), not a delta
-    out << series(labels("prioby_memory"), types: [%w[inuse_space bytes]], period: %w[space bytes], cells: mem, start: now, dur: 0) unless mem.empty?
+    mem = memory && @memory ? memory_cells : []
+    # duration 0: Parca stores it as a snapshot (gauge), not a delta. Not inuse_space: only the window's objects
+    out << series(labels("prioby_memory"), types: [%w[window_inuse_space bytes]], period: %w[space bytes], cells: mem, start: now, dur: 0) unless mem.empty?
     return if out.empty?
     uri = URI("#{server}/api/profiles/writeraw")
     headers = { "content-type" => "application/json" }
     headers["authorization"] = "Bearer #{ENV["PRIOBY_TOKEN"]}" if ENV["PRIOBY_TOKEN"]
-    r = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: 10, read_timeout: 10, write_timeout: 10) do |h|
+    r = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: timeout, read_timeout: timeout, write_timeout: timeout) do |h|
       h.post(uri.request_uri, JSON.generate("series" => out), headers)
     end
     warn_once("writeraw: #{r.code} #{r.body.to_s[0, 200]}") unless r.is_a?(Net::HTTPSuccess)
@@ -230,10 +284,15 @@ module Prioby
   def start
     @server = ENV.fetch("PRIOBY_SERVER", "http://parca:7070")
     @every = Float(ENV.fetch("PRIOBY_FLUSH", "10"))
+    @memory = ENV["PRIOBY_MEMORY"] == "1"
     hooked = hook
     flush_thread
     Process.singleton_class.prepend(Fork)
-    $stderr.puts("prioby: sdk #{VERSION} on, sending to #{@server}; hooks: #{hooked.empty? ? "none" : hooked.join(", ")}; memory: on")
+    at_exit do # a forked child inherits it and sends its own last batch (not after exit!)
+      Thread.current[:prioby_inside] = true # our own upload is not an app call
+      flush(@server, timeout: EXIT_TIMEOUT_S, memory: false)
+    end
+    $stderr.puts("prioby: sdk #{VERSION} on, sending to #{@server}; hooks: #{hooked.empty? ? "none" : hooked.join(", ")}; memory: #{@memory ? "on" : "off"}")
   rescue StandardError, ScriptError => e
     $stderr.puts("prioby: not started: #{e.message}")
   end
@@ -243,13 +302,15 @@ module Prioby
       Thread.current[:prioby_inside] = true # our own WriteRaw POST is not an app call
       Thread.current.report_on_exception = false
       loop do
-        sleep([@every - TRACE_S, 0].max)
-        @tracing = true
-        ObjectSpace.trace_object_allocations_start
-        sleep(TRACE_S)
-        stop_tracing
+        sleep([@every - (@memory ? TRACE_S : 0), 0].max)
+        if @memory
+          @tracing = true
+          ObjectSpace.trace_object_allocations_start
+          sleep(TRACE_S)
+          stop_tracing
+        end
         flush(@server)
-        ObjectSpace.trace_object_allocations_clear
+        ObjectSpace.trace_object_allocations_clear if @memory
       rescue StandardError, ScriptError => e # never stop the app
         stop_tracing
         warn_once("flush: #{e.message}")
@@ -353,6 +414,9 @@ if $PROGRAM_NAME == __FILE__ # self-check: ruby sdk/ruby/lib/prioby.rb
   p = Prioby.pprof(types: [%w[async_wait nanoseconds], %w[calls count]], period: %w[calls count], cells: [[[["list_products", "a.rb", 3]], [5_000_000, 2]]], start: 1.0, dur: 10.0)
   raise "pprof" unless p.include?("list_products") && p.include?("async_wait")
   raise "owner" unless Prioby.owner(__FILE__, __LINE__) == "<main>"
+  raise "sql_op" unless Prioby.sql_op('/* x */ select a from "public"."orders" where id = $1') == "SELECT public.orders" && Prioby.sql_op("  UPDATE `carts` SET n = 1") == "UPDATE carts"
+  raise "sql_op" unless Prioby.sql_op("INSERT INTO items(a) VALUES (1)") == "INSERT items" && Prioby.sql_op("BEGIN") == "BEGIN" && Prioby.sql_op(nil).nil?
+  raise "redis_op" unless Prioby.redis_op(:hget) == "HGET" && Prioby.redis_op("CLIENT SETNAME") == "CLIENT" && Prioby.redis_op(nil).nil?
   require "open3"
   require "socket"
   require "tmpdir"
@@ -360,9 +424,9 @@ if $PROGRAM_NAME == __FILE__ # self-check: ruby sdk/ruby/lib/prioby.rb
     # forced failures: a pg that raises on load, an unreachable server, a bad setting. The app must run to the end.
     File.write(File.join(fake, "pg.rb"), "raise 'broken pg'\n")
     run = ->(env, app) { Open3.capture3({ "PRIOBY_SDK_ENABLED" => "1", "PRIOBY_FLUSH" => "0.5" }.merge(env), RbConfig.ruby, "-I", fake, "-I", __dir__, "-rprioby", "-e", app) }
-    out, err, st = run.({ "PRIOBY_SERVER" => "http://127.0.0.1:1" }, "sleep 1.5; puts 'app ok'")
+    out, err, st = run.({ "PRIOBY_SERVER" => "http://127.0.0.1:1", "PRIOBY_MEMORY" => "1" }, "sleep 1.5; puts 'app ok'")
     raise "app stopped: #{err}" unless st.success? && out.include?("app ok")
-    raise "startup line: #{err}" unless err.include?("prioby: sdk #{Prioby::VERSION} on, sending to http://127.0.0.1:1; hooks: net-http; memory: on") && err.include?("pg not hooked")
+    raise "startup line: #{err}" unless err.include?("prioby: sdk #{Prioby::VERSION} on, sending to http://127.0.0.1:1; hooks: net-http; memory: on\n") && err.include?("pg not hooked")
     out, err, st = run.({ "PRIOBY_FLUSH" => "x" }, "puts 'app ok'")
     raise "app stopped: #{err}" unless st.success? && out.include?("app ok") && err.include?("prioby: not started")
     # fork: the child starts its own flush thread and sends; token header and labels on every series
@@ -373,17 +437,22 @@ if $PROGRAM_NAME == __FILE__ # self-check: ruby sdk/ruby/lib/prioby.rb
         c = srv.accept
         head = +""
         head << c.gets until head.end_with?("\r\n\r\n")
-        body = JSON.parse(c.read(head[/content-length: (\d+)/i, 1].to_i))
-        body["series"].each { |x| got << [head[/^authorization: (.*)\r$/i, 1], x["labels"]["labels"].to_h { |l| [l["name"], l["value"]] }] }
+        if head.start_with?("POST") # the hooks app's Net::HTTP.get only needs an answer
+          body = JSON.parse(c.read(head[/content-length: (\d+)/i, 1].to_i))
+          body["series"].each do |x|
+            got << [head[/^authorization: (.*)\r$/i, 1], x["labels"]["labels"].to_h { |l| [l["name"], l["value"]] }, Zlib.gunzip(x["samples"][0]["rawProfile"].unpack1("m0"))]
+          end
+        end
         c.write("HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
         c.close
       end
     end
     app = "pid = fork; keep = []; t = Time.now; (keep << Time.now.to_s; sleep 0.001) while Time.now - t < 2; exit!(0) if pid.nil?; Process.wait(pid); puts pid"
-    out, err, st = run.({ "PRIOBY_SERVER" => "http://127.0.0.1:#{srv.addr[1]}", "PRIOBY_TOKEN" => "t0k", "PRIOBY_SERVICE" => "check" }, app)
+    out, err, st = run.({ "PRIOBY_SERVER" => "http://127.0.0.1:#{srv.addr[1]}", "PRIOBY_TOKEN" => "t0k", "PRIOBY_SERVICE" => "check", "PRIOBY_MEMORY" => "1" }, app)
     raise "fork app: #{err}" unless st.success?
     raise "labels: #{got.first}" unless !got.empty? && got.all? { |a, l| a == "Bearer t0k" && l["service"] == "check" && l["sdk_version"] == Prioby::VERSION }
     raise "forked child #{out.strip} sent nothing: #{got.map { |_, l| l["pid"] }}" unless got.any? { |_, l| l["pid"] == out.strip }
+    raise "no prioby_memory" unless got.any? { |_, l, prof| l["__name__"] == "prioby_memory" && prof.include?("window_inuse_space") }
     # PRIOBY_COUNT: 1000 + 1 + 1 + 3 + 1 calls (a top-level method, a slow one, one that raises, an instance method of a
     # class, a singleton method), at least 20 ms; nothing for a name that is never defined or a method not listed
     got.clear
@@ -402,18 +471,53 @@ if $PROGRAM_NAME == __FILE__ # self-check: ruby sdk/ruby/lib/prioby.rb
         other
       end
       run
-      agg = Prioby.instance_variable_get(:@agg).select { |(k, _), _| k == "call" }
+      agg = Prioby.instance_variable_get(:@agg).select { |(k, _, _), _| k == "call" }
       by = Hash.new(0)
-      agg.each { |(_, fs), (_, n)| raise "caller: \#{fs.map(&:first)}" unless fs.any? { |f| f[0].end_with?("run") }; by[fs[0][0].sub(/^.*[#.]/, "")] += n }
+      agg.each { |(_, _, fs), (_, n)| raise "caller: \#{fs.map(&:first)}" unless fs.any? { |f| f[0].end_with?("run") }; by[fs[0][0].sub(/^.*[#.]/, "")] += n }
       ns = agg.sum { |_, (t, _)| t }
       puts by.sort.to_h, ns >= 20_000_000
-      Prioby.flush(Prioby.instance_variable_get(:@server)) # PRIOBY_FLUSH=60: a timed flush would empty @agg before it is read
     APP
+    # PRIOBY_FLUSH=60: what is sent comes from the last upload at exit
     out, err, st = run.({ "PRIOBY_SERVER" => "http://127.0.0.1:#{srv.addr[1]}", "PRIOBY_FLUSH" => "60", "PRIOBY_COUNT" => "priced, slow,fails,Repo.save,Repo.find,nothere" }, app)
-    raise "count app: #{err}" unless st.success? && err.include?("hooks: net-http, count Repo.find Repo.save fails nothere priced slow;")
+    raise "count app: #{err}" unless st.success? && err.include?("hooks: net-http, count Repo.find Repo.save fails nothere priced slow; memory: off\n")
     want = { "fails" => 1, "find" => 1, "priced" => 1000, "save" => 3, "slow" => 1 }
     raise "count: #{out}" unless out == "#{want}\ntrue\n"
     raise "no prioby_calls sent: #{got.map { |_, l| l["__name__"] }}" unless got.any? { |_, l| l["__name__"] == "prioby_calls" && !l.key?("kind") }
+    raise "memory sent while off" if got.any? { |_, l| l["__name__"] == "prioby_memory" }
+    # each hook's recording path, with fake pg, mysql2, trilogy and redis-client and a real Net::HTTP: callers, calls
+    # and operation labels (60 more statements: 50 labels in all, then "other"), sent by the last upload at exit
+    got.clear
+    Dir.mktmpdir do |libs|
+      File.write(File.join(libs, "pg.rb"), "module PG; class Connection; def exec(*) = sleep(0.002); alias exec_params exec; alias async_exec exec; alias query exec; def close = nil; end; def self.connect = Connection.new; end\n")
+      File.write(File.join(libs, "mysql2.rb"), "module Mysql2; class Client; def initialize(opts = {}) = nil; def query(sql, opts = {}) = sleep(0.002); end; class Statement; def execute(*) = sleep(0.002); end; end\n")
+      File.write(File.join(libs, "trilogy.rb"), "class Trilogy; def initialize(opts = {}) = nil; def query(sql) = sleep(0.002); end\n")
+      File.write(File.join(libs, "redis_client.rb"), "class RedisClient; def call(*c, **k) = sleep(0.002); def call_v(c) = sleep(0.002); def pipelined = (yield self; sleep(0.002)); end\n")
+      app = <<~'APP'
+        def list_orders(c) = c.exec('SELECT * FROM "orders" WHERE id = $1', [1])
+        def save_item(m) = m.query("INSERT INTO items VALUES (1)", symbolize_keys: true)
+        def visits(t) = t.query("select count(*) from visits")
+        def cached_cart(r) = (r.call("GET", "cart:1"); r.call_v([:hget, "h", "f"]); r.pipelined { |p| p.call("SET", "a", 1) })
+        def shipping_quote = Net::HTTP.get(URI("#{ENV["PRIOBY_SERVER"]}/quote"))
+        c = PG.connect
+        list_orders(c); save_item(Mysql2::Client.new(host: "x")); visits(Trilogy.new); cached_cart(RedisClient.new); shipping_quote
+        60.times { |i| c.exec("select * from t#{i}") }
+        by = Hash.new { |h, k| h[k] = [0, []] }
+        Prioby.instance_variable_get(:@agg).each { |(kind, op, fs), (_, n)| e = by[[kind, op].compact.join(" ")]; e[0] += n; e[1] |= fs.map(&:first) }
+        { "db SELECT orders" => "list_orders", "db INSERT items" => "save_item", "db SELECT visits" => "visits", "db GET" => "cached_cart",
+          "db HGET" => "cached_cart", "http" => "shipping_quote" }.each do |k, fn|
+          raise "#{k}: #{by[k]}" unless by[k][0] == 1 && by[k][1].any? { |l| l.end_with?(fn) }
+        end
+        raise "db: #{by["db"]}" unless by["db"][0] == 4 && by["db"][1].any? { |l| l.end_with?("cached_cart") } # 3 connects, the pipeline
+        ops = by.keys.select { |k| k.start_with?("db ") }
+        raise "ops: #{ops}" unless ops.size == Prioby::OPS_MAX + 1 && by["db other"][0] == 15
+        puts "hooks ok"
+      APP
+      out, err, st = Open3.capture3({ "PRIOBY_SDK_ENABLED" => "1", "PRIOBY_FLUSH" => "60", "PRIOBY_SERVER" => "http://127.0.0.1:#{srv.addr[1]}" },
+                                    RbConfig.ruby, "-I", libs, "-I", __dir__, "-rprioby", "-e", app)
+      raise "hooks app: #{out} #{err}" unless st.success? && out.include?("hooks ok") && err.include?("hooks: pg, mysql2, trilogy, redis-client, net-http;")
+      sent = got.map { |_, l| [l["__name__"], l["kind"], l["operation"]].compact.join(" ") }
+      raise "hooks sent: #{sent}" unless (["prioby_async db SELECT orders", "prioby_async db GET", "prioby_async http", "prioby_async db"] - sent).empty?
+    end
   end
   puts "self-check ok"
 elsif ENV["PRIOBY_SDK_ENABLED"] == "1"

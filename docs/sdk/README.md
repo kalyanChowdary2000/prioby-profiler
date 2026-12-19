@@ -6,8 +6,8 @@ The collector names waits from the kernel. Two things are not visible from the k
 |---|---|---|---|
 | Node.js | [node.md](node.md) | `pg`, `mysql2`, `ioredis`, `mongodb`, `fetch`, `http`/`https` (axios, node-fetch, ...), `@grpc/grpc-js` unary calls | live bytes |
 | Bun | [node.md](node.md#bun) | the same as Node, plus `Bun.sql`, postgres.js, `Bun.redis`, node-redis 5; also CPU per JavaScript function, which the agent cannot name under Bun | none: Bun has no heap profiler the SDK can use |
-| Python | [python.md](python.md) | `asyncpg`, `psycopg` (async), `aiohttp`, `httpx` (async), `grpcio` unary calls | live bytes, sampled 0.2 s of every 10 s |
-| Ruby | [ruby.md](ruby.md) | `pg`, `Net::HTTP` | live bytes, sampled 0.2 s of every 10 s |
+| Python | [python.md](python.md) | `asyncpg`, `psycopg` (async), `redis.asyncio`, `aiohttp`, `httpx` (async), `grpcio` unary calls | with `PRIOBY_MEMORY=1`: bytes allocated in 0.2 s of every 10 s and still alive |
+| Ruby | [ruby.md](ruby.md) | `pg`, `mysql2`, `trilogy`, `redis-client` (redis 5+), `Net::HTTP` | with `PRIOBY_MEMORY=1`: bytes allocated in 0.2 s of every 10 s and still alive |
 | Java | [java.md](java.md) | `HttpClient.send`, JDBC (`Statement.execute*`) | allocated bytes |
 | .NET | [dotnet.md](dotnet.md) | not needed: the collector names .NET async waits | allocated bytes |
 
@@ -37,9 +37,10 @@ After that the SDK writes only when something fails, at most one line a minute, 
 | `PRIOBY_VERSION` | unset | The app's build version, sent as the `version` label (compare before and after a release) |
 | `PRIOBY_TOKEN` | unset | Sent as `Authorization: Bearer <token>` with every upload, for a proxy in front of Parca. Parca itself does not check it. Use `https://` in `PRIOBY_SERVER` when you set it |
 | `PRIOBY_FLUSH` | `10` | Seconds between uploads |
+| `PRIOBY_MEMORY` | off in Python and Ruby; the other SDKs have no switch yet (on) | `1` sends memory (`prioby_memory`), `0` does not. Python and Ruby read it: their memory costs the most ([below](#cost-measured-in-the-lab)). The startup line ends with `memory: on` or `memory: off` |
 | `PRIOBY_COUNT` | unset | Function names, comma-separated (`priced,Repo.save`), whose calls and time are counted exactly (`prioby_calls`). Node, Python 3.12+, Ruby, Java 25+, .NET. See [node.md](node.md#count-calls-of-your-functions), [python.md](python.md#count-calls-of-your-functions), [ruby.md](ruby.md#count-calls-of-your-methods), [java.md](java.md#count-calls-of-your-methods), [dotnet.md](dotnet.md#count-calls-of-your-methods) |
 
-Every upload has a 10 second time limit; a failed upload is not retried.
+Every upload has a 10 second time limit; a failed upload is not retried. At a normal exit the Python and Ruby SDKs send what they collected since the last upload, waiting at most 2 s.
 
 ### Reaching the Parca server
 
@@ -77,8 +78,8 @@ The SDKs use each runtime's own heap profiler, and the runtimes measure differen
 |---|---|---|---|
 | Node.js | `prioby_memory` `inuse_space` | bytes still alive, sampled about once per 32 KiB allocated | a function V8 inlines into its caller is shown as the caller ([node.md](node.md)) |
 | Bun | none | — | Bun has no sampling heap profiler |
-| Python | `prioby_memory` `inuse_space` | bytes still alive of the objects allocated during 0.2 s of every 10 s | `tracemalloc` is too slow to keep on ([python.md](python.md)) |
-| Ruby | `prioby_memory` `inuse_space` | bytes still alive of the objects allocated during 0.2 s of every 10 s | one frame per sample: the method that owns the allocating line, not the whole stack |
+| Python | `prioby_memory` `window_inuse_space` (only with `PRIOBY_MEMORY=1`) | bytes still alive of the objects allocated during 0.2 s of every 10 s: not the memory the process holds | `tracemalloc` is too slow to keep on ([python.md](python.md)) |
+| Ruby | `prioby_memory` `window_inuse_space` (only with `PRIOBY_MEMORY=1`) | bytes still alive of the objects allocated during 0.2 s of every 10 s: not the memory the process holds | one frame per sample: the method that owns the allocating line, not the whole stack; each upload walks the whole heap ([ruby.md](ruby.md#memory)) |
 | Java | `prioby_memory` `alloc_space` | bytes allocated (the allocation rate), not what is still alive | JFR samples at most 150 allocations a second |
 | .NET | `prioby_memory` `alloc_space` | bytes allocated (the allocation rate), not what is still alive | one sample per ~100 KB allocated; no line numbers |
 
@@ -92,8 +93,8 @@ Requests served in 45 s by the same app with the SDK off and on, under the same 
 |---|---|---|
 | Node.js | 10,811 → 11,058 (+2.3%); another run 11,361 → 11,214 (−1.3%); with the `http`/`https` hook (0.1.0): 10,781 → 10,552 (−2.1%) | Optional: V8 inlining off for exact memory names, −2.2% (mixed load) to −8.5% (memory-heavy load) |
 | Bun | 12,317 → 12,184 (−1.1%) | — |
-| Python | 9,142 → 7,409 (−19%); another run −25%; version 0.1.0: 8,617 → 6,218 (−28%) | Worst case: a GIL-bound app where every seventh request allocates 10,000 strings. Async hooks alone, no memory: −5%. Start-up ~15 s slower in the lab container (not measured precisely) |
-| Ruby | 4,849 → 4,877 (+0.6%) | — |
+| Python | 9,142 → 7,409 (−19%); another run −25%; version 0.1.0: 8,617 → 6,218 (−28%), all with memory on | Worst case: a GIL-bound app where every seventh request allocates 10,000 strings. Async hooks alone, no memory: −5%, which is why memory is off unless `PRIOBY_MEMORY=1`. Start-up ~15 s slower in the lab container (not measured precisely) |
+| Ruby | 4,849 → 4,877 (+0.6%), memory on | A small heap. Memory walks the whole heap at each upload: ~110 ms per 2 million live objects on one CPU (Ruby 3.3), so it is off unless `PRIOBY_MEMORY=1` |
 | Java | 5,527 → 5,522 (−0.1%) | — |
 | .NET | 10,825 → 10,628 (−1.8%) | +55 MiB memory; idle CPU 0.1–0.2% → 0.5–3.4% |
 
@@ -102,4 +103,4 @@ Requests served in 45 s by the same app with the SDK off and on, under the same 
 The Prioby page's **SDK data** lists every app that sends SDK data; open one for its async waits and memory per function, with the call paths ([ui.md](../ui.md)). In **Explore**, pick the profile and filter by label.
 
 
-Profile types: `prioby_async` (`async_wait` nanoseconds and `calls`, per `kind` = `db`, `http` or `grpc`; `db` series from Node, Python and Java 25+ also carry `operation`, e.g. `SELECT orders`, `GET`, `orders.find`, at most 50 values per process and then `other`), `prioby_memory` (see the table above) and, with `PRIOBY_COUNT`, `prioby_calls` (`calls` count and `call_time` nanoseconds). Each series has the labels `comm`, `pid`, `container_id`, `sdk_version`, and `service` and `version` when set, like the collector's, so you can select one app or one container, for example `prioby_async:async_wait:nanoseconds:calls:count:delta{service="shop",kind="http"}`. New data shows up a few seconds after each upload.
+Profile types: `prioby_async` (`async_wait` nanoseconds and `calls`, per `kind` = `db`, `http` or `grpc`; `db` series from Node, Python, Ruby and Java 25+ also carry `operation`, e.g. `SELECT orders`, `GET`, `orders.find`, at most 50 values per process and then `other`), `prioby_memory` (see the table above) and, with `PRIOBY_COUNT`, `prioby_calls` (`calls` count and `call_time` nanoseconds). Each series has the labels `comm`, `pid`, `container_id`, `sdk_version`, and `service` and `version` when set, like the collector's, so you can select one app or one container, for example `prioby_async:async_wait:nanoseconds:calls:count:delta{service="shop",kind="http"}`. New data shows up a few seconds after each upload.
