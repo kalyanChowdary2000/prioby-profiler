@@ -235,10 +235,11 @@ export async function collect(p, container, version, range) {
   for (const t of types) queries["memory " + t.sampleType] = typeQuery(t) + idSel()
   const got = Object.fromEntries(await Promise.all(Object.entries(queries).map(async ([k, q]) => [k, await p.profile(q, range, { skipKernel: /^prioby_(net|fsync):/.test(q) })])))
   side.jsCpu = got.jsCpu?.total > 0
+  const agent = { cpu: got.cpu, query: queries.cpu } // for compare() when only one side has JS CPU
   if (side.jsCpu) queries.cpu = queries.jsCpu
   delete queries.jsCpu
   return {
-    side, queries,
+    side, queries, agent,
     cpu: side.jsCpu ? got.jsCpu : got.cpu, calls: got.calls,
     waits: Object.fromEntries(WAITS.map(([title]) => [title, { wait: got[title], calls: got[title + " calls"] }])),
     memory: Object.fromEntries(types.map((t) => [t.sampleType, { live: !t.delta, prof: got["memory " + t.sampleType] }])),
@@ -247,6 +248,8 @@ export async function collect(p, container, version, range) {
 
 // Per-function rows of side A against side B, and the gate (failOver: percent, or null for none).
 export function compare(A, B, { fns, match, top = 15, failOver = null } = {}) {
+  // JS CPU on one side only (an SDK build against one without): both sides on the agent's CPU, the one measure they share
+  if (!!A.side.jsCpu !== !!B.side.jsCpu) for (const X of [A, B]) if (X.agent) { X.cpu = X.agent.cpu; X.queries.cpu = X.agent.query; X.side.jsCpu = false }
   const choose = (a, b) => fns ?? [...new Set([...Object.keys(a.fns), ...Object.keys(b.fns)])].filter((f) => !match || match.test(f)).sort((x, y) => Math.max(a.fns[y] ?? 0, b.fns[y] ?? 0) - Math.max(a.fns[x] ?? 0, b.fns[x] ?? 0)).slice(0, top)
   const out = { sides: { a: A.side, b: B.side }, cpu: [], waits: {}, memory: {}, cpuTotalNs: { a: A.cpu.total, b: B.cpu.total }, regressions: [] }
   const cpu = { a: A.cpu, b: B.cpu }, calls = { a: A.calls, b: B.calls }
@@ -327,8 +330,8 @@ async function main() {
   }
   const counted = out.cpu.some((r) => r.a.calls || r.b.calls)
   const perCall = (v) => (v == null ? "—" : (v / 1e3).toFixed(1))
-  const js = out.sides.a.jsCpu || out.sides.b.jsCpu
-  md.push("", `## ${js ? `JS CPU per function (Bun SDK${out.sides.a.jsCpu && out.sides.b.jsCpu ? "" : "; one side has only the agent's CPU: not comparable"}` : "CPU per function (stock agent"}${counted ? "; calls from prioby -calls" : ""}). App ${js ? "JS " : ""}CPU: ${arrow(out.cpuTotalNs.a, out.cpuTotalNs.b, ms)} ms`, "",
+  const js = out.sides.a.jsCpu // compare() puts both sides on the same CPU
+  md.push("", `## ${js ? "JS CPU per function (Bun SDK" : "CPU per function (stock agent"}${counted ? "; calls from prioby -calls" : ""}). App ${js ? "JS " : ""}CPU: ${arrow(out.cpuTotalNs.a, out.cpuTotalNs.b, ms)} ms`, "",
     `| function | CPU ms (A → B) | share of app CPU (A → B) | change, points |${counted ? " calls (A → B) | CPU µs per call (A → B) |" : ""}`, `|---|---|---|---|${counted ? "---|---|" : ""}`,
     ...out.cpu.map((r) => `| ${r.fn} | ${arrow(r.a.ns, r.b.ns, ms)} | ${arrow(r.a.share, r.b.share, pct)} | ${r.deltaPoints >= 0 ? "+" : ""}${r.deltaPoints.toFixed(1)} |` +
       (counted ? ` ${r.a.calls} → ${r.b.calls} | ${arrow(r.a.nsPerCall, r.b.nsPerCall, perCall)} |` : "")))

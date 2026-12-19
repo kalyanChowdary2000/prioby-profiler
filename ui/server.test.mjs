@@ -39,8 +39,9 @@ function parca(path, q) {
     const by = q.getAll("sumBy").join(",")
     if (by === "version") return { series: [series({ version: "1.0" }, 5), series({ version: "2.0" }, 9), series({}, 1)] }
     if (query.startsWith("parca_agent") && query.endsWith("{}") && by === "container,version,node,container_id")
-      return { series: [series({ container: "shop", version: "1.0", node: "n1", container_id: "aaa" }, 2e9), series({ container: "shop", version: "2.0", node: "n1", container_id: "bbb" }, 1e9), series({ node: "n1" }, 5e9)] }
-    if (query.startsWith("parca_agent") && query.endsWith("{}")) return { series: [series({ node: "n1", container_id: "aaa", container: "shop" }, 1)] }
+      return { series: [series({ container: "shop", version: "1.0", node: "n1", container_id: "aaa" }, 2e9), series({ container: "shop", version: "2.0", node: "n1", container_id: "bbb" }, 1e9), series({ node: "n1" }, 5e9),
+        series({ container: "bun", node: "n1", container_id: "ccc" }, 1e9)] }
+    if (query.startsWith("parca_agent") && query.endsWith("{}")) return { series: [series({ node: "n1", container_id: "aaa", container: "shop" }, 1), series({ node: "n1", container_id: "ccc", container: "bun" }, 1)] }
     if (query.startsWith("parca_agent") && query.includes('container=~"^bun$"')) return { series: [series({ container_id: "ccc", container: "bun" }, 1)] }
     if (query.startsWith("parca_agent")) return { series: ids.map((v) => series({ container_id: ID[v], version: v, container: "shop" }, 1)) }
     if (query.startsWith("prioby_net:net_wait") && by === "container,version") return { series: [series({ container: "shop", version: "1.0" }, 300e6)] }
@@ -55,6 +56,7 @@ function parca(path, q) {
     if (query.startsWith("prioby_async") && by === "operation") return { series: [series({ operation: 'SELECT "orders"' }, 8e6)] }
     if (query.startsWith("prioby_net") && by === "node") return { series: [series({ node: "n1" }, 10)] }
     if (query.startsWith("prioby_async")) return { series: [series({ container_id: "aaa", service: "shop", sdk_version: "0.1.0", comm: "node", kind: "db" }, query.includes(":calls:") ? 4 : 8e6)] }
+    if (query.startsWith("prioby_cpu")) return { series: [series({ container_id: "ccc", service: "bun", sdk_version: "0.1.0", comm: "bun" }, 9e8)] } // a Bun SDK that sends only JS CPU
     if (query.startsWith("prioby_memory")) return { series: [series({ container_id: "aaa", service: "shop", sdk_version: "0.1.0", comm: "node" }, 1024)] }
     return { series: [] }
   }
@@ -130,7 +132,8 @@ test("one function: its callers with their calls, and a point per slice of the r
 test("apps: one row per container and version, waits joined, host processes left out", async () => {
   const [s, { apps }] = await get("/api/apps?since=1h")
   assert.equal(s, 200)
-  assert.deepEqual(apps.map((a) => `${a.container}@${a.version}`), ["shop@1.0", "shop@2.0"])
+  assert.deepEqual(apps.map((a) => `${a.container}@${a.version}`), ["bun@", "shop@1.0", "shop@2.0"])
+  assert.equal(apps.shift().sdk, true) // a Bun app whose SDK sends only JS CPU: L3 too
   assert.equal(apps[0].netCalls, 10); assert.equal(apps[0].netNs, 300e6); assert.deepEqual(apps[0].nodes, ["n1"])
   // activity over the range for the sparklines, the same totals; live memory from the SDK, by container id
   assert.equal(apps[0].spark.cpuNs.reduce((a, b) => a + b), 2e9); assert.equal(apps[0].spark.netCalls.reduce((a, b) => a + b), 10)
@@ -186,8 +189,8 @@ test("compare: the gate names the function that got slower", async () => {
 
 test("SDK senders, joined to their container", async () => {
   const [, { senders }] = await get("/api/sdk")
-  assert.equal(senders.length, 1)
-  assert.equal(senders[0].container, "shop"); assert.equal(senders[0].db.calls, 4); assert.deepEqual(senders[0].memory, ["inuse_space"])
+  assert.deepEqual(senders.map((s) => s.container), ["bun", "shop"]) // bun: its SDK sends only JS CPU
+  assert.equal(senders[1].db.calls, 4); assert.deepEqual(senders[1].memory, ["inuse_space"]); assert.deepEqual(senders[0].memory, [])
 })
 
 test("hosts: each collector's /status, an unreachable one as an error, and Parca's last data per node", async () => {

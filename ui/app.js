@@ -144,11 +144,11 @@ async function functionPanel(el, { query, calls, fn }) {
 // follow it down, a crumb to go back. Then its load and time per call over the range.
 let fnKind = null // the kind button picked on the app page: { container, k }
 let appSignals = null // [{k, label, color, query, callsQ, verb, unit}] of the app on screen, set by app() and fnPage()
-// a source file worth showing for fn: from a wait profile, never the agent's Go CPU lines, never Go's standard library
+// a source file worth showing for fn: from a wait profile or the Bun SDK's JS CPU, never the agent's Go CPU lines, never Go's standard library
 // for a function outside it (the collector can stick an inlined library frame's file on the caller)
 const stdGo = (f) => /^[a-z0-9_]+(\/[a-z0-9_]+)*\.[^/]*$/.test(f) && !f.startsWith("main.") // net/http.x, database/sql.(*DB).y
 const goroot = (file) => /\/go\/src\/[a-z]/.test(file) && !/\/pkg\/mod\//.test(file)
-const fileOf = (fn, parts) => parts.find((p) => p.sig.k !== "cpu" && p.file && !(goroot(p.file) && !stdGo(fn)))?.file ?? ""
+const fileOf = (fn, parts) => parts.find((p) => (p.sig.k !== "cpu" || p.sig.js) && p.file && !(goroot(p.file) && !stdGo(fn)))?.file ?? ""
 // The steps of a function, one row per function it calls, a column per kind of work, biggest first.
 // link(f): a step's link, or null to drill in place.
 function stepsTable(parts, total, link) {
@@ -534,7 +534,7 @@ const portName = (p) => p === "" ? "gRPC calls (Go, no port)" : PORTS[p] ? `${PO
 // the signals of an app (from /api/app): CPU, then each wait the app can have
 function signalsOf(out) {
   const Q = out.queries, keys = Object.keys(out.waits), counted = out.cpu.some((r) => r.a.calls)
-  return [{ k: "cpu", label: cpuLabel(out), color: "var(--cpu)", query: Q.cpu, callsQ: counted ? Q.calls : null, verb: "running on the CPU", unit: "calls" },
+  return [{ k: "cpu", label: cpuLabel(out), js: !!out.sides.a.jsCpu, color: "var(--cpu)", query: Q.cpu, callsQ: counted ? Q.calls : null, verb: "running on the CPU", unit: "calls" },
     ...SIGNALS.map(([k, , color], i) => ({ k, label: KIND_LABEL[k], color, query: Q[keys[i]], callsQ: Q[keys[i] + " calls"], verb: VERBS[k][0], unit: VERBS[k][1] })).filter((s) => s.query && (!knownTypes || knownTypes.has(s.query.split("{")[0])))]
 }
 const fnHref = (container, version, fn) => href("fn", { container, version, fn })
@@ -644,7 +644,7 @@ async function fnPage(q) {
     table([["Part"], ["Calls", "n"], ["Per call", "n"], ...(runs ? [["Per run", "n"]] : []), ["Measured", "n"], ["Share", "n"]],
       rows.map((r) => `<tr${r.dup ? ' class="muted"' : ""}><td><span class="kind" style="--k:${r.color}"><i></i>${H(r.label)}</span>${r.dup ? ` <span class="small">(the same waits as Network, seen by the SDK; not added)</span>` : ""}</td><td class="n">${r.calls ? `${int(r.calls)} <span class="muted small">${r.unit}</span>` : "—"}</td>
         <td class="n"><b>${r.calls ? perCall(r.ns, r.calls, "nanoseconds") : "—"}</b></td>${runs ? `<td class="n">${amount(r.ns / runs, "nanoseconds")}</td>` : ""}<td class="n">${amount(r.ns, "nanoseconds")}</td><td class="n">${r.dup ? "—" : bar(r.ns, total, pct(r.ns / total), r.color)}</td></tr>`))
-  if (!cpu && waits.length) h += `<p class="small muted">No CPU samples for this function: it hardly runs on the CPU, or the Parca agent cannot name it (.NET managed code).</p>`
+  if (!cpu && waits.length) h += `<p class="small muted">${out.sides.a.jsCpu ? "No JS CPU samples for this function: it hardly runs JavaScript (an async function that only waits), or it runs on a thread the SDK does not sample." : "No CPU samples for this function: it hardly runs on the CPU, or the Parca agent cannot name it (.NET managed code)."}</p>`
   if (lat.length) h += `<h2>How long one call takes</h2><p class="lead">Every call is timed and counted in a bucket (a bucket holds the calls between half its limit and its limit), so p99 is "99 of 100 calls took at most this". Averages hide the slow ones; these do not.</p>` +
     table([["Kind"], ["Calls", "n"], ["p50", "n"], ["p95", "n"], ["p99", "n"], ["Calls by time"]], lat.map((l) => `<tr><td><span class="kind" style="--k:${l.sig.color}"><i></i>${H(l.sig.label)}</span></td><td class="n">${int(l.calls)}</td>
       <td class="n">≤ ${amount(l.p50, "nanoseconds")}</td><td class="n">≤ ${amount(l.p95, "nanoseconds")}</td><td class="n"><b>≤ ${amount(l.p99, "nanoseconds")}</b></td><td>${histo(l)}</td></tr>`))
@@ -666,7 +666,7 @@ async function fnPage(q) {
     callerSrc.f.callers.filter((c) => c.v >= callerSrc.f.total * 0.005).map((c) => {
       const pc = c.calls ? c.v / c.calls : null, slow = pc && cAvg && pc > 1.5 * cAvg
       return `<tr><td class="fn">${c.fn === "(root)" ? '<span class="muted">the thread\'s start</span>' : `<a class="mono" href="${fnHref(container, version, c.fn)}">${H(c.fn)}</a>`}</td><td class="n">${pct(c.v / callerSrc.f.total)}</td><td class="n">${int(c.calls)}</td><td class="n"><b${slow ? ' class="delta bad"' : ""}>${pc ? amount(pc, "nanoseconds") : "—"}</b>${slow ? ` <span class="small delta bad">slower when called from here</span>` : ""}</td></tr>`
-    }), "Nothing calls it in this time range.") + `<p class="small muted">From its ${H(callerSrc.sig.label.toLowerCase())} profile${callerSrc.sig.k !== "cpu" ? `: per call is the time of one ${H(callerSrc.sig.unit === "flushes" ? "flush" : "round trip")} it made when called from there` : ""}.</p>`
+    }), "Nothing calls it in this time range.") + `<p class="small muted">From its ${H(callerSrc.sig.k === "cpu" ? callerSrc.sig.label : callerSrc.sig.label.toLowerCase())} profile${callerSrc.sig.k !== "cpu" ? `: per call is the time of one ${H(callerSrc.sig.unit === "flushes" ? "flush" : "round trip")} it made when called from there` : ""}.</p>`
   // the lines that wait
   if (lines.length) h += `<h2>The lines that wait</h2>` + table([["Line"], ["Spent on"], ["Share", "n"]], lines.sort((a, b) => b.v - a.v).slice(0, 8).map((x) => `<tr><td class="mono">${srcLink(container, file, x.l, `${file.split("/").pop()}:${x.l}`)}</td><td><span class="kind" style="--k:${x.sig.color}"><i></i>${H(x.sig.label)}</span></td><td class="n">${bar(x.v, total, pct(x.v / total), x.sig.color)}</td></tr>`))
   // when it ran

@@ -213,11 +213,12 @@ const api = {
   async apps(q) {
     const r = range(q), by = ["container", "version"], step = `${stepOf(r)}s`, BUCKETS = 40
     const all = await types(), memType = all.find((t) => t.name === "prioby_memory" && t.sampleType === "inuse_space")
-    const asyncType = all.find((t) => t.name === "prioby_async" && t.sampleType === "calls")
-    const [cpu, net, netCalls, fs, fsCalls, mem, sdkCalls] = await Promise.all([
+    const asyncType = all.find((t) => t.name === "prioby_async" && t.sampleType === "calls"), jsCpuType = all.find((t) => t.name === "prioby_cpu")
+    const [cpu, net, netCalls, fs, fsCalls, mem, sdkCalls, jsCpu] = await Promise.all([
       p.series(CPU + "{}", r, [...by, "node", "container_id"], step), p.series(NET[1] + NETSEL, r, by, step), p.series(NET[2] + NETSEL, r, by, step),
       p.series(FSYNC[1] + "{}", r, by, step), p.series(FSYNC[2] + "{}", r, by, step), memType ? p.series(memType.id + "{}", r, ["container_id"], step) : [],
       asyncType ? p.series(asyncType.id + "{}", r, ["container_id"], step) : [],
+      jsCpuType ? p.series(jsCpuType.id + "{}", r, ["container_id"], step) : [],
     ])
     const apps = new Map(), key = (l) => `${l.container}\u0000${l.version ?? ""}`, byId = new Map()
     const bucket = (t) => Math.min(BUCKETS - 1, Math.max(0, Math.floor((t - r[0]) / (r[1] - r[0]) * BUCKETS)))
@@ -235,7 +236,7 @@ const api = {
       for (const s of list) { const a = apps.get(key(s.labels)); if (a) add(a, field, s) }
     // live memory is a snapshot: take each container's latest one, summed over the app's containers
     for (const s of mem) { const a = byId.get(s.labels.container_id), lastV = s.points.at(-1)?.[1]; if (a && lastV != null) { a.memBytes = (a.memBytes ?? 0) + lastV; a.sdk = true } }
-    for (const s of sdkCalls) { const a = byId.get(s.labels.container_id); if (a && s.total) a.sdk = true } // sdk: the app sends SDK data (layer L3)
+    for (const s of [...sdkCalls, ...jsCpu]) { const a = byId.get(s.labels.container_id); if (a && s.total) a.sdk = true } // sdk: the app sends SDK data (layer L3)
     return { from: r[0], to: r[1], buckets: BUCKETS, apps: [...apps.values()].sort((x, y) => x.container.localeCompare(y.container) || x.version.localeCompare(y.version)) }
   },
 
@@ -375,6 +376,7 @@ const api = {
     const want = [
       ...types.filter((t) => t.name === "prioby_async").map((t) => [t.sampleType === "calls" ? "calls" : "wait", typeQuery(t)]),
       ...types.filter((t) => t.name === "prioby_memory").map((t) => [`memory ${t.sampleType}`, typeQuery(t)]),
+      ...types.filter((t) => t.name === "prioby_cpu").map((t) => ["cpu", typeQuery(t)]), // the Bun SDK's JS CPU
     ]
     const [names, ...got] = await Promise.all([p.series(CPU + "{}", r, ["container_id", "container"]), ...want.map(([, t]) => p.series(t + "{}", r, [...by, "kind"]))])
     const container = new Map(names.map((s) => [s.labels.container_id, s.labels.container]))
@@ -384,7 +386,7 @@ const api = {
         const l = s.labels, k = by.map((n) => l[n] ?? "").join("\u0000")
         const row = rows.get(k) ?? { ...Object.fromEntries(by.map((n) => [n, l[n] ?? ""])), container: container.get(l.container_id) ?? "", db: { calls: 0, ns: 0 }, http: { calls: 0, ns: 0 }, memory: [], last: 0 }
         if (what === "calls" || what === "wait") { const kind = row[l.kind] ?? (row[l.kind] = { calls: 0, ns: 0 }); kind[what === "calls" ? "calls" : "ns"] += s.total }
-        else if (!row.memory.includes(what.slice(7))) row.memory.push(what.slice(7))
+        else if (what !== "cpu" && !row.memory.includes(what.slice(7))) row.memory.push(what.slice(7))
         row.last = Math.max(row.last, s.last)
         rows.set(k, row)
       }

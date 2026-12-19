@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { gzipSync } from "node:zlib"
-import { fnTotals, parseProfile, flameTree, neighbours, collect, CPU, JS_CPU } from "./compare.mjs"
+import { fnTotals, parseProfile, flameTree, neighbours, collect, compare, CPU, JS_CPU } from "./compare.mjs"
 
 // minimal protobuf encoder for the test profile
 const varint = (n) => { const b = []; do { let x = n % 128; n = Math.floor(n / 128); if (n) x |= 128; b.push(x) } while (n); return b }
@@ -98,4 +98,9 @@ test("collect: a Bun app's JS CPU from the SDK replaces the agent's per function
     const B = await collect(p, "^app$", null, [0, 1])
     assert.equal(B.side.jsCpu, false); assert.equal(B.queries.cpu, `${CPU}{container=~"^app$"}`); assert.deepEqual(B.cpu.fns, { el0_svc: 100 })
   }
+  // an SDK build against one without: both sides on the agent's CPU, so the rows and the gate compare one measure
+  const [X, Y] = await Promise.all([collect(fake(["parca_agent", "prioby_cpu"], true), "^app$", null, [0, 1]), collect(fake(["parca_agent"], false), "^app$", null, [0, 1])])
+  const mixed = compare(X, Y, { failOver: 20 })
+  assert.equal(mixed.sides.a.jsCpu, false); assert.equal(X.queries.cpu, `${CPU}{container=~"^app$"}`)
+  assert.deepEqual(mixed.cpuTotalNs, { a: 100, b: 100 }); assert.deepEqual(mixed.cpu.map((r) => [r.fn, r.a.share, r.b.share]), [["el0_svc", 1, 1]])
 })
