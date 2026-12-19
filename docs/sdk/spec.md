@@ -7,11 +7,12 @@ Status: **draft for review** (2026-12-16). SDKs for Node, Python, Ruby, Java and
 The eBPF collector (L1) names the function behind a wait when the waiting thread's stack holds that function. It cannot name the function when:
 
 - an **async call** returns before the wait (Node, Bun, Python asyncio callers, Java `CompletableFuture`, .NET `async`), or
-- the data lives **inside the runtime**: heap memory (Java, .NET, Python, Node, Ruby), or call counts of JIT-compiled functions (Metric B2).
+- the data lives **inside the runtime**: heap memory (Java, .NET, Python, Node, Ruby), or call counts of JIT-compiled functions (Metric B2), or
+- the eBPF profiler **cannot name the runtime's CPU**: Bun's JavaScriptCore (the agent has no unwinder for it: its CPU shows as kernel frames and addresses).
 
-An SDK is an opt-in library, loaded with one line, that reports exactly these three things. Nothing else.
+An SDK is an opt-in library, loaded with one line, that reports exactly these four things. Nothing else.
 
-**Must not duplicate the eBPF-only signals** (plan §3.3): fsync timing and counts, wait cause from the kernel stack, DB/network time per port (`prioby_net`), CPU names for native code. An SDK never times a socket or a disk write itself. (The Java SDK times JDBC `execute*` calls, the query as the app called it, not a socket; on Java 17 to 24 it reads JFR's own `jdk.SocketRead` events, kept only when a `java.sql.Statement` `execute*` method is on the stack: the runtime times the read, the SDK attributes it to the query's caller.)
+**Must not duplicate the eBPF-only signals** (plan §3.3): fsync timing and counts, wait cause from the kernel stack, DB/network time per port (`prioby_net`), CPU names for native code. An SDK sends CPU only for a runtime eBPF cannot name (JavaScriptCore, §6). An SDK never times a socket or a disk write itself. (The Java SDK times JDBC `execute*` calls, the query as the app called it, not a socket; on Java 17 to 24 it reads JFR's own `jdk.SocketRead` events, kept only when a `java.sql.Statement` `execute*` method is on the stack: the runtime times the read, the SDK attributes it to the query's caller.)
 
 ## 2. Activation
 
@@ -25,7 +26,7 @@ An SDK is an opt-in library, loaded with one line, that reports exactly these th
 | Ruby | `ruby -rprioby app.rb` |
 | Java | `-javaagent:prioby.jar` |
 | .NET | `DOTNET_STARTUP_HOOKS=/path/Prioby.dll` |
-| Bun | `bun --preload @prioby/sdk app.ts` |
+| Bun | `bun --preload @prioby/sdk app.ts`, or `BUN_OPTIONS="--preload @prioby/sdk"`; with `BUN_JSC_useSamplingProfiler=1` for CPU (§6) |
 
 Package names are placeholders; names and registries are decided in P20.
 
@@ -54,6 +55,7 @@ All new types use `prioby_*` (plan §0). Sample types follow the collector: a va
 |---|---|---|---|
 | `prioby_async` | `async_wait/nanoseconds`, `calls/count` | the **initiating** function's stack, captured when the async call starts | time from start of the call to its completion |
 | `prioby_memory` | per runtime: `alloc_space/bytes` and/or `inuse_space/bytes` | allocation stack | bytes |
+| `prioby_cpu` | `samples/count`, `cpu/nanoseconds` (period `cpu/nanoseconds` 52,632,000) | the sampled JavaScript stack | samples, and samples × the period (Bun only, §6) |
 | `prioby_calls` | `calls/count`; from an SDK also `call_time/nanoseconds` | the function's stack (the function is the leaf) | number of calls (only for functions the user lists, §6); the SDK's `call_time` is the time from the call to its return, or to its promise or coroutine finishing |
 
 ## 5. Labels
@@ -86,7 +88,8 @@ No user-supplied free-form labels in v1 (cardinality). `operation` is derived, n
 | Java | JFR `jdk.ObjectAllocationSample` | `alloc_space` (delta) | allocation rate, not live bytes |
 | .NET | EventPipe GC `AllocationTick` via TraceEvent `TraceLog` | `alloc_space` (delta) | needs two MIT dependencies (a third, Harmony, for call counts); no line numbers |
 
-- **What async each SDK hooks, as built:** Node/Bun `pg`, `mysql2`, `ioredis`, `mongodb`, `fetch`, `http`/`https`, `@grpc/grpc-js` unary; Python `asyncpg`, `psycopg` (async), `aiohttp`, `httpx` (async), `grpcio` unary; Ruby `pg`, `Net::HTTP`; Java `HttpClient.send` (from JFR `jdk.ThreadPark`) and JDBC `Statement.execute*` (Java 25+: every call, wrapped as the class loads with the JDK's `java.lang.classfile`; Java 17 to 24: from JFR `jdk.SocketRead`, reads over 1 ms); .NET none (the collector names .NET async waits).
+- **What async each SDK hooks, as built:** Node/Bun `pg`, `mysql2`, `ioredis`, `mongodb`, `redis` (node-redis), `fetch`, `http`/`https`, `@grpc/grpc-js` unary; Bun also `Bun.sql`, `postgres` (postgres.js), `Bun.redis`; Python `asyncpg`, `psycopg` (async), `aiohttp`, `httpx` (async), `grpcio` unary; Ruby `pg`, `Net::HTTP`; Java `HttpClient.send` (from JFR `jdk.ThreadPark`) and JDBC `Statement.execute*` (Java 25+: every call, wrapped as the class loads with the JDK's `java.lang.classfile`; Java 17 to 24: from JFR `jdk.SocketRead`, reads over 1 ms); .NET none (the collector names .NET async waits).
+- **CPU (Bun only):** the eBPF profiler cannot name JavaScriptCore's JIT code, so the Node SDK under Bun samples the main thread with JavaScriptCore's own sampler (`bun:jsc`) at 19 Hz, Parca's rate, and sends `prioby_cpu` with file and line per frame. `BUN_JSC_useSamplingProfiler=1` keeps inlined functions named; set alone it samples every 1 ms into memory, so the SDK sets the interval and drains it whenever the variable is set. JavaScript time only: native time and Worker threads stay with the agent. No other SDK sends CPU.
 - **Call counts:** opt-in list of function names (`PRIOBY_COUNT=fn1,fn2`), off by default; `prioby_calls` with `calls/count` and `call_time/nanoseconds`, one sample per stack of the counted function (§4). Built in every SDK (2026-12-18): Node, Python 3.12+, Ruby, Java 25+, .NET. Names are trimmed, empty ones dropped; the startup line lists them sorted, as `count NAME NAME` among the hooks. A name is the function's plain name (every function of that name) or `Class.method`; the stack's leaf is the counted function. How each finds a function by name without the module exporting it:
   - **Node:** each of the app's own files (not `node_modules`), CommonJS and ES modules, gets `NAME = timed(NAME)` put at the start of line 1 when it declares `function NAME(` at the start of a line. Declared functions exist before a file's first line runs, so every caller and every route registered with the function gets the timed one. Arrow functions in `const`, methods and nested functions are not reached. Not under Bun.
   - **Python (3.12+):** `sys.monitoring` reports the start of every function once and is switched off for each function whose `co_qualname` (`Repo.save`) or `co_name` (`save`) is not listed; `__main__` and private functions are reached. Python 3.11: not available.
