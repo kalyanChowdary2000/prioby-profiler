@@ -383,7 +383,7 @@ const api = {
     return { routes: Object.values(by).filter((o) => o.requests > 0).sort((a, b) => b.ns - a.ns).slice(0, 30).map((o) => ({ route: o.route, ns: o.ns, requests: o.requests, errors: o.errors, p50: at(o, 0.5), p95: at(o, 0.95), p99: at(o, 0.99) })) }
   },
 
-  // The slowest single calls (prioby_slow: the 5 slowest per process and 10 s window), each with its start, duration,
+  // The slowest single calls (prioby_slow: the slowest per process and 10 s window, 1 by default: the collector's -slow), each with its start, duration,
   // port and kind, and the function it was charged to: the deepest frame matching match (or fn, when given: only the
   // calls whose stack passes through it). One merge per call, for the 40 slowest.
   async slow(q) {
