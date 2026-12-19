@@ -73,12 +73,16 @@ Compare the new `results/fw-*.json` with the last one. Put the run file and what
 - **Check before you claim.** Every path, flag and API you write about must exist in the code. If something does not exist yet, say so.
 - **eBPF C stays GPL-2.0.** Every file in `collector/bpf/` starts with `// SPDX-License-Identifier: GPL-2.0` and declares a GPL-compatible license string (the kernel requires it). Do not copy eBPF C from Parca or the OpenTelemetry profiler: write our own, or use the profiler as a Go dependency.
 - **Patches to the vendored profiler** (`third_party/opentelemetry-ebpf-profiler`) go in as separate commits and keep its licenses. Say in the pull request that you touched it.
-- **Licenses.** Everything else is Apache-2.0 ([LICENSE](LICENSE)). If you add a Go dependency, run `scripts/third-party.sh` to regenerate `licenses/`. Keep the SDKs free of new dependencies (today only the .NET SDK has two, MIT libraries from Microsoft); open an issue first if you need one.
+- **Licenses.** Everything else is Apache-2.0 ([LICENSE](LICENSE)). If you add a Go dependency, run `scripts/third-party.sh` to regenerate `licenses/`. Keep the SDKs free of new dependencies (today only the .NET SDK has three, all MIT: two from Microsoft and Lib.Harmony); open an issue first if you need one.
 - **One change per pull request**, with the reason in the description.
 - **Changelog.** A change users will notice gets a line in [CHANGELOG.md](CHANGELOG.md) under the next version.
 
 ## Releases (maintainers)
 
-Add a `## vX.Y.Z` section to CHANGELOG.md and set the image tags to `vX.Y.Z` in `deploy/compose.yml`, `deploy/kubernetes/prioby.yaml` and `deploy/kubernetes/ui.yaml` (and in the docs: `grep -rn 'prioby:v\|prioby-ui:v\|download/v' README.md docs`). Then push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. `.github/workflows/release.yml` builds and pushes the collector and UI images for amd64 and arm64 to ghcr.io, signs them, publishes the SDKs (each at its own package version) and creates the GitHub release from that CHANGELOG section.
+1. `sh scripts/bump-version.sh X.Y.Z`: writes `VERSION` and every pin: the image tags in `deploy/` and the docs, the release download links, the Helm chart, the page's install commands, and every SDK's package version (the SDKs move with the release).
+2. Rename the CHANGELOG.md section to `## vX.Y.Z — YYYY-MM-DD` (today's date).
+3. Commit, then push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+`.github/workflows/release.yml` first checks that every pin is the tag and the section is dated (it fails otherwise, and publishes nothing), then builds and pushes the collector and UI images for amd64 and arm64 to ghcr.io, signs them, publishes the SDKs and creates the GitHub release from that CHANGELOG section, with the install files, the Helm chart, the collector binaries and SHA256SUMS attached. A tag with a `-` (`v1.2.0-rc1`) is a pre-release: `:latest` does not move. An SDK version already on a registry fails its job (re-runs skip it). Owner steps for registries and GitHub settings: [release-readiness.md](docs/project/release-readiness.md#owner-steps).
 
 By contributing you agree that your contribution is licensed under the license of the files you change, and you follow the [Code of Conduct](CODE_OF_CONDUCT.md).

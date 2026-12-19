@@ -18,7 +18,7 @@ require "set"
 require "zlib"
 
 module Prioby
-  VERSION = "0.1.0"
+  VERSION = "1.1.0"
   TRACE_S = 0.2 # allocation tracing on for this long per flush interval
   HERE = File.expand_path(__dir__)
   @lock = Mutex.new

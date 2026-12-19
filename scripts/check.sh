@@ -21,8 +21,22 @@ ruby_check() {
   fi
 }
 
+compose_flags() { # compose.yml's exact collector command line, given to the image just built: an unknown flag exits 2
+  docker compose -f deploy/compose.yml config --format json |
+    node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0, "utf8")).services.prioby.command.join("\0"))' |
+    xargs -0 sh -c 'docker run --rm prioby:check "$@" -version' sh
+}
+manifests() { # the Kubernetes manifests and the Helm chart's output, against the Kubernetes schemas (fetched from GitHub)
+  docker run --rm -v "$PWD/deploy:/d:ro" ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary /d/kubernetes &&
+    docker run --rm -v "$PWD/deploy/helm:/h:ro" alpine/helm:3.19.0 lint /h/prioby &&
+    t=$(mktemp) && docker run --rm -v "$PWD/deploy/helm:/h:ro" alpine/helm:3.19.0 template prioby /h/prioby -n parca > "$t" &&
+    docker run --rm -i ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary - < "$t"
+  r=$?; rm -f "$t"; return $r
+}
+
 collector() { # go generate (bpf2go) and go test run inside the build stage
-  step "collector image (go generate, go test, go build)" docker build -f collector/Dockerfile -t prioby:check .
+  step "collector image (go generate, go test, go build)" docker build --build-arg VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo dev)" -f collector/Dockerfile -t prioby:check .
+  step "compose.yml's collector flags exist in the image (prioby:check ... -version)" compose_flags
 }
 sdks() {
   step "Node SDK self-check" node sdk/node/index.cjs
@@ -35,7 +49,12 @@ config() {
   step "compose file" docker compose -f deploy/compose.yml config -q
   step "compose file, --profile parca" docker compose -f deploy/compose.yml --profile parca config -q
   step "compose file, built from source" docker compose -f deploy/compose.yml -f deploy/compose.build.yml --profile parca config -q
+  step "compose file, Parca with TLS, token and storage" env PARCA_TOKEN=check docker compose -f deploy/compose.yml -f deploy/compose.parca-secure.yml --profile parca config -q
   step "demo compose file" docker compose -f deploy/demo/compose.yml config -q
+  step "demo-lab compose file" docker compose -f deploy/demo-lab/compose.yml config -q
+  step "version pins and SDK versions match VERSION" sh scripts/bump-version.sh --check
+  step "Kubernetes manifests and Helm chart (kubeconform)" manifests
+  step "Prometheus alert rules (promtool)" docker run --rm --entrypoint promtool -v "$PWD/deploy/prometheus:/p:ro" prom/prometheus:v3.5.0 test rules /p/prioby-alerts.test.yaml
   for f in tools/compare/*.mjs ui/*.mjs scripts/*.mjs tests/e2e/*.mjs lab/tool-matrix/*.mjs; do step "node --check $f" node --check "$f"; done
   for f in ui/*.js; do step "node --check $f (browser module)" sh -c 'node --input-type=module --check < "$1"' sh "$f"; done
   step "compare.mjs pprof decoder test" node --test tools/compare/compare.test.mjs

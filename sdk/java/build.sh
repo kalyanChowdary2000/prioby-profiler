@@ -8,7 +8,7 @@ docker run --rm -v "$PWD:/w" -w /w eclipse-temurin:25-jdk sh -c '
   javac --release 17 -d build/classes src/prioby/Agent.java &&
   javac --release 25 -cp build/classes -d build/classes src/prioby/Jdbc.java &&
   cp LICENSE build/classes/META-INF/LICENSE &&
-  printf "Premain-Class: prioby.Agent\nImplementation-Title: prioby\nImplementation-Version: 0.1.0\n" > build/MANIFEST.MF &&
+  printf "Premain-Class: prioby.Agent\nImplementation-Title: prioby\nImplementation-Version: 1.1.0\n" > build/MANIFEST.MF &&
   jar --create --file build/prioby.jar --manifest build/MANIFEST.MF -C build/classes . &&
   java -cp build/prioby.jar prioby.Agent'
 # the app with the SDK on, on Java 25 (JDBC wrapped, PRIOBY_COUNT) and Java 21 (JDBC from jdk.SocketRead, no counts)
@@ -17,7 +17,7 @@ docker run --rm -v "$PWD:/w" -w /w -e JDK=$jdk eclipse-temurin:$jdk-jdk sh -c '
   export PRIOBY_SDK_ENABLED=1 PRIOBY_SERVER=http://127.0.0.1:1 PRIOBY_FLUSH=0.3 &&
   # forced failures, the app must still run: unreachable server; a JVM without the jdk.jfr module
   java -javaagent:build/prioby.jar -cp build/prioby.jar prioby.Agent 2>build/err1 | grep -q "self-check ok" &&
-  grep -q "^prioby: sdk 0.1.0 on, sending to http://127.0.0.1:1; hooks: HttpClient.send, JDBC; memory: on" build/err1 && grep -q "^prioby: flush: " build/err1 &&
+  grep -q "^prioby: sdk 1.1.0 on, sending to http://127.0.0.1:1; hooks: HttpClient.send, JDBC; memory: on" build/err1 && grep -q "^prioby: flush: " build/err1 &&
   # JDBC: Statements called from loadOrders are timed as kind db under it (Java 25: every call, with its operation)
   PRIOBY_FLUSH=60 java -Dprioby.check.jdbc -javaagent:build/prioby.jar -cp build/prioby.jar prioby.Agent 2>build/err1 | grep -q "jdbc ok" &&
   if [ $JDK = 25 ]; then

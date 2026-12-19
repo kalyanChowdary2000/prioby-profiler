@@ -27,7 +27,7 @@ import tracemalloc
 import urllib.request
 
 __all__ = ["pprof"]
-__version__ = "0.1.0"
+__version__ = "1.1.0"
 
 _inside = contextvars.ContextVar("prioby_inside", default=False)  # set while a recorded call runs: inner calls skipped
 _lock = threading.Lock()

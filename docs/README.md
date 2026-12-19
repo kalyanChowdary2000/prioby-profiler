@@ -10,7 +10,8 @@
 **Install**
 
 - [Install with Docker](install.md): one command, settings, flags, install without Compose
-- [Install on Kubernetes](kubernetes.md)
+- [Install on Kubernetes](kubernetes.md): manifests or the Helm chart
+- [Install without Docker (systemd)](systemd.md)
 - [Add Prioby to a Parca you already run](existing-parca.md)
 - [Upgrade and remove](upgrade.md)
 
@@ -21,6 +22,7 @@
 - [The page's HTTP API](api.md): every endpoint, pprof downloads, Prometheus metrics and an alert rule
 - [SDKs](sdk/README.md): async waits and memory for Node.js, Bun, Python, Ruby, Java, .NET
 - [Troubleshooting](troubleshooting.md)
+- [Alerts on the collector](install.md#alerts)
 
 **Background**
 

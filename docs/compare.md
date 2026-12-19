@@ -101,4 +101,4 @@ Outputs: `result` (`pass`, `slower`, `error`) and `report` (the Markdown file). 
 - Give both sides similar traffic; per-call numbers are fair across different amounts of traffic, totals are not.
 - With time windows, leave at least 10 seconds between them: prioby writes every 10 seconds, and a block that spans both windows counts in both.
 - Live memory (`inuse_space`) is shown as shares, because summing snapshots has no meaning.
-- The Prioby page's **Compare** shows the same tables, and a flame graph of build B colored by the change from A, to see where in the stack a change sits ([ui.md](ui.md#compare)).
+- The Prioby page's **Compare** shows the same tables, and a flame graph of build B colored by the change from A, to see where in the stack a change sits ([ui.md](ui.md#compare-builds)).

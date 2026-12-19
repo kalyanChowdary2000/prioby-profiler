@@ -1,0 +1,38 @@
+# Install into the namespace of Parca's own manifests (parca):
+#   helm install prioby deploy/helm/prioby -n parca
+# Values not set here keep the defaults of deploy/kubernetes/*.yaml.
+
+# Parca server base URL (its gRPC/HTTP port).
+parca: http://parca.parca.svc.cluster.local:7070
+
+image:
+  repository: ghcr.io/kalyanchowdary2000/prioby
+  tag: "" # default: the chart's appVersion
+  pullPolicy: IfNotPresent
+
+# Collector flags after -server; add -lock, -fileio, -runq, -chan, -gc, -in to turn those kinds on (they cost more:
+# docs/numbers.md#overhead). -metrics :9464 is required: the liveness probe and the page read /status there.
+args: ["-fsync", "-net", "-metrics", ":9464"]
+
+# A secret with key "token": sent as PRIOBY_TOKEN to a proxy in front of Parca. Empty: none.
+tokenSecret: ""
+
+# Kept on nodes under memory pressure, like other node agents. Empty: no priority class.
+priorityClassName: system-node-critical
+
+resources:
+  requests: { cpu: 50m, memory: 256Mi }
+  limits: { memory: 512Mi }
+
+ui:
+  enabled: true
+  image:
+    repository: ghcr.io/kalyanchowdary2000/prioby-ui
+    tag: "" # default: the chart's appVersion
+    pullPolicy: IfNotPresent
+  # A secret with keys user, password and token for the page's login (docs/ui.md#login). Empty: no login, so keep the
+  # page on a private network (kubectl port-forward).
+  loginSecret: ""
+  resources:
+    requests: { cpu: 10m, memory: 64Mi }
+    limits: { memory: 256Mi }

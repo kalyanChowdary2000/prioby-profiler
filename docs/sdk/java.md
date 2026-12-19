@@ -30,7 +30,7 @@ CMD ["java", "-jar", "/app/app.jar"]
 Look for this line in the app's log:
 
 ```
-prioby: sdk 0.1.0 on, sending to http://parca:7070; hooks: HttpClient.send, JDBC; memory: on
+prioby: sdk 1.1.0 on, sending to http://parca:7070; hooks: HttpClient.send, JDBC; memory: on
 ```
 
 With `PRIOBY_COUNT` (Java 25+) the hooks end with `, count Repo.save priced`.

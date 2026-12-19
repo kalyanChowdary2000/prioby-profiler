@@ -1,0 +1,62 @@
+# deploy/kubernetes/ui.yaml as a template: keep the two in step.
+{{- if .Values.ui.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: prioby-status
+  namespace: {{ .Release.Namespace }}
+spec:
+  clusterIP: None
+  selector: { app.kubernetes.io/name: prioby }
+  ports: [{ name: metrics, port: 9464 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prioby-ui
+  namespace: {{ .Release.Namespace }}
+  labels: { app.kubernetes.io/name: prioby-ui, app.kubernetes.io/version: {{ .Chart.AppVersion | quote }} }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: prioby-ui }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: prioby-ui }
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: ui
+          image: "{{ .Values.ui.image.repository }}:{{ .Values.ui.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.ui.image.pullPolicy }}
+          env:
+            - { name: PARCA, value: {{ .Values.parca | quote }} }
+            - { name: PRIOBY_STATUS, value: "prioby-status.{{ .Release.Namespace }}.svc.cluster.local:9464" }
+            {{- with .Values.tokenSecret }}
+            - { name: PRIOBY_TOKEN, valueFrom: { secretKeyRef: { name: {{ . }}, key: token } } }
+            {{- end }}
+            {{- with .Values.ui.loginSecret }}
+            - { name: UI_USER, valueFrom: { secretKeyRef: { name: {{ . }}, key: user } } }
+            - { name: UI_PASSWORD, valueFrom: { secretKeyRef: { name: {{ . }}, key: password } } }
+            - { name: UI_TOKEN, valueFrom: { secretKeyRef: { name: {{ . }}, key: token } } }
+            {{- end }}
+          ports: [{ name: http, containerPort: 7171 }]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources: {{ toJson .Values.ui.resources }}
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prioby-ui
+  namespace: {{ .Release.Namespace }}
+spec:
+  selector: { app.kubernetes.io/name: prioby-ui }
+  ports: [{ name: http, port: 7171, targetPort: http }]
+{{- end }}

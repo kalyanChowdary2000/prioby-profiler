@@ -1,6 +1,6 @@
 # Build context: the prioby-profiler repo root. The profiler is the vendored copy in third_party/ (go.mod replace).
 #   docker build -f collector/Dockerfile -t prioby .
-#   docker buildx build --platform linux/arm64,linux/amd64 --build-arg VERSION=v0.1.0 -f collector/Dockerfile .
+#   docker buildx build --platform linux/arm64,linux/amd64 --build-arg VERSION=$(git describe --tags --always --dirty) -f collector/Dockerfile .
 # Go pinned to go.mod (go 1.26.0), the same as parca-agent v0.52.1. The build stage runs on the
 # builder's own arch and cross-compiles (no emulation): bpf2go makes both arches' eBPF objects,
 # tests run natively, then go build for TARGETARCH.
@@ -16,6 +16,11 @@ WORKDIR /src/collector
 RUN go mod download
 COPY collector ./
 RUN go generate ./... && go test ./... && CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags "-X main.version=$VERSION" -o /prioby .
+
+# The static binary alone, for the release assets and hosts without Docker (deploy/systemd):
+#   docker buildx build --target binary --output dist -f collector/Dockerfile .
+FROM scratch AS binary
+COPY --from=build /prioby /prioby
 
 FROM debian:stable-slim@sha256:a64d9dbf633e2a2503afac76be521dc25d9b5765150b30d31a3914d4ae969cab
 ARG VERSION=dev

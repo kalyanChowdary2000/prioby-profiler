@@ -1,0 +1,7 @@
+# TLS and a bearer token in front of Parca, for deploy/compose.parca-secure.yml. HTTP and gRPC (the agent) pass on one port.
+{$PROXY_NAME}:7443 {
+	tls {$PROXY_TLS}
+	@denied not header Authorization "Bearer {$PARCA_TOKEN}"
+	respond @denied 401
+	reverse_proxy h2c://parca:7070
+}

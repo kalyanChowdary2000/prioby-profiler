@@ -38,7 +38,7 @@ import jdk.jfr.consumer.RecordingStream;
  * Java 25, JDBC calls are reads that waited 1 ms or more, so a query answered faster is not seen.
  */
 public final class Agent {
-    static final String VERSION = "0.1.0"; // also in build.sh (jar manifest)
+    static final String VERSION = "1.1.0"; // also in build.sh (jar manifest)
     static final String HTTP_SEND = "jdk.internal.net.http.HttpClientImpl.send";
     static final Object LOCK = new Object();
     static final int OPS_MAX = 50; // operation labels per process (cardinality)

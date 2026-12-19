@@ -1,6 +1,6 @@
 {
   "name": "prioby",
-  "version": "0.1.0",
+  "version": "1.1.0",
   "description": "Prioby SDK for Node: names the function that started an async DB or HTTP call (prioby_async) and live memory, sent to Parca. See docs/sdk/node.md.",
   "main": "index.cjs",
   "files": ["index.cjs", "LICENSE"],

@@ -4,16 +4,16 @@
 
 ## Before you start
 
-- A Linux server with Docker, kernel 5.10 or newer. Check: `ls /sys/kernel/btf/vmlinux` must list a file. Tested: kernel 7.0 on arm64; x86_64 builds but has not been run yet. Kubernetes: [kubernetes.md](kubernetes.md).
-- Nodes whose PIDs are not the kernel's own (kind, k3d, minikube with the Docker driver, Docker in Docker): collector v1.0.0 fails to load its eBPF profiler there; newer collectors translate the PIDs (tested in kind, [kubernetes.md](kubernetes.md#kind)).
+- A Linux server with Docker, kernel 5.10 or newer. Check: `ls /sys/kernel/btf/vmlinux` must list a file. Tested by hand: kernel 7.0 on arm64; in CI the probes load on Ubuntu 22.04 and 24.04, x86_64 and arm64 ([where](support.md#where-it-is-tested)). Kubernetes: [kubernetes.md](kubernetes.md). No Docker: [systemd.md](systemd.md).
+- Nodes whose PIDs are not the kernel's own (kind, k3d, minikube with the Docker driver, Docker in Docker): collector v1.0.0 fails to load its eBPF profiler there; v1.1.0 and later translate the PIDs (tested in kind, [kubernetes.md](kubernetes.md#kind)).
 - The Compose file and its two config files in one folder on that server (the files of a release; or use a copy of this repository):
 
   ```sh
   mkdir prioby && cd prioby
-  for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.0.0/$f; done
+  for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.1.0/$f; done
   ```
 
-  The images `ghcr.io/kalyanchowdary2000/prioby` and `ghcr.io/kalyanchowdary2000/prioby-ui` are pulled; nothing is built. To build from source instead, add `-f deploy/compose.build.yml` ([CONTRIBUTING](../CONTRIBUTING.md)).
+  The images `ghcr.io/kalyanchowdary2000/prioby` and `ghcr.io/kalyanchowdary2000/prioby-ui` are pulled; nothing is built. To build from source instead, add `-f deploy/compose.build.yml` (and `PRIOBY_VERSION=$(git describe --tags --always --dirty)` in front, so the build reports its version; [CONTRIBUTING](../CONTRIBUTING.md)). A copy of the repository between releases names the next release's images: if the pull says `manifest unknown`, that release is not published yet; check out the last release tag, or build from source.
 
 ## Install: one command
 
@@ -31,7 +31,7 @@ docker compose -f deploy/compose.yml --profile parca up -d
 PARCA=10.0.0.5:7070 docker compose -f deploy/compose.yml up -d
 ```
 
-The first run builds the image (a few minutes). This starts three containers on the server:
+The first run pulls the images. This starts three containers on the server:
 
 - **parca-agent**: the stock Parca agent (v0.52.1). It records what uses the CPU and uploads what Parca needs to name compiled code. Already set up with off-CPU recording at 0.1 and the labels the compare script needs (`container`, `container_id`, `version`; `deploy/parca-agent.yaml`). If this server already runs a `parca-agent`, stop it first: one is enough.
 - **prioby**: the collector. It records database, network and disk waits with the function that caused them.
@@ -69,6 +69,8 @@ CPU sampling: 19 Hz, the agent's default, is what we tested most. 100 Hz gives a
 
 ## Install without Compose
 
+Without Docker at all: the static binary and a systemd unit ([systemd.md](systemd.md)).
+
 Run the stock `parca-agent` as Parca documents it, with `--off-cpu-threshold=0.1` and the relabel rules of `deploy/parca-agent.yaml` (`--config-path`). Then:
 
 ```sh
@@ -80,10 +82,10 @@ docker run -d --name prioby --restart unless-stopped \
   -v /sys/fs/cgroup:/sys/fs/cgroup:ro \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -e NODE_NAME=$(hostname) \
-  ghcr.io/kalyanchowdary2000/prioby:v1.0.0 -server http://<parca-host>:7070 -fsync -net
+  ghcr.io/kalyanchowdary2000/prioby:v1.1.0 -server http://<parca-host>:7070 -fsync -net
 ```
 
-If the Parca server runs in Docker on the same host, add `--network <its network>` and use its container name in `-server`. The image is signed; to verify it: `cosign verify ghcr.io/kalyanchowdary2000/prioby:v1.0.0 --certificate-identity-regexp '^https://github.com/kalyanChowdary2000/prioby-profiler/' --certificate-oidc-issuer https://token.actions.githubusercontent.com`.
+If the Parca server runs in Docker on the same host, add `--network <its network>` and use its container name in `-server`. The image is signed; to verify it: `cosign verify ghcr.io/kalyanchowdary2000/prioby:v1.1.0 --certificate-identity-regexp '^https://github.com/kalyanChowdary2000/prioby-profiler/' --certificate-oidc-issuer https://token.actions.githubusercontent.com`.
 
 Check: `docker exec prioby /prioby -check -server http://<parca-host>:7070`, then `docker logs prioby` shows `probe fsync_wait attached` and `probe net_wait attached`, then every 60 s a `frames (...)` line. A frame type whose frames are all unnamed (`total/unnamed` equal), other than `native`, means its runtime is not being walked. Health check (writes one tiny `prioby_ping` profile): `docker exec prioby /prioby -server http://<parca-host>:7070 -ping`.
 
@@ -151,7 +153,22 @@ Parca v0.30.1 has no login: anyone who reaches its port can read every profile a
 
 - **This machine only.** The `--profile parca` server listens on `127.0.0.1` (`PARCA_BIND`); the agent, the collector and the page reach it over the Compose network. From another computer: `ssh -L 7070:localhost:7070 <server>`.
 - **A private network.** Allow its port (7070, HTTP and gRPC on one port) only from the hosts that run the agent and the collector, and from the Prioby page, with your firewall or security groups. On Kubernetes, a NetworkPolicy ([kubernetes.md](kubernetes.md#protect-parca)).
-- **A reverse proxy that checks a token** (nginx, Caddy, Envoy, oauth2-proxy) in front of Parca, with TLS. The senders send `Authorization: Bearer <token>`: the collector, the page and `compare.mjs` with `PRIOBY_TOKEN`; the agent with `--remote-store-bearer-token` (or `PARCA_BEARER_TOKEN`). The agent speaks gRPC, so the proxy must pass HTTP/2 (`grpc_pass` in nginx). Not tested here.
+- **A reverse proxy that checks a token, with TLS**, in front of Parca. `deploy/compose.parca-secure.yml` does this with Caddy on the host that runs the `--profile parca` server, and keeps Parca's data on a volume:
+
+  ```sh
+  PARCA_TOKEN=<a long random token> PROXY_NAME=<this host's DNS name or IP> \
+    docker compose -f deploy/compose.yml -f deploy/compose.parca-secure.yml --profile parca up -d
+  ```
+
+  Parca's own port is then not published; this host's agent, collector and page reach it on the Compose network. Other hosts send to `https://PROXY_NAME:7443` with the token:
+
+  ```sh
+  PARCA_SCHEME=https PARCA=<PROXY_NAME>:7443 PARCA_INSECURE=false PRIOBY_TOKEN=<the token> docker compose -f deploy/compose.yml up -d
+  ```
+
+  `PRIOBY_TOKEN` goes to the collector, the page and the agent (as `PARCA_BEARER_TOKEN`); `compare.mjs` reads it too. The agent's gRPC passes through the same port. TLS: by default Caddy's own CA (`PROXY_TLS=internal`), which senders do not trust yet: copy its root (`docker compose ... cp proxy:/data/caddy/pki/authorities/local/root.crt .`) and give it to the collector and page with `SSL_CERT_FILE`; the agent then needs `--remote-store-insecure-skip-verify`. For several hosts, use a certificate they trust: mount it and set `PROXY_TLS="/certs/cert.pem /certs/key.pem"`.
+
+  Tested 2026-12-19 (Parca v0.30.1, Caddy 2.10.2, the collector over HTTPS with Caddy's root): without the token or with a wrong one, 401 for HTTP and gRPC; with it, the collector's write (`-ping`) and a read of the profile types succeeded and gRPC reached Parca's services; the profile types were still there after Parca restarted. Not tested: an agent sending through the proxy, and a certificate from a public CA.
 
 The Prioby page has its own login (`UI_USER`, `UI_TOKEN`); with it, the page can be reached while Parca stays private.
 
@@ -161,7 +178,13 @@ Parca v0.30.1 has no retention by age. It keeps profiles in memory, `--storage-a
 
 - In the lab (one host: 12 Online Boutique services, the demo store and Parca's own processes, all profiled), with the default 512 MiB, Parca used 1.35 GiB of RAM, and profiles from 11 hours earlier could still be read. The lab was idle for much of those hours, so that is not a measured limit. Give the process about 2.7× `PARCA_MEMORY` of RAM, as there.
 - To keep a working day of a busy host, raise it: `PARCA_MEMORY=4294967296` (4 GiB) is what the tool-matrix lab needed so it lost nothing in a run (`lab/parca/docker-compose.yml`).
-- To keep profiles across restarts and past memory, Parca has `--enable-persistence` (blocks written to the `object_storage` bucket of `parca.yaml`, with `--storage-path`). It has no clean-up by age either; that disk grows until you remove old data. Not tested here.
+- To keep profiles across restarts and past memory, Parca has `--enable-persistence` (blocks written to the `object_storage` bucket of `parca.yaml`, with `--storage-path`); `deploy/compose.parca-secure.yml` turns it on with the WAL, on a Docker volume (profiles survived a Parca restart in the test above). It has no clean-up by age either: that volume grows until you remove old data, so watch its size. How much it holds per day was not measured.
+
+## Alerts
+
+`deploy/prometheus/prioby-alerts.yaml` has four Prometheus rules on the collector's `/metrics` (port 9464 with `-metrics`): a collector that does not answer (`up == 0`), windows waiting because Parca cannot be reached (`prioby_pending_windows`), windows dropped after 30 (`prioby_windows_dropped_total`), and an hour without a write (`prioby_last_write_timestamp_seconds`, normal on an idle host: severity `info`). Scrape each collector as job `prioby`, and load the file under `rule_files`. `deploy/prometheus/prioby-alerts.test.yaml` tests each rule (`promtool test rules`). Compose does not publish port 9464: run Prometheus on the Compose network, or publish it on a private address. On Kubernetes, scrape the pods of `prioby-status` (port `metrics`).
+
+The SDKs have no metrics endpoint: a failed upload is dropped and logged on the app's stderr once a minute ([spec](sdk/spec.md#3-wire-format)). Watch an SDK's data on the page (its sender's last data) or alert on the app's own log.
 
 ## Upload volume per host
 

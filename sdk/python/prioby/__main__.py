@@ -94,7 +94,7 @@ def _self_check():
                "assert tracemalloc.is_tracing(), 'app tracemalloc stopped'\nprint('app ok')")
         r = run(app, fake, PRIOBY_SERVER="http://127.0.0.1:1")
         assert r.returncode == 0 and "app ok" in r.stdout, f"app stopped: {r.returncode} {r.stderr}"
-        assert "prioby: sdk 0.1.0 on, sending to http://127.0.0.1:1; hooks: " in r.stderr and "not hooked" in r.stderr, r.stderr
+        assert "prioby: sdk 1.1.0 on, sending to http://127.0.0.1:1; hooks: " in r.stderr and "not hooked" in r.stderr, r.stderr
 
         # fork: the child starts its own flush thread and sends; token header and labels on every series
         got, raw = [], []
@@ -120,7 +120,7 @@ def _self_check():
         srv.shutdown()
         assert r.returncode == 0, r.stderr
         child = r.stdout.strip()
-        assert got and all(a == "Bearer t0k" and lab["service"] == "check" and lab["sdk_version"] == "0.1.0" for a, lab in got), got[:2]
+        assert got and all(a == "Bearer t0k" and lab["service"] == "check" and lab["sdk_version"] == "1.1.0" for a, lab in got), got[:2]
         assert child in {lab["pid"] for _, lab in got}, f"forked child {child} sent nothing: {[lab['pid'] for _, lab in got]}"
 
         # operation labels (a fake asyncpg) and PRIOBY_COUNT: functions of __main__, a method, one that raises

@@ -12,7 +12,7 @@ docker run --rm -v "$PWD:/w" -w /w mcr.microsoft.com/dotnet/sdk:10.0 sh -c '
   dotnet build /tmp/app -o /tmp/app/out --nologo -v q >/dev/null &&
   export PRIOBY_SDK_ENABLED=1 PRIOBY_SERVER=http://127.0.0.1:1 PRIOBY_FLUSH=0.5 &&
   DOTNET_STARTUP_HOOKS=/w/build/Prioby.dll dotnet /tmp/app/out/app.dll 2>/tmp/err1 | grep -q "app ok" &&
-  grep -q "^prioby: sdk 0.1.0 on, sending to http://127.0.0.1:1; hooks: none (the collector names .NET waits); memory: on" /tmp/err1 &&
+  grep -q "^prioby: sdk 1.1.0 on, sending to http://127.0.0.1:1; hooks: none (the collector names .NET waits); memory: on" /tmp/err1 &&
   grep -q "^prioby: writeraw: " /tmp/err1 &&
   mkdir /tmp/alone && cp build/Prioby.dll /tmp/alone/ &&
   DOTNET_STARTUP_HOOKS=/tmp/alone/Prioby.dll dotnet /tmp/app/out/app.dll 2>/tmp/err2 | grep -q "app ok" &&

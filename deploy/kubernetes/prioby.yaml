@@ -48,10 +48,11 @@ spec:
       serviceAccountName: prioby
       hostPID: true # sees every process on the node, like the agent
       tolerations: [{ operator: Exists }] # every node, control plane included
+      priorityClassName: system-node-critical # kept on nodes under memory pressure, like other node agents
       containers:
         - name: prioby
-          image: ghcr.io/kalyanchowdary2000/prioby:v1.0.0
-          # Add -lock, -fileio, -runq, -chan, -gc, -in (lock waits, file reads and writes, CPU run-queue delay, Go channel waits and GC pauses, incoming HTTP requests; newer than v1.0.0)
+          image: ghcr.io/kalyanchowdary2000/prioby:v1.1.0
+          # Add -lock, -fileio, -runq, -chan, -gc, -in (lock waits, file reads and writes, CPU run-queue delay, Go channel waits and GC pauses, incoming HTTP requests; v1.1.0 and later)
           # to turn them on; off by default, they cost more (docs/numbers.md#overhead)
           args: ["-server", "http://parca.parca.svc.cluster.local:7070", "-fsync", "-net", "-metrics", ":9464"]
           env:
@@ -70,11 +71,14 @@ spec:
           volumeMounts:
             - { name: debugfs, mountPath: /sys/kernel/debug }
             - { name: cgroup, mountPath: /sys/fs/cgroup, readOnly: true }
-          livenessProbe: # writes one tiny profile: proves the write path to Parca
-            exec: { command: [/prioby, -server, "http://parca.parca.svc.cluster.local:7070", -ping] }
+          # The process answers on its own port. Not a Parca write: a Parca outage must not restart every collector and
+          # lose the windows they keep to resend (docs/install.md). The write path shows on the page's Health tab and in
+          # /metrics (deploy/prometheus/prioby-alerts.yaml).
+          livenessProbe:
+            httpGet: { path: /status, port: metrics }
             initialDelaySeconds: 30
-            periodSeconds: 300
-            timeoutSeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 5
       volumes:
         - { name: debugfs, hostPath: { path: /sys/kernel/debug } }
         - { name: cgroup, hostPath: { path: /sys/fs/cgroup } }
