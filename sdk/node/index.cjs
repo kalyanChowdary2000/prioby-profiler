@@ -1,7 +1,7 @@
 'use strict'
 // Prioby SDK for Node (docs/sdk/spec.md).
 // Load with `node --require @prioby/sdk app.js`, or `bun --preload @prioby/sdk app.ts` (no memory under Bun). Does nothing unless PRIOBY_SDK_ENABLED=1.
-// Reports prioby_async: for each async DB (pg, mysql2, ioredis, node-redis, mongodb; under Bun also Bun.sql, postgres.js,
+// Reports prioby_async: for each async DB (pg, mysql2, ioredis, node-redis 5, mongodb; under Bun also Bun.sql, postgres.js,
 // Bun.redis), HTTP (fetch, http/https.request) or unary gRPC (@grpc/grpc-js) call, the stack of the function that STARTED
 // it and the time until it completed, sent to Parca's WriteRaw like the collector does. DB calls also carry a bounded
 // `operation` label ("SELECT orders", "GET", "orders.find").
@@ -15,11 +15,12 @@ const OPS_MAX = 50 // operation labels per process (cardinality)
 const JSC_US = 52632 // Bun: JSC sampler interval, 19 Hz like Parca's agent
 // any value but 0 or false turns it on (Bun 1.3.14); without it FTL-inlined functions are credited to their caller
 const jscSampling = !!process.versions.bun && !/^(0|false)?$/i.test(process.env.BUN_JSC_useSamplingProfiler || '')
+let warned = 0 // before start(): its hooks may warn
+// the variable starts JSC's sampler at 1 ms and its traces pile up unread: profile() stops it
+const stopJsc = () => { try { require('bun:jsc').profile(() => {}, JSC_US) } catch (e) { console.error(`prioby: JSC sampler not stopped: ${e?.message}`) } }
 if (process.env.PRIOBY_SDK_ENABLED === '1') {
-  try { start() } catch (e) { console.error(`prioby: not started: ${e?.message}`) }
-} else if (jscSampling) { // the variable starts JSC's sampler at 1 ms and its traces pile up unread: profile() stops it
-  try { require('bun:jsc').profile(() => {}, JSC_US) } catch (e) { console.error(`prioby: JSC sampler not stopped: ${e?.message}`) }
-}
+  try { start() } catch (e) { console.error(`prioby: not started: ${e?.message}`); if (process.versions.bun) stopJsc() }
+} else if (jscSampling) stopJsc()
 
 function start() {
   const { AsyncLocalStorage } = require('node:async_hooks')
@@ -77,7 +78,12 @@ function start() {
       let r
       try { r = inside.run(true, () => fn.apply(this, args)) } catch (e) { done(); throw e }
       // an emitter (mysql2 or pg query without a callback) ends with 'end'; mysql2's has a then() that throws
-      if (cb < 0 && r) typeof r.once === 'function' ? r.once('end', done) : typeof r.then === 'function' && r.then(done, done)
+      if (cb < 0 && r) {
+        if (typeof r.once === 'function') r.once('end', done)
+        // a new promise, not a handler on the app's: a rejection the app does not handle stays unhandled
+        else if (r instanceof Promise) return r.then((v) => { done(); return v }, (e) => { done(); throw e })
+        else if (typeof r.then === 'function') r.then(done, done)
+      }
       return r
     }
   }
@@ -124,7 +130,9 @@ function start() {
       C.prototype.sendCommand = function (command, ...rest) {
         if (!command || typeof command !== 'object' || sent.has(command)) return send.call(this, command, ...rest)
         sent.add(command)
-        return timed.call(this, command, ...rest)
+        const p = timed.call(this, command, ...rest)
+        if (typeof command.callback === 'function') p?.catch?.(() => {}) // the error goes to the app's callback, which ioredis handles
+        return p
       }
     }
     hooks.push('ioredis')
@@ -179,7 +187,8 @@ function start() {
         const op = operation(sqlOf, [Array.isArray(strs) ? strs.join('?') : strs])
         const t0 = process.hrtime.bigint()
         const done = () => add('db', frames, t0, op)
-        return then.call(this, (v) => { done(); return ok ? ok(v) : v }, (e) => { done(); if (no) return no(e); throw e })
+        // only the handlers the app passed: a rejection it does not handle stays unhandled (and untimed)
+        return then.call(this, typeof ok === 'function' ? (v) => { done(); return ok(v) } : ok, typeof no === 'function' ? (e) => { done(); return no(e) } : no)
       }
       hooks.push(label)
     }
@@ -211,11 +220,13 @@ function start() {
       hooks.push('Bun.redis')
     } catch (e) { warn(`Bun.redis: ${e?.message}`) }
   }
-  try { // node-redis 4.6+/5: every command goes through sendCommand(args)
+  try { // node-redis 5: every command goes through sendCommand(args); 4 sends through a private method (commandsExecutor): not hooked
     const C = require(require.resolve('@redis/client', { paths: [path.dirname(resolve('redis'))] }))
     let P = C.createClient({}); while (P && !Object.hasOwn(P, 'sendCommand')) P = Object.getPrototypeOf(P)
-    P.sendCommand = wrap('db', P.sendCommand, (a) => String(a[0]?.[0] ?? '').toUpperCase())
-    hooks.push('redis')
+    if (!P.commandsExecutor) {
+      P.sendCommand = wrap('db', P.sendCommand, (a) => String(a[0]?.[0] ?? '').toUpperCase())
+      hooks.push('redis')
+    }
   } catch { /* app does not use node-redis */ }
   if (origFetch) { globalThis.fetch = wrap('http', origFetch); hooks.push('fetch') } // undici: does not go through http.request
   for (const name of ['http', 'https']) {
@@ -332,8 +343,7 @@ function start() {
     const cells = new Map()
     try {
       for (const t of jsc ? jsc.samplingProfilerStackTraces().traces : []) {
-        const frames = t.frames.filter((f) => f.sourceURL !== __filename && f.name !== 'samplingProfilerStackTraces') // leaf first
-          .map((f) => ({ fn: f.name || (f.sourceURL ? '<anonymous>' : '(native)'), file: f.sourceURL || '', line: f.line >= 0xffffffff ? 0 : f.line }))
+        const frames = appFrames(t.frames).map((f) => ({ fn: f.name || (f.sourceURL ? '<anonymous>' : '(native)'), file: f.sourceURL || '', line: f.line >= 0xffffffff ? 0 : f.line }))
         if (!frames.length) continue
         const k = frames.map((f) => `${f.fn}|${f.file}|${f.line}`).join('\n')
         const c = cells.get(k) || cells.set(k, { frames, values: [0, 0] }).get(k)
@@ -367,6 +377,18 @@ function start() {
   }
 }
 
+// prioby_cpu: a JSC trace (leaf first) without the SDK's own work, which is not the app's CPU
+function appFrames(fr) {
+  const sdk = (f) => f.sourceURL === __filename
+  if (!fr.length || sdk(fr.at(-1))) return [] // the SDK's timers and callbacks (flush, a call's end)
+  // at the leaf, only builtins below an SDK frame (captureStackTrace, hrtime) are the SDK's own work: dropped up to the
+  // outermost SDK frame around them. A call the SDK runs for the app (fetch, a query) has AsyncLocalStorage.run below it.
+  let i = fr.findIndex(sdk)
+  if (fr.slice(0, Math.max(i, 0)).some((f) => f.sourceURL)) i = -1
+  for (let k = i + 1; i >= 0 && k < fr.length && (sdk(fr[k]) || !fr[k].sourceURL); k++) if (sdk(fr[k])) i = k
+  return fr.slice(i + 1).filter((f) => !sdk(f) && f.sourceURL !== 'node:async_hooks')
+}
+
 function sqlOf(args) { return sqlOp(args[0]) }
 
 // "SELECT orders": the statement's first word and the table after FROM, INTO or UPDATE. No values: no data leaves.
@@ -392,7 +414,6 @@ function countSrc(src, file, names) {
 }
 
 function read(p) { try { return require('node:fs').readFileSync(p, 'utf8') } catch { return '' } }
-let warned = 0
 function warn(m) { if (Date.now() - warned > 60000) { warned = Date.now(); console.error(`prioby: ${m}`) } }
 
 // --- minimal pprof (profile.proto) encoder: the fields the collector writes ---
@@ -438,6 +459,7 @@ if (require.main === module && process.versions.bun) { // self-check under Bun: 
   fs.writeFileSync(path.join(dir, 'app.cjs'), `const got = []
     const srv = Bun.serve({ port: 0, async fetch(q) { got.push(...(await q.json()).series); return new Response('') } })
     process.env.PRIOBY_SERVER = 'http://127.0.0.1:' + srv.port
+    if (process.env.NOREDIS) Bun.RedisClient = undefined // a hook that fails at start must not stop the others
     require(${JSON.stringify(__filename)})
     function busyLoop() { let x = 0; for (let i = 0; i < 1e5; i++) x += Math.sqrt(i); return x }
     for (const end = Date.now() + 1000; Date.now() < end;) busyLoop()
@@ -445,10 +467,11 @@ if (require.main === module && process.versions.bun) { // self-check under Bun: 
     setTimeout(() => { console.log(JSON.stringify(got)); srv.stop(true) }, 800)`)
   const run = (env) => require('node:child_process').spawnSync(process.execPath, ['app.cjs'], { cwd: dir, encoding: 'utf8',
     env: { ...process.env, PRIOBY_FLUSH: '0.3', BUN_JSC_useSamplingProfiler: '1', ...env } })
-  const r = run({ PRIOBY_SDK_ENABLED: '1' }), off = run({ PRIOBY_SDK_ENABLED: '0' })
+  const r = run({ PRIOBY_SDK_ENABLED: '1' }), off = run({ PRIOBY_SDK_ENABLED: '0' }), noRedis = run({ PRIOBY_SDK_ENABLED: '1', NOREDIS: '1' })
   fs.rmSync(dir, { recursive: true })
   assert.ok(r.status === 0, `app stopped: ${r.status} ${r.stderr}`)
   assert.match(r.stderr, /hooks: Bun.sql, Bun.redis, fetch, http, https;/)
+  assert.match(noRedis.stderr, /prioby: Bun.redis: .*\n[^]*hooks: Bun.sql, fetch, http, https;/, noRedis.stderr)
   assert.doesNotMatch(r.stderr, /is not set/)
   const cpu = JSON.parse(r.stdout).filter((s) => s.labels.labels.some((l) => l.name === '__name__' && l.value === 'prioby_cpu'))
   const prof = Buffer.concat(cpu.map((s) => require('node:zlib').gunzipSync(Buffer.from(s.samples[0].rawProfile, 'base64'))))
@@ -458,6 +481,13 @@ if (require.main === module && process.versions.bun) { // self-check under Bun: 
 } else if (require.main === module) { // self-check: node sdk/node/index.cjs
   const assert = require('node:assert')
   const o = []; varint(300, o); assert.deepStrictEqual(o, [0xac, 0x02])
+  const jf = (s) => s.split(' < ').map((x) => { const [name, u] = x.split('@'); return { name, sourceURL: u === 'sdk' ? __filename : u } }) // JSC frames, leaf first
+  const af = (s) => appFrames(jf(s)).map((f) => f.name).join(' < ')
+  assert.strictEqual(af('fetch < run@node:async_hooks < prioby@sdk < pay@a.ts < (module)@a.ts'), 'fetch < pay < (module)')
+  assert.strictEqual(af('getFileName < @sdk < filter < capture@sdk < prioby@sdk < map < pay@a.ts'), 'map < pay')
+  assert.strictEqual(af('bigint < prioby@sdk < pay@a.ts'), 'pay')
+  assert.strictEqual(af('captureStackTrace < capture@sdk < prioby@sdk < cb@a.ts < run@node:async_hooks < @sdk < emit@node:events'), 'cb < emit')
+  assert.strictEqual(af('join < add@sdk < done@sdk < @sdk'), '')
   const p = pprof({ types: [['async_wait', 'nanoseconds'], ['calls', 'count']], period: ['calls', 'count'], cells: [{ frames: [{ fn: 'listProducts', file: 'a.ts', line: 3 }], values: [5e6, 2] }], startMs: 1000, durMs: 10000 })
   assert.ok(Buffer.from(p).includes(Buffer.from('listProducts')) && Buffer.from(p).includes(Buffer.from('async_wait')))
   // forced failures: unreachable server, a `pg` that throws on load, stack capture that throws. The app must run to the end.
@@ -467,6 +497,8 @@ if (require.main === module && process.versions.bun) { // self-check under Bun: 
   fs.writeFileSync(path.join(dir, 'node_modules', 'pg', 'index.js'), 'throw new Error("broken pg")')
   const app = `
     const limit = Error.stackTraceLimit
+    process.on('unhandledRejection', () => console.log('unhandled kept')) // the hooks must not handle the app's rejections
+    fetch('http://127.0.0.1:1/')
     const srv = require('node:http').createServer((q, s) => s.end('ok')).listen(0, async () => {
       await new Promise((ok) => require('node:http').get({ port: srv.address().port }, (r) => { r.resume(); r.on('end', ok) }))
       await fetch('http://127.0.0.1:1/').catch(() => {})
@@ -480,6 +512,7 @@ if (require.main === module && process.versions.bun) { // self-check under Bun: 
     env: { ...process.env, PRIOBY_SDK_ENABLED: '1', PRIOBY_SERVER: 'http://127.0.0.1:1', PRIOBY_FLUSH: '0.3' } })
   fs.rmSync(dir, { recursive: true })
   assert.ok(r.status === 0 && r.stdout.includes('app ok'), `app stopped: ${r.status} ${r.stderr}`)
+  assert.ok(r.stdout.includes('unhandled kept'), 'an unhandled fetch rejection was swallowed')
   assert.match(r.stderr, /^prioby: sdk 0\.1\.0 on, sending to http:\/\/127\.0\.0\.1:1; hooks: fetch, http, https; memory: on$/m)
   assert.match(r.stderr, /prioby: writeraw: /)
 
