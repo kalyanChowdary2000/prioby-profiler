@@ -20,9 +20,22 @@ docker compose -f deploy/compose.yml logs --tail 50 prioby
 | `FAIL  CAP_… ` | a capability is missing | the six `cap_add` entries of `deploy/compose.yml` ([SECURITY.md](../SECURITY.md)) |
 | `load tracer: … system analysis request was not handled` | the node's PIDs are nested (kind, k3d, minikube with Docker, Docker in Docker) | run on a real host or VM; the stock Parca agent fails there too |
 | `write: … connection refused` or `no such host` | Parca cannot be reached | check `PARCA`; from the prioby container, the server must be reachable at that address. prioby keeps 5 minutes of data and sends it once Parca is back |
-| `write: … 401` / `403` | a proxy in front of Parca wants a token | set `PRIOBY_TOKEN` |
+| `write: … 401` / `403` … `window dropped` | a proxy in front of Parca wants a token (or another one) | set `PRIOBY_TOKEN`. A window rejected with a 4xx (other than 408, 429) is dropped and counted, not retried |
+| `probe lock_wait: skipped: …`, `probe runq_wait: skipped: …` (any `skipped`) | that probe cannot load on this host; the others run | `-check`: `warn  kernel 5.15+ (for -lock)`, `warn  kernel 6.4+ (for -runq)` or `warn  tracefs kprobe_events writable` names the cause. The last one: an AppArmor or SELinux profile, or a read-only `/sys/kernel/debug`, blocks the return probes of `-lock`, `-fileio` and `-in` (untested hosts: [support](support.md)) |
+| `no probe could load (see above): running with nothing to write` | every probe asked for failed; prioby stays up (a restart would fail the same way) | the `skipped` lines above it say why |
+| `warn  agent's node label: …` (`-check`) | the agent and the collector write different `node` labels | set the same `NODE_NAME` for both (`deploy/compose.yml` does) |
 | `-server …: want a URL`, `-flush …`, `-calls …` | a flag is wrong (exit code 2) | fix the flag; `prioby -h` lists them |
 | `tracer stopped: unrecoverable error` | the eBPF tracer failed while running (exit code 1) | the container restarts; if it repeats, open an issue with the log |
+
+## CPU stops for a few minutes after the collector is redeployed
+
+Seen in the lab (Docker Desktop, parca-agent v0.52.1, 2026-12-18): after each collector redeploy, the agent sent no CPU data for 4 to 10 minutes, and the page showed apps as "Idle · last data N min ago". Waits from the collector kept arriving. Restarting the agent ended it at once:
+
+```sh
+docker compose -f deploy/compose.yml restart parca-agent     # Kubernetes: kubectl -n parca rollout restart ds/parca-agent
+```
+
+The cause is not known; it was not reproduced on a host of its own. What the collector does at start does not touch the agent: it loads its own copy of the eBPF profiler (its own maps, no CPU sampling), attaches its own kprobes, and removes only the tracefs probes of earlier prioby runs (group `prioby_*`, with `-lock`, `-fileio` or `-in`). The agent does see a new process with a new build ID on every collector build and uploads its debug info to Parca (prioby is a Go binary of tens of MB). If you see this, attach the agent's log from those minutes (`docker compose logs parca-agent --since 10m`) to an issue.
 
 ## Nothing appears on the Prioby page
 

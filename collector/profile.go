@@ -151,6 +151,7 @@ func (a *agg) addW(k seriesKey, fs []frame, value int64, claimNs, claimN float64
 // so a caller needs no /proc read per event.
 func (a *agg) addRest(k seriesKey, ns, n int64) {
 	k = restKey(k)
+	procs.warm(uint32(k.PID))
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	c := a.rest[k]
@@ -204,7 +205,7 @@ func share(data map[seriesKey]map[string]*cell, rest map[seriesKey]*cell) {
 	for rk, r := range rest {
 		cs := by[rk]
 		if len(cs) == 0 {
-			k := procKey(uint32(rk.PID))
+			k := procs.key(uint32(rk.PID))
 			rk.Comm, rk.Container = k.Comm, k.Container
 			c := cellOf(data, rk, notUnwound)
 			c.value += r.value
@@ -349,8 +350,9 @@ func (a *agg) flush(start time.Time, dur time.Duration) []series {
 	return out
 }
 
-// slowest keeps the n slowest network calls of each process in the window, each written as its own
-// prioby_slow series (labels start, duration, dport, phase, proto, reply) with its stack.
+// slowest keeps the n slowest network calls of each process in the window (-slow, default 1), each written as its
+// own prioby_slow series (labels start, duration, dport, phase, proto, reply) with its stack: n new Parca series
+// per process and window, so n stays small. 0: none.
 type slowest struct {
 	mu sync.Mutex
 	n  int
@@ -366,6 +368,12 @@ func newSlowest(n int) *slowest { return &slowest{n: n, by: map[int64][]slowCall
 
 // add offers a call (k.Start and k.Dur set); it is kept if it is among the n slowest of its process.
 func (s *slowest) add(k seriesKey, fs []frame) {
+	if s.n == 0 {
+		return
+	}
+	if k.Comm == "" {
+		procs.warm(uint32(k.PID))
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	l := s.by[k.PID]
@@ -393,7 +401,7 @@ func (s *slowest) flush(start time.Time, dur time.Duration) []series {
 	for _, l := range by {
 		for _, c := range l {
 			if c.k.Comm == "" { // a call not unwound (netCall): its process named here, not per event
-				k := procKey(uint32(c.k.PID))
+				k := procs.key(uint32(c.k.PID))
 				c.k.Comm, c.k.Container = k.Comm, k.Container
 			}
 			a.add(c.k, c.fs, int64(c.k.Dur))

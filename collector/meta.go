@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,7 +20,8 @@ import (
 // deploy/kubernetes/parca-agent.yaml give the stock agent's profiles, so one filter
 // (container="shop", version="1.4.2") selects both in Parca and in compare.
 //   Docker:     container, version (OCI label org.opencontainers.image.version)
-//   Kubernetes: namespace, pod, container, version (pod label app.kubernetes.io/version)
+//   Kubernetes: namespace, pod, container, container_image, version (pod label app.kubernetes.io/version),
+//               every pod label (sanitized like Prometheus' labelmap), region and zone (the node's topology labels)
 
 // metaSource gives the labels of every container it knows, by container ID.
 type metaSource interface {
@@ -103,6 +105,7 @@ type kubeSource struct {
 	c         *http.Client
 	api, node string
 	tokenFile string
+	topo      map[string]string // region and zone of this node; nil until read
 }
 
 const saDir = "/var/run/secrets/kubernetes.io/serviceaccount/"
@@ -132,6 +135,9 @@ func (k *kubeSource) list(ctx context.Context) (map[string]map[string]string, er
 				Name, Namespace string
 				Labels          map[string]string
 			}
+			Spec struct {
+				Containers, InitContainers []struct{ Name, Image string }
+			}
 			Status struct {
 				ContainerStatuses     []kubeStatus
 				InitContainerStatuses []kubeStatus
@@ -142,14 +148,28 @@ func (k *kubeSource) list(ctx context.Context) (map[string]map[string]string, er
 	if err := getJSON(ctx, k.c, u, strings.TrimSpace(string(tok)), &pods); err != nil {
 		return nil, fmt.Errorf("kubernetes: %w", err)
 	}
+	if k.topo == nil {
+		k.topo = k.nodeTopology(ctx, strings.TrimSpace(string(tok)))
+	}
 	out := map[string]map[string]string{}
 	for _, p := range pods.Items {
+		images := map[string]string{}
+		for _, c := range append(p.Spec.Containers, p.Spec.InitContainers...) {
+			images[c.Name] = c.Image
+		}
 		for _, s := range append(p.Status.ContainerStatuses, p.Status.InitContainerStatuses...) {
 			_, id, ok := strings.Cut(s.ContainerID, "://") // containerd://<id>, cri-o://<id>, docker://<id>
 			if !ok {
 				continue
 			}
-			l := map[string]string{"namespace": p.Metadata.Namespace, "pod": p.Metadata.Name, "container": s.Name}
+			l := podLabels(p.Metadata.Labels)
+			for n, v := range k.topo {
+				l[n] = v
+			}
+			l["namespace"], l["pod"], l["container"] = p.Metadata.Namespace, p.Metadata.Name, s.Name
+			if v := images[s.Name]; v != "" {
+				l["container_image"] = v
+			}
 			if v := p.Metadata.Labels["app.kubernetes.io/version"]; v != "" {
 				l["version"] = v
 			}
@@ -157,6 +177,45 @@ func (k *kubeSource) list(ctx context.Context) (map[string]map[string]string, er
 		}
 	}
 	return out, nil
+}
+
+// dropPodLabels: the agent's labeldrop (deploy/kubernetes/parca-agent-config.yaml), per-pod values that only split series.
+var dropPodLabels = []string{"apps_kubernetes_io_pod_index", "controller_revision_hash", "statefulset_kubernetes_io_pod_name", "pod_template_hash"}
+
+// podLabels: the pod's labels as the agent's labelmap names them: every character not [A-Za-z0-9_] becomes _.
+func podLabels(in map[string]string) map[string]string {
+	out := map[string]string{}
+	for n, v := range in {
+		n = strings.Map(func(r rune) rune {
+			if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' {
+				return r
+			}
+			return '_'
+		}, n)
+		if v != "" && !slices.Contains(dropPodLabels, n) {
+			out[n] = v
+		}
+	}
+	return out
+}
+
+// nodeTopology: region and zone from this node's labels (needs get on nodes: deploy/kubernetes/prioby.yaml).
+// Read once; on an error (an older ClusterRole without nodes) it logs and leaves them out.
+func (k *kubeSource) nodeTopology(ctx context.Context, tok string) map[string]string {
+	var n struct {
+		Metadata struct{ Labels map[string]string }
+	}
+	if err := getJSON(ctx, k.c, k.api+"/api/v1/nodes/"+url.PathEscape(k.node), tok, &n); err != nil {
+		logf("container labels: no region and zone labels: %v", err)
+		return map[string]string{}
+	}
+	out := map[string]string{}
+	for _, l := range []string{"region", "zone"} {
+		if v := n.Metadata.Labels["topology.kubernetes.io/"+l]; v != "" {
+			out[l] = v
+		}
+	}
+	return out
 }
 
 type kubeStatus struct{ Name, ContainerID string }
@@ -214,14 +273,18 @@ func newMeta(mode, node string) (*metaCache, string, error) {
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
-// addLabels puts the node and container labels on every series.
+// addLabels puts the node, collector version and container labels on every series. A container label never
+// replaces one of the series' own (a pod label named status or port, say).
 func addLabels(ctx context.Context, ss []series, node string, mc *metaCache) {
 	for _, s := range ss {
 		if node != "" {
 			s.labels["node"] = node
 		}
+		s.labels["prioby_version"] = version // what a stack means can change between collector versions
 		for k, v := range mc.labels(ctx, s.labels["container_id"]) {
-			s.labels[k] = v
+			if _, ok := s.labels[k]; !ok {
+				s.labels[k] = v
+			}
 		}
 	}
 }

@@ -231,6 +231,9 @@ func run() int {
 	doFileio := flag.Bool("fileio", false, "time reads and writes of regular files per stack (profile prioby_fileio, label op)")
 	doRunq := flag.Bool("runq", false, "time CPU run-queue delay, waits to run after a wakeup or a preemption (the kernel's schedstat run_delay), per stack (profile prioby_runq)")
 	doIn := flag.Bool("in", false, "time incoming HTTP/1.x requests on server sockets, from the request's first bytes read to its last response write, per route, status class and listening port, under the stack that wrote the response (profile prioby_in); HTTPS, HTTP/2 and gRPC servers are not seen")
+	slowN := flag.Int("slow", 1, "slowest network calls kept per process and flush window, each written as its own prioby_slow series with labels start and duration (0 = off)")
+	tlsCert := flag.String("tls-cert", "", "client certificate (PEM) for a Parca server or proxy that wants mutual TLS; with -tls-key. CA certificates: the system's, or SSL_CERT_FILE")
+	tlsKey := flag.String("tls-key", "", "the private key (PEM) of -tls-cert")
 	callNames := flag.String("calls", "", "count calls of these native functions, comma-separated, named as Parca shows them (e.g. main.scoreOrders, score_orders); uprobes, kernel >= 6.6 (profile prioby_calls)")
 	every := flag.Duration("flush", 10*time.Second, "how often profiles are written to Parca")
 	node := flag.String("node", defaultNode(), "node label on every profile (default: env NODE_NAME, else the host name)")
@@ -246,6 +249,14 @@ func run() int {
 	}
 	calls, err := validate(*server, *callNames, *every)
 	if err != nil {
+		logf("%v", err)
+		return 2
+	}
+	if *slowN < 0 {
+		logf("-slow %d: want 0 or more", *slowN)
+		return 2
+	}
+	if err := useClientCert(*tlsCert, *tlsKey); err != nil {
 		logf("%v", err)
 		return 2
 	}
@@ -273,8 +284,9 @@ func run() int {
 		say := func(l string) { fmt.Println(l) }
 		say("prioby " + version)
 		good := report(hostChecks(h, len(calls) > 0), say)
-		if err := pingServer(); err != nil {
-			say("FAIL  Parca server " + *server + ": " + err.Error())
+		pingErr := pingServer()
+		if pingErr != nil {
+			say("FAIL  Parca server " + *server + ": " + pingErr.Error())
 			good = false
 		} else {
 			say("ok    Parca server " + *server)
@@ -294,6 +306,12 @@ func run() int {
 			}
 		}
 		say("info  node label: " + *node)
+		if pingErr == nil {
+			nctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			an, err := agentNodes(nctx, *server, token)
+			cancel()
+			say(nodeLine(*node, an, err))
+		}
 		if !good {
 			return 1
 		}
@@ -322,12 +340,9 @@ func run() int {
 	}
 	logf("prioby %s: node %q, container labels %s", version, *node, how)
 
-	r := &traceReporter{fs: newAgg("prioby_fsync", "fsync_wait", "nanoseconds"), net: newAgg("prioby_net", "net_wait", "nanoseconds"), slow: newSlowest(5), j: newJoiner(), fr: newFrameStats(), waits: map[string]*waitProbe{}, in: newAgg("prioby_in", "request_time", "nanoseconds"), inj: newJoiner(), routes: newRoutes()}
+	r := &traceReporter{fs: newAgg("prioby_fsync", "fsync_wait", "nanoseconds"), net: newAgg("prioby_net", "net_wait", "nanoseconds"), slow: newSlowest(*slowN), j: newJoiner(), fr: newFrameStats(), waits: map[string]*waitProbe{}, in: newAgg("prioby_in", "request_time", "nanoseconds"), inj: newJoiner(), routes: newRoutes()}
 	r.in.count = "requests"
 	m := &metrics{traces: r.traces.Load, unjoined: r.j.unjoined, inUnjoined: r.inj.unjoined, missed: r.missed.Load, node: *node, checks: cs}
-	if *metricsAddr != "" {
-		m.serve(*metricsAddr)
-	}
 
 	times.StartRealtimeSync(ctx, 3*time.Minute)
 	interp := interpreterconfig.AllInterpreters() // Go is symbolized in-process from gopclntab
@@ -364,6 +379,11 @@ func run() int {
 		return 1
 	}
 
+	// An optional part that cannot load is logged, skipped and shown in /status as a warning: the others keep running.
+	skip := func(name string, err error) {
+		logf("%s: skipped: %v", name, err)
+		m.checks = append(m.checks, check{name: name, detail: err.Error()})
+	}
 	var probes []*extProbe
 	if *doFsync {
 		probes = append(probes, fsyncProbe())
@@ -379,12 +399,11 @@ func run() int {
 		waits = append(waits, fileioProbe())
 	}
 	if *doRunq {
-		w, err := runqProbe()
-		if err != nil {
-			logf("runq: %v", err)
-			return 1
+		if w, err := runqProbe(); err != nil {
+			skip("probe runq_wait", err)
+		} else {
+			waits = append(waits, w)
 		}
-		waits = append(waits, w)
 	}
 	var in *inProbe
 	if *doIn {
@@ -396,12 +415,15 @@ func run() int {
 		r.waits[w.meta.SampleTypes[0].Type] = w
 		probes = append(probes, w.extProbe)
 	}
+	attached := 0
 	for _, p := range probes {
 		if err := trc.Enable(ctx, p); err != nil {
-			logf("probe %s failed: %v", p.meta.SampleTypes[0].Type, err)
-			return 1
+			_ = p.Unload() // what it attached before the error
+			skip("probe "+p.meta.SampleTypes[0].Type, err)
+			continue
 		}
 		defer p.Unload()
+		attached++
 		logf("probe %s attached", p.meta.SampleTypes[0].Type)
 	}
 
@@ -454,7 +476,7 @@ func run() int {
 				r.netCall(k, fs, dur, time.Now().UnixNano()-int64(dur), claimNs, claimN) // sent when the call returns
 			}
 		}); err != nil {
-			logf("grpc: %v (Go gRPC and HTTP calls, mutex and channel waits and GC pauses are not timed)", err)
+			skip("Go calls and waits (uprobes)", fmt.Errorf("%w (Go gRPC and HTTP calls, mutex and channel waits and GC pauses are not timed)", err))
 			gp = nil
 		} else {
 			defer gp.Close()
@@ -466,11 +488,18 @@ func run() int {
 	var cc *callCounter
 	if len(calls) > 0 {
 		if cc, err = newCallCounter(calls); err != nil {
-			logf("calls: %v", err)
-			return 1
+			skip("-calls", err)
+			cc = nil
+		} else {
+			defer cc.Close()
+			cc.scan()
 		}
-		defer cc.Close()
-		cc.scan()
+	}
+	if attached == 0 && gp == nil && cc == nil {
+		logf("no probe could load (see above): running with nothing to write") // a restart would fail the same way
+	}
+	if *metricsAddr != "" {
+		m.serve(*metricsAddr) // after the probes: m.checks is final
 	}
 
 	traceCh := make(chan *libpf.EbpfTrace)
@@ -481,53 +510,65 @@ func run() int {
 
 	// shortcut: 30 windows (5 min at -flush 10s) kept in memory while Parca is down; make it a flag if users need longer.
 	snd := &sender{server: *server, token: token, max: 30, m: m}
+	last, lastStats := time.Now(), time.Now()
+	flush := func(ctx context.Context, now time.Time, final bool) {
+		// a call that waits longer (or the round before a longer idle gap) loses its stack, not its time
+		for _, e := range r.j.expire(now, 2*time.Minute) {
+			r.onDur(noStackBit, e)
+		}
+		if in != nil {
+			in.sweep()
+			for _, e := range r.inj.expire(now, 2*time.Minute) {
+				r.onReq(noStackBit, e)
+			}
+			r.routes.forget()
+		}
+		ss := append(append(append(r.fs.flush(last, now.Sub(last)), r.net.flush(last, now.Sub(last))...), r.slow.flush(last, now.Sub(last))...), r.in.flush(last, now.Sub(last))...)
+		for _, w := range waits {
+			ss = append(ss, w.flush(last, now.Sub(last))...)
+		}
+		ss = append(append(ss, chans.flush(last, now.Sub(last))...), gcs.flush(last, now.Sub(last))...)
+		if cc != nil {
+			ss = append(ss, cc.flush(last, now.Sub(last))...)
+			if !final {
+				cc.scan() // executables started since the last flush
+			}
+		}
+		if gp != nil && !final {
+			gp.scan()
+		}
+		procs.forget() // after the flush: the processes that exited in this window kept their labels
+		addLabels(ctx, ss, *node, mc)
+		snd.send(ctx, ss)
+		logf("flushed %d series; traces=%d unjoined=%d in_unjoined=%d", len(ss), r.traces.Load(), r.j.unjoined(), r.inj.unjoined())
+		last = now
+		if now.Sub(lastStats) >= time.Minute {
+			logf("frames (type=total/unnamed; native names come from the server): %s", r.fr.summary())
+			logf("sampling (shift per stream): %s", streamShifts())
+			if n, miss := r.handoffs.Load(), r.missed.Load(); n+miss > 0 {
+				logf("hand-off threads: %d rounds charged to the waking thread, %d without its stack", n, miss)
+			}
+			if l := r.waits["lock_wait"]; l != nil && l.idleN.Load() > 0 {
+				logf("lock: dropped %d futex waits (%.1f s) of idle Go runtime threads", l.idleN.Swap(0), float64(l.idleNs.Swap(0))/1e9)
+			}
+			lastStats = now
+		}
+	}
+	flushed := make(chan struct{})
 	go func() {
+		defer close(flushed)
 		t := time.NewTicker(*every)
 		defer t.Stop()
-		last, lastStats := time.Now(), time.Now()
 		for {
 			select {
 			case <-ctx.Done():
+				// SIGTERM: write the current window and the pending ones, within 5 s (Docker kills after 10 s).
+				fctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				flush(fctx, time.Now(), true)
+				cancel()
 				return
 			case now := <-t.C:
-				// a call that waits longer (or the round before a longer idle gap) loses its stack, not its time
-				for _, e := range r.j.expire(now, 2*time.Minute) {
-					r.onDur(noStackBit, e)
-				}
-				if in != nil {
-					in.sweep()
-					for _, e := range r.inj.expire(now, 2*time.Minute) {
-						r.onReq(noStackBit, e)
-					}
-					r.routes.forget()
-				}
-				ss := append(append(append(r.fs.flush(last, now.Sub(last)), r.net.flush(last, now.Sub(last))...), r.slow.flush(last, now.Sub(last))...), r.in.flush(last, now.Sub(last))...)
-				for _, w := range waits {
-					ss = append(ss, w.flush(last, now.Sub(last))...)
-				}
-				ss = append(append(ss, chans.flush(last, now.Sub(last))...), gcs.flush(last, now.Sub(last))...)
-				if cc != nil {
-					ss = append(ss, cc.flush(last, now.Sub(last))...)
-					cc.scan() // executables started since the last flush
-				}
-				if gp != nil {
-					gp.scan()
-				}
-				addLabels(ctx, ss, *node, mc)
-				snd.send(ctx, ss)
-				logf("flushed %d series; traces=%d unjoined=%d in_unjoined=%d", len(ss), r.traces.Load(), r.j.unjoined(), r.inj.unjoined())
-				last = now
-				if now.Sub(lastStats) >= time.Minute {
-					logf("frames (type=total/unnamed; native names come from the server): %s", r.fr.summary())
-					logf("sampling (shift per stream): %s", streamShifts())
-					if n, miss := r.handoffs.Load(), r.missed.Load(); n+miss > 0 {
-						logf("hand-off threads: %d rounds charged to the waking thread, %d without its stack", n, miss)
-					}
-					if l := r.waits["lock_wait"]; l != nil && l.idleN.Load() > 0 {
-						logf("lock: dropped %d futex waits (%.1f s) of idle Go runtime threads", l.idleN.Swap(0), float64(l.idleNs.Swap(0))/1e9)
-					}
-					lastStats = now
-				}
+				flush(ctx, now, false)
 			}
 		}
 	}()
@@ -548,6 +589,7 @@ func run() int {
 			logf("tracer stopped: unrecoverable error")
 			return 1 // non-zero, so restart: on-failure / Kubernetes restart it
 		case <-ctx.Done():
+			<-flushed // the last window is written (or 5 s passed)
 			return 0
 		}
 	}

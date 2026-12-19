@@ -5,7 +5,7 @@
 | Profile type | Written by | One sample is | Value types |
 |---|---|---|---|
 | `prioby_net` | collector (`-net`) | one outgoing TCP round: the app sends, then the time until the last reply arrives. Also one TCP connect, and one DNS lookup ([labels](#kinds-and-failed-calls)) | `net_wait` (nanoseconds), `calls` (count) |
-| `prioby_slow` | collector (`-net`) | one of the 5 slowest network calls of a process in a 10-second window, with its start time ([below](#slowest-calls)) | `net_wait` (nanoseconds), `calls` (count) |
+| `prioby_slow` | collector (`-net`) | the slowest network call of a process in a 10-second window (`-slow N`: the N slowest), with its start time ([below](#slowest-calls)) | `net_wait` (nanoseconds), `calls` (count) |
 | `prioby_fsync` | collector (`-fsync`) | one `fsync`, `fdatasync` or `msync` | `fsync_wait` (nanoseconds), `calls` (count) |
 | `prioby_lock` | collector (`-lock`) | one futex wait: a thread blocked on a lock, condition variable or semaphore until it is woken (label `lock="futex"`); or one Go `sync.Mutex`/`RWMutex` wait of a goroutine (`lock="go-mutex"`, kernel 6.6+) | `lock_wait` (nanoseconds), `calls` (count) |
 | `prioby_chan` | collector (`-chan`, kernel 6.6+) | one Go channel wait: a goroutine blocked in a send, a receive or a `select` until it can go on | `chan_wait` (nanoseconds), `calls` (count) |
@@ -95,7 +95,7 @@ One function's distribution for a time range: list the `le` values of the query 
 
 ## Slowest calls
 
-Per process and 10-second window, the collector keeps its 5 slowest network calls of any kind (rounds, connects, DNS, gRPC) and writes each as its own `prioby_slow` series: one sample, its stack, and the labels `start` (unix nanoseconds), `duration` (nanoseconds), `dport`, and `phase`, `proto`, `reply` as above. List them with one series query (`sumBy start,duration,dport,phase,proto,reply`); a call's stack is one merge with its `start="<value>"`. The value adds up like `prioby_net`, but only over the calls that were kept.
+Per process and 10-second window, the collector keeps its slowest network call (`-slow N`: N; `0`: none; v1.0.0 kept 5) of any kind (rounds, connects, DNS, gRPC) and writes each as its own `prioby_slow` series: one sample, its stack, and the labels `start` (unix nanoseconds), `duration` (nanoseconds), `dport`, and `phase`, `proto`, `reply` as above. List them with one series query (`sumBy start,duration,dport,phase,proto,reply`); a call's stack is one merge with its `start="<value>"`. The value adds up like `prioby_net`, but only over the calls that were kept.
 
 ## Per function, per port
 
@@ -187,7 +187,7 @@ Live memory is a snapshot: compare the shares of functions, not the sum over a t
 
 ## Series per window
 
-`prioby_net` writes one series per process, port, kind, end and `le` bucket that had a call: a function whose calls all take about the same time adds one or two series. Measured on Docker Desktop with the demo apps: 394 series per window without `le`, 503 with it (+28%). `prioby_slow` adds at most 5 per process (87 per window there).
+`prioby_net` writes one series per process, port, kind, end and `le` bucket that had a call: a function whose calls all take about the same time adds one or two series. Measured on Docker Desktop with the demo apps: 394 series per window without `le`, 503 with it (+28%). `prioby_slow` adds at most `-slow` (default 1) per process; at 5, it added 87 per window there.
 
 ## Time windows
 

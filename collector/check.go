@@ -24,6 +24,7 @@ type host struct {
 	pid1Self                bool // the collector is PID 1: it runs in its own PID namespace
 	pidNested               bool // the host's PID namespace is not the kernel's first (kind, k3d, Docker in Docker)
 	uprobeMulti             error
+	kprobeWrite             error // opening tracefs kprobe_events for writing (-lock, -fileio, -in make kretprobes there)
 }
 
 func readHost() host {
@@ -37,7 +38,21 @@ func readHost() host {
 		pid1Self:    os.Getpid() == 1,
 		pidNested:   nestedPIDNS(),
 		uprobeMulti: features.HaveBPFLinkUprobeMulti(),
+		kprobeWrite: kprobeEventsWritable(),
 	}
+}
+
+// kprobeEventsWritable opens kprobe_events for appending and closes it, writing nothing (O_TRUNC would
+// remove every kprobe event on the host). An LSM (AppArmor, SELinux) or a read-only mount fails here.
+func kprobeEventsWritable() error {
+	var err error
+	for _, dir := range []string{"/sys/kernel/tracing", "/sys/kernel/debug/tracing"} {
+		var f *os.File
+		if f, err = os.OpenFile(dir+"/kprobe_events", os.O_WRONLY|os.O_APPEND, 0); err == nil {
+			return f.Close()
+		}
+	}
+	return err
 }
 
 // nestedPIDNS reports whether our PID namespace is not the kernel's first one (inode
@@ -116,6 +131,15 @@ func hostChecks(h host, wantCalls bool) []check {
 	cs = append(cs, check{name: "uprobe_multi (for -calls)", ok: callsOK, detail: d})
 	cs = append(cs, check{name: "schedstat (for -runq)", ok: h.exists("/proc/self/schedstat"),
 		detail: "-runq reads the kernel's run-queue time, which needs CONFIG_SCHED_INFO=y"})
+	cs = append(cs, check{name: "kernel 5.15+ (for -lock)", ok: ok && (maj > 5 || maj == 5 && min >= 15),
+		detail: "-lock reads a thread's registers in eBPF (bpf_task_pt_regs, Linux 5.15); older kernels: -lock is skipped"})
+	cs = append(cs, check{name: "kernel 6.4+ (for -runq)", ok: ok && (maj > 6 || maj == 6 && min >= 4),
+		detail: "-runq keeps per-task state from a kprobe (Linux 6.4); older kernels: -runq is skipped"})
+	d = "-lock, -fileio and -in add return probes there"
+	if h.kprobeWrite != nil {
+		d = fmt.Sprintf("%s, and cannot: %v (an AppArmor or SELinux profile, or a read-only /sys/kernel/debug, blocks it; those flags are then skipped)", d, h.kprobeWrite)
+	}
+	cs = append(cs, check{name: "tracefs kprobe_events writable", ok: h.kprobeWrite == nil, detail: d})
 	return cs
 }
 

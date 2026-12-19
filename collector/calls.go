@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -150,18 +151,70 @@ func (c *callCounter) flush(start time.Time, dur time.Duration) []series {
 	if err := it.Err(); err != nil && !errors.Is(err, ebpf.ErrIterationAborted) {
 		logf("calls: read map: %v", err)
 	}
-	for k, n := range now {
-		d := n - c.last[k]
-		if n < c.last[k] { // evicted and counted again since
-			d = n
+	for k, d := range callDeltas(c.last, now) {
+		if int(k.Fn) < len(c.names) {
+			c.agg.add(procs.key(k.PID), []frame{{Fn: c.names[k.Fn]}}, int64(d))
 		}
-		if d == 0 || int(k.Fn) >= len(c.names) {
-			continue
-		}
-		c.agg.add(procKey(k.PID), []frame{{Fn: c.names[k.Fn]}}, int64(d))
 	}
 	c.last = now // keys gone from the map (evicted, or the process exited) are dropped here
 	return c.agg.flush(start, dur)
+}
+
+// callDeltas: the calls since last per key, none for a key with no new calls; a count below last was
+// evicted and counted again from 0, so all of it is new.
+func callDeltas(last, now map[callKey]uint64) map[callKey]uint64 {
+	out := map[callKey]uint64{}
+	for k, n := range now {
+		d := n - last[k]
+		if n < last[k] {
+			d = n
+		}
+		if d > 0 {
+			out[k] = d
+		}
+	}
+	return out
+}
+
+// procs keeps procKey per PID from a process's first event not unwound until the flush after it exits, so a
+// process that exits before the flush keeps its comm and container labels.
+var procs = &procCache{m: map[uint32]seriesKey{}}
+
+type procCache struct {
+	mu sync.Mutex
+	m  map[uint32]seriesKey
+}
+
+// warm reads /proc for pid once, while the process is still there.
+func (c *procCache) warm(pid uint32) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.m[pid]; !ok {
+		c.m[pid] = procKey(pid)
+	}
+}
+
+// key is the cached procKey of pid, else read now.
+func (c *procCache) key(pid uint32) seriesKey {
+	c.mu.Lock()
+	k, ok := c.m[pid]
+	c.mu.Unlock()
+	if ok {
+		return k
+	}
+	return procKey(pid)
+}
+
+// forget drops the processes that have exited; called after each flush.
+// shortcut: a PID reused within one window keeps the old process's labels until the next flush.
+func (c *procCache) forget() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for pid := range c.m {
+		if _, err := os.Stat(fmt.Sprintf("/proc/%d", pid)); err != nil {
+			delete(c.m, pid)
+		}
+	}
 }
 
 // procKey: the series of a process counted in a map, without a trace from the tracer.
