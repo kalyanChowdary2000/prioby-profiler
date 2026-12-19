@@ -61,7 +61,10 @@ public final class Agent {
 
     static void start() throws Exception {
         String server = env("PRIOBY_SERVER", "http://parca:7070");
-        long every = (long) (1000 * Double.parseDouble(env("PRIOBY_FLUSH", "10")));
+        long asked = (long) (1000 * Double.parseDouble(env("PRIOBY_FLUSH", "10")));
+        if (!(asked > 0 && asked <= 86_400_000L)) // 0 or negative would spin a CPU
+            System.err.println("prioby: PRIOBY_FLUSH=" + env("PRIOBY_FLUSH", "") + " is not seconds between 0 and 86400: using 10");
+        long every = asked > 0 && asked <= 86_400_000L ? asked : 10_000;
         java.util.TreeSet<String> count = new java.util.TreeSet<>();
         for (String n : env("PRIOBY_COUNT", "").split(",")) if (n.trim().matches("[\\w$.]+")) count.add(n.trim());
         boolean java25 = Runtime.version().feature() >= 25, exact = false, async = false, memory = !"0".equals(System.getenv("PRIOBY_MEMORY"));

@@ -30,7 +30,13 @@ public static class Sdk
     public static void Start()
     {
         var server = Env("PRIOBY_SERVER", "http://parca:7070");
-        var every = TimeSpan.FromSeconds(double.Parse(Env("PRIOBY_FLUSH", "10"), System.Globalization.CultureInfo.InvariantCulture));
+        var secs = double.Parse(Env("PRIOBY_FLUSH", "10"), System.Globalization.CultureInfo.InvariantCulture);
+        if (!(secs > 0 && secs <= 86400)) // Thread.Sleep throws on a negative or a huge value, which would end the app
+        {
+            Console.Error.WriteLine($"prioby: PRIOBY_FLUSH={Env("PRIOBY_FLUSH", "")} is not seconds between 0 and 86400: using 10");
+            secs = 10;
+        }
+        var every = TimeSpan.FromSeconds(secs);
         var count = Env("PRIOBY_COUNT", "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Distinct().Order(StringComparer.Ordinal).ToArray();
         var memory = Env("PRIOBY_MEMORY", "1") != "0";
         if (memory) Memory();

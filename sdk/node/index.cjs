@@ -23,8 +23,13 @@ if (process.env.PRIOBY_SDK_ENABLED === '1') {
 } else if (jscSampling) stopJsc()
 // Bun: Workers load the SDK too (the preload does not reach them), so the sampler the variable starts in each one is
 // drained, or stopped when the SDK is off, and a Worker's CPU and waits are named
-if (process.versions.bun && (process.env.PRIOBY_SDK_ENABLED === '1' || jscSampling)) {
-  const pre = (W) => typeof W !== 'function' ? W : new Proxy(W, { construct: (t, [url, o, ...r], nt) => Reflect.construct(t, [url, { ...o, preload: [__filename, ...[].concat(o?.preload || [])] }, ...r], nt) })
+// (not when this file is gone: `bun build` writes the source path into a bundle, and a Worker given it fails to start)
+if (process.versions.bun && (process.env.PRIOBY_SDK_ENABLED === '1' || jscSampling) && require('node:fs').existsSync(__filename)) {
+  const pre = (W) => typeof W !== 'function' ? W : new Proxy(W, {
+    construct: (t, [url, o, ...r], nt) => {
+      try { return Reflect.construct(t, [url, { ...o, preload: [__filename, ...[].concat(o?.preload || [])] }, ...r], nt) } catch (e) { return Reflect.construct(t, [url, o, ...r], nt) }
+    }
+  })
   try { globalThis.Worker = pre(globalThis.Worker); const wt = require('node:worker_threads'); wt.Worker = pre(wt.Worker) } catch (e) { console.error(`prioby: Worker: ${e?.message}`) }
 }
 
@@ -311,7 +316,7 @@ function start() {
   // the startup line waits for the answer: Node answers at once, Bun later
   const announce = (memory) => console.error(`prioby: sdk ${VERSION} on, sending to ${server}; hooks: ${hooks.join(', ') || 'none'}; memory: ${memory}`)
   let session = null
-  if (process.versions.bun) announce('heap total only') // Bun's inspector has no HeapProfiler.startSampling
+  if (process.versions.bun) { if (Bun.isMainThread) announce('heap total only') } // Bun's inspector has no HeapProfiler.startSampling; one line, not one per Worker
   else try {
     session = new (require('node:inspector').Session)()
     session.connect()
@@ -324,18 +329,19 @@ function start() {
       jsc = require('bun:jsc')
       jsc.profile(() => {}, JSC_US) // sets the interval, which startSamplingProfiler keeps
       jsc.startSamplingProfiler()
-      if (!jscSampling) console.error('prioby: BUN_JSC_useSamplingProfiler=1 is not set: inlined functions are credited to their caller')
+      if (!jscSampling && Bun.isMainThread) console.error('prioby: BUN_JSC_useSamplingProfiler=1 is not set: inlined functions are credited to their caller')
     } catch (e) { jsc = null; warn(`cpu: ${e?.message}`) }
   }
 
   setInterval(flush, flushMs).unref()
-  // the last batch, at most 2 s, when the program ends by itself or on SIGTERM (not on process.exit() or other signals)
+  // the last batch, at most 2 s, when the program ends by itself, and on SIGTERM when the app handles SIGTERM itself
+  // (a SIGTERM listener of ours alone would make SIGTERM wait for a busy event loop: an app stuck in a loop would
+  // then wait for SIGKILL). Not on process.exit() or other signals.
   if (!process.versions.bun || Bun.isMainThread) {
     process.once('beforeExit', () => flush(true))
-    process.once('SIGTERM', () => { // with no listener of the app's, the signal ends the program again after the upload
-      const alone = !process.listenerCount('SIGTERM')
-      flush(true).then(() => { if (alone) process.kill(process.pid, 'SIGTERM') })
-    })
+    const onTerm = () => { flush(true) }
+    if (process.listenerCount('SIGTERM')) process.once('SIGTERM', onTerm)
+    else process.on('newListener', function add(ev) { if (ev === 'SIGTERM') { process.off('newListener', add); process.once('SIGTERM', onTerm) } })
   }
 
   function series(name, extra, prof) {
@@ -582,9 +588,10 @@ if (require.main === module && process.versions.bun) { // self-check under Bun: 
   assert.match(bad.stderr, /PRIOBY_FLUSH=x is not seconds/)
   assert.doesNotMatch(bad.stderr, /writeraw/, 'PRIOBY_FLUSH=x: uploads every 1 ms')
 
-  // the last batch: sent when the program ends by itself, and on SIGTERM (which then still ends it)
+  // the last batch: sent when the program ends by itself, and on SIGTERM when the app handles it; with no handler of
+  // the app's, SIGTERM still ends a program stuck in a loop at once
   const ends = (env) => {
-    const out = path.join(os.tmpdir(), `prioby-end-${process.pid}-${env.TERM_IT || 0}`)
+    const out = path.join(os.tmpdir(), `prioby-end-${process.pid}-${env.TERM_IT || 0}${env.TERM_ALONE || 0}`)
     const r = require('node:child_process').spawnSync(process.execPath, ['-e', `const fs = require('node:fs')
       const srv = require('node:http').createServer((q, s) => { let b = ''; q.on('data', (c) => { b += c }); q.on('end', () => { if (q.url.includes('writeraw')) fs.appendFileSync(${JSON.stringify(out)}, b); s.setHeader('connection', 'close'); s.end() }) })
       srv.listen(0, async () => {
@@ -593,14 +600,16 @@ if (require.main === module && process.versions.bun) { // self-check under Bun: 
         require(${JSON.stringify(__filename)})
         async function lastCall() { await fetch(process.env.PRIOBY_SERVER + '/x') }
         await lastCall()
-        if (process.env.TERM_IT) { setInterval(() => {}, 1000); process.kill(process.pid, 'SIGTERM') }
+        if (process.env.TERM_IT) { process.on('SIGTERM', () => setTimeout(() => process.exit(0), 1500)); setInterval(() => {}, 1000); process.kill(process.pid, 'SIGTERM') }
+        if (process.env.TERM_ALONE) { setTimeout(() => {}, 10); const t = Date.now(); require('node:child_process').exec('kill -TERM ' + process.pid); while (Date.now() - t < 4000); }
       })`], { encoding: 'utf8', timeout: 10000, env: { ...process.env, PRIOBY_SDK_ENABLED: '1', PRIOBY_FLUSH: '60', ...env } })
     const sent = read(out); fs.rmSync(out, { force: true })
     return { r, sent }
   }
-  const end1 = ends({}), end2 = ends({ TERM_IT: '1' })
+  const end1 = ends({}), end2 = ends({ TERM_IT: '1' }), t3 = Date.now(), end3 = ends({ TERM_ALONE: '1' }), took3 = Date.now() - t3
   assert.ok(end1.r.status === 0 && end1.sent.includes('prioby_async'), `at the end: ${end1.r.status} ${end1.r.stderr} ${end1.sent}`)
-  assert.ok(end2.r.signal === 'SIGTERM' && end2.sent.includes('prioby_async'), `on SIGTERM: ${end2.r.status} ${end2.r.signal} ${end2.r.stderr}`)
+  assert.ok(end2.r.status === 0 && end2.sent.includes('prioby_async'), `on SIGTERM, the app's handler: ${end2.r.status} ${end2.r.signal} ${end2.r.stderr}`)
+  assert.ok(end3.r.signal === 'SIGTERM' && took3 < 3500, `SIGTERM in a busy loop, no handler: ${end3.r.signal} after ${took3} ms`)
 
   // hooks, operation labels and PRIOBY_COUNT, against fakes shaped like mysql2 3.27, ioredis 6.2 and mongodb 7.10 and a
   // local server that takes the uploads

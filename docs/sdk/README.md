@@ -40,7 +40,7 @@ After that the SDK writes only when something fails, at most one line a minute, 
 | `PRIOBY_MEMORY` | off in Python and Ruby, on in Java and .NET; Node has no switch (on) | `1` sends memory (`prioby_memory`), `0` does not. Python and Ruby default to off: their memory costs the most ([below](#cost-measured-in-the-lab)). The startup line ends with `memory: on` or `memory: off` |
 | `PRIOBY_COUNT` | unset | Function names, comma-separated (`priced,Repo.save`), whose calls and time are counted exactly (`prioby_calls`). Node, Python 3.12+, Ruby, Java 25+, .NET. See [node.md](node.md#count-calls-of-your-functions), [python.md](python.md#count-calls-of-your-functions), [ruby.md](ruby.md#count-calls-of-your-methods), [java.md](java.md#count-calls-of-your-methods), [dotnet.md](dotnet.md#count-calls-of-your-methods) |
 
-Every upload has a 10 second time limit; a failed upload is not retried. At a normal exit (and on SIGTERM for Node and Bun) every SDK sends what it collected since the last upload, waiting at most 2 s.
+Every upload has a 10 second time limit; a failed upload is not retried. At a normal exit (and for Node and Bun on SIGTERM when the app handles SIGTERM) every SDK sends what it collected since the last upload, waiting at most 2 s.
 
 ### Reaching the Parca server
 

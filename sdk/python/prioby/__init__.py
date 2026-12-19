@@ -370,6 +370,9 @@ def start():
     try:
         server = os.environ.get("PRIOBY_SERVER", "http://parca:7070")
         every = float(os.environ.get("PRIOBY_FLUSH", "10"))
+        if not 0 < every <= 86400:  # 0, negative or nan would spin a CPU
+            print(f"prioby: PRIOBY_FLUSH={os.environ['PRIOBY_FLUSH']} is not seconds between 0 and 86400: using 10", file=sys.stderr)
+            every = 10.0
         _memory = os.environ.get("PRIOBY_MEMORY") == "1"
         hooked = _hook()
         _thread(server, every)

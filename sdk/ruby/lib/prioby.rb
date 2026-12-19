@@ -284,6 +284,10 @@ module Prioby
   def start
     @server = ENV.fetch("PRIOBY_SERVER", "http://parca:7070")
     @every = Float(ENV.fetch("PRIOBY_FLUSH", "10"))
+    unless @every > 0 && @every <= 86_400 # 0 or negative would spin a CPU
+      $stderr.puts "prioby: PRIOBY_FLUSH=#{ENV["PRIOBY_FLUSH"]} is not seconds between 0 and 86400: using 10"
+      @every = 10.0
+    end
     @memory = ENV["PRIOBY_MEMORY"] == "1"
     hooked = hook
     flush_thread
