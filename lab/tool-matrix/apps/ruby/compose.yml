@@ -19,7 +19,7 @@ services:
     image: ruby-tm-ruby
     container_name: tm-ruby-sdk
     command: ["bundle", "exec", "ruby", "-rprioby", "app.rb"]
-    environment: { PYROSCOPE: "off", RUBYLIB: /sdk/lib, PRIOBY_SDK_ENABLED: "1", PRIOBY_SERVER: "http://host.docker.internal:7070" }
+    environment: { PYROSCOPE: "off", RUBYLIB: /sdk/lib, PRIOBY_SDK_ENABLED: "1", PRIOBY_MEMORY: "1", PRIOBY_SERVER: "http://host.docker.internal:7070" }
     volumes: ["../../../../sdk/ruby:/sdk:ro"]
     networks: [toolmatrix]
 networks:
