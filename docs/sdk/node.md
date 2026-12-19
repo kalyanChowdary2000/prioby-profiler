@@ -100,7 +100,7 @@ What it names:
 
 Cost of the sampler alone (a prototype of it, without the rest of the SDK: no hooks, no encoding, no upload): a `Bun.serve` app and its load generator in their own containers at one CPU each, 16 clients, 4 interleaved rounds of 10 s. Server CPU per request: 101–104 µs off, 100–105 µs with the 19 Hz sampler and `BUN_JSC_useSamplingProfiler=1`, the same as off within the spread of the rounds; 9.3k–9.96k requests a second in every case; +1.2 MB memory. The sampler counts only while JavaScript runs, so an app that waits most of the time sends few samples.
 
-<!-- COST: filled after the SDK bench -->
+The whole SDK, on against off (the same setup, the SDK's hooks and uploads included, `BUN_JSC_useSamplingProfiler=1`; 4 interleaved rounds): server CPU per request 100.8 µs off, 102.8 µs on (+2.0%, within the rounds' spread of about 4%); 9.6k–10.0k requests a second either way. Memory: +13.9 MB (51 → 65 MB), nearly all from modules the SDK loads under Bun as under Node (`node:http`/`https` about 10 MB, `node:zlib`); the sampler itself adds about 1 MB.
 
 Still not named under Bun:
 
