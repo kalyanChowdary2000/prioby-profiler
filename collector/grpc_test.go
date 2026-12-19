@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"debug/elf"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"os/exec"
@@ -230,5 +232,31 @@ func TestGoEntry(t *testing.T) {
 		if got := goEntry(c.m, c.code); got != c.want {
 			t.Errorf("goEntry(%v, % x) = %v, want %v", c.m, c.code, got, c.want)
 		}
+	}
+}
+
+// TestDecodeCall: the hand decoder reads what binary.Write lays out for struct call, whole and cut
+// after the frames in use (as grpc.bpf.c sends it); a record shorter than the header is refused.
+func TestDecodeCall(t *testing.T) {
+	want := grpcCall{Dur: 1 << 40, Pid: 7, N: 3, Kind: kindHTTP | 24<<8, HostLen: 9}
+	copy(want.Host[:], "api:8080")
+	copy(want.Scheme[:], "https")
+	want.Ip[0], want.Ip[1], want.Ip[2] = 0x401000, 0x402000, 0x403000
+	var b bytes.Buffer
+	if err := binary.Write(&b, binary.LittleEndian, &want); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{b.Len(), 96 + 3*8} {
+		var got grpcCall
+		if !decodeCall(b.Bytes()[:n], &got) || got != want {
+			t.Fatalf("%d bytes: got %+v, want %+v", n, got, want)
+		}
+	}
+	var got grpcCall
+	if !decodeCall(b.Bytes()[:96+8], &got) || got.N != 1 || got.Ip[0] != want.Ip[0] {
+		t.Fatalf("one frame sent: got N %d, ip %x", got.N, got.Ip[0])
+	}
+	if decodeCall(b.Bytes()[:95], &got) {
+		t.Fatal("a record shorter than the header was decoded")
 	}
 }

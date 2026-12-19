@@ -41,6 +41,16 @@ const (
 
 var kindNames = []string{"grpc", "grpc-stream", "http", "go-mutex", "chan", "gc"}
 
+// goStreams: the walk budget of each kind but GC (pps, cfg index = kind). e starts at 24 (calls of
+// 16 ms or more always unwound) and goes down to 10 (1 µs: about every call) on a quiet host.
+var goStreams = [kindGC]*stream{
+	newStream("go-grpc", kindInvoke, 24, 10, 40),
+	newStream("go-grpc-stream", kindRecv, 24, 10, 40),
+	newStream("go-http", kindHTTP, 24, 10, 40),
+	newStream("go-mutex", kindMutex, 24, 10, 40),
+	newStream("go-chan", kindChan, 24, 10, 40),
+}
+
 // What is probed in a function (roles in grpc.bpf.c).
 const (
 	atCall  = iota // its entry and every RET: the call
@@ -332,13 +342,15 @@ type grpcProc struct {
 
 // grpcProbe times the calls and waits of fns in Go executables (gRPC unary calls, gRPC stream receives,
 // HTTP requests, mutex and channel waits, GC pauses), with the goroutine's stack, and hands each to
-// onCall with its kind name in k.Proto (and, for HTTP, the URL's port; a GC pause has no frames). It
+// onCall with its kind name in k.Proto (and, for HTTP, the URL's port), and the shift e it was drawn
+// with (ppsClaim); fs nil: not unwound (a GC pause never is). It
 // attaches to every executable that has one of fns (needs uprobe_multi: kernel 6.6).
 type grpcProbe struct {
 	fns    []goProbeFn
 	objs   grpcObjects
 	rd     *ringbuf.Reader
-	onCall func(k seriesKey, fs []frame, dur uint64)
+	onCall func(k seriesKey, fs []frame, dur uint64, e uint)
+	c      grpcCall // read's, reused
 	mu     sync.Mutex
 	links  map[string]link.Link // by fileID
 	exes   map[string]*goExe    // by fileID; nil: searched, nothing to probe
@@ -346,7 +358,7 @@ type grpcProbe struct {
 	procs  map[uint32]grpcProc
 }
 
-func newGrpcProbe(fns []goProbeFn, onCall func(seriesKey, []frame, uint64)) (*grpcProbe, error) {
+func newGrpcProbe(fns []goProbeFn, onCall func(seriesKey, []frame, uint64, uint)) (*grpcProbe, error) {
 	g := &grpcProbe{fns: fns, onCall: onCall, links: map[string]link.Link{}, exes: map[string]*goExe{}, seen: map[string]time.Time{}, procs: map[uint32]grpcProc{}}
 	spec, err := loadGrpc()
 	if err != nil {
@@ -357,6 +369,14 @@ func newGrpcProbe(fns []goProbeFn, onCall func(seriesKey, []frame, uint64)) (*gr
 	}
 	if err := spec.LoadAndAssign(&g.objs, nil); err != nil {
 		return nil, fmt.Errorf("load grpc: %w", err)
+	}
+	for _, f := range fns {
+		if f.kind < kindGC {
+			if err := goStreams[f.kind].bind(g.objs.Cfg); err != nil {
+				g.objs.Close()
+				return nil, err
+			}
+		}
 	}
 	if g.rd, err = ringbuf.NewReader(g.objs.Events); err != nil {
 		g.objs.Close()
@@ -378,22 +398,44 @@ func (g *grpcProbe) Close() error {
 }
 
 func (g *grpcProbe) read(rec []byte) {
-	var c grpcCall
-	raw := make([]byte, binary.Size(c)) // the record ends after the frames in use
-	copy(raw, rec)
-	if binary.Read(bytes.NewReader(raw), binary.LittleEndian, &c) != nil {
+	c := &g.c
+	if !decodeCall(rec, c) {
 		return
 	}
 	p, ok := g.proc(c.Pid)
-	if !ok || (c.N == 0 && c.Kind != kindGC) {
+	if !ok {
 		return
 	}
+	kind, e := min(int(c.Kind&0xff), kindGC), uint(c.Kind>>8)
 	k := p.key
-	k.Proto = kindNames[min(int(c.Kind), len(kindNames)-1)]
-	if c.Kind == kindHTTP {
+	k.Proto = kindNames[kind]
+	if kind == kindHTTP {
 		k.DPort = httpPort(string(bytes.TrimRight(c.Scheme[:], "\x00")), string(c.Host[:min(int(c.HostLen), len(c.Host))]))
 	}
-	g.onCall(k, p.exe.frames(c.Ip[:min(int(c.N), len(c.Ip))], p.bias), c.Dur)
+	var fs []frame
+	if c.N > 0 {
+		goStreams[min(kind, kindChan)].seen()
+		fs = p.exe.frames(c.Ip[:c.N], p.bias)
+	}
+	g.onCall(k, fs, c.Dur, e)
+}
+
+// decodeCall reads a record of struct call (grpc.bpf.c), which ends after the frames in use, by hand:
+// binary.Read's reflection cost more than the rest of read. false: too short.
+func decodeCall(rec []byte, c *grpcCall) bool {
+	const ipAt = 96 // dur@0 pid@8 n@12 kind@16 host_len@20 host@24 scheme@88 ip@96
+	if len(rec) < ipAt {
+		return false
+	}
+	le := binary.LittleEndian
+	c.Dur, c.Pid, c.N, c.Kind, c.HostLen = le.Uint64(rec), le.Uint32(rec[8:]), le.Uint32(rec[12:]), le.Uint32(rec[16:]), le.Uint32(rec[20:])
+	copy(c.Host[:], rec[24:88])
+	copy(c.Scheme[:], rec[88:ipAt])
+	c.N = uint32(min(int(c.N), len(c.Ip), (len(rec)-ipAt)/8))
+	for i := range c.N {
+		c.Ip[i] = le.Uint64(rec[ipAt+8*i:])
+	}
+	return true
 }
 
 // proc returns the executable and labels of a process, cached until it exits.

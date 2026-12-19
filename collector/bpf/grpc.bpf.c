@@ -17,6 +17,7 @@
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
+#include "sample.h"
 
 char LICENSE[] SEC("license") = "GPL";
 
@@ -50,8 +51,8 @@ struct call_start {
 struct call {
   __u64 dur;
   __u32 pid;
-  __u32 n; // frames in ip
-  __u32 kind;
+  __u32 n; // frames in ip; 0: not unwound (GC pauses never are)
+  __u32 kind; // the kind, and at bits 8-15 the shift e it was drawn with (pps; 0 for GC)
   __u32 host_len; // KIND_HTTP: req.URL.Host, as much as fits
   __u8 host[64];
   __u8 scheme[8];
@@ -100,6 +101,29 @@ static __always_inline void readURL(struct call *c, __u64 req)
   n = h.len < sizeof(c->host) ? h.len : sizeof(c->host);
   if (!bpf_probe_read_user(c->host, n, (void *)h.ptr))
     c->host_len = n;
+}
+
+// walk puts the goroutine's stack in c->ip and returns its frames; 0 if it failed (the call is then sent
+// as not unwound, its time still counted).
+static __always_inline __u32 walk(struct pt_regs *ctx, struct call *c, __u32 role)
+{
+  if (role == ROLE_RESUME) { // inside the function's frame: the walk has every frame
+    long b = bpf_get_stack(ctx, c->ip, sizeof(c->ip) - sizeof(c->ip[0]), BPF_F_USER_STACK);
+    return b < (long)sizeof(__u64) ? 0 : b / sizeof(__u64);
+  }
+  // At a RET the frame-pointer walk gives the probed function and then the caller's caller: the caller is only in the
+  // return address (LR on arm64, the top of the stack on amd64), so it is put in by hand.
+  long b = bpf_get_stack(ctx, &c->ip[1], sizeof(c->ip) - sizeof(c->ip[0]), BPF_F_USER_STACK);
+  if (b < (long)sizeof(__u64))
+    return 0;
+  c->ip[0] = c->ip[1];
+#if defined(__TARGET_ARCH_arm64)
+  c->ip[1] = PT_REGS_RET(ctx);
+#else
+  if (bpf_probe_read_user(&c->ip[1], sizeof(__u64), (void *)PT_REGS_SP(ctx)))
+    return 0;
+#endif
+  return b / sizeof(__u64) + 1;
 }
 
 SEC("uprobe.multi/go_call")
@@ -163,29 +187,11 @@ int go_call(struct pt_regs *ctx)
     bpf_ringbuf_output(&events, c, __builtin_offsetof(struct call, ip), 0);
     return 0;
   }
-  if (role == ROLE_RESUME) { // inside the function's frame: the walk has every frame
-    long b = bpf_get_stack(ctx, c->ip, sizeof(c->ip) - sizeof(c->ip[0]), BPF_F_USER_STACK);
-    if (b < (long)sizeof(__u64))
-      return 0;
-    c->n = b / sizeof(__u64);
-    bpf_ringbuf_output(&events, c, __builtin_offsetof(struct call, ip) + (c->n & (MAX_FRAMES - 1)) * sizeof(c->ip[0]), 0);
-    return 0;
-  }
-  // At a RET the frame-pointer walk gives the probed function and then the caller's caller: the caller is only in the
-  // return address (LR on arm64, the top of the stack on amd64), so it is put in by hand.
-  long b = bpf_get_stack(ctx, &c->ip[1], sizeof(c->ip) - sizeof(c->ip[0]), BPF_F_USER_STACK);
-  if (b < (long)sizeof(__u64))
-    return 0;
-  c->ip[0] = c->ip[1];
-#if defined(__TARGET_ARCH_arm64)
-  c->ip[1] = PT_REGS_RET(ctx);
-#else
-  if (bpf_probe_read_user(&c->ip[1], sizeof(__u64), (void *)PT_REGS_SP(ctx)))
-    return 0;
-#endif
-  c->n = b / sizeof(__u64) + 1;
+  __u32 e = cfg_get(kind & 7, 10, 40, 24); // a stream per kind (grpc.go goStreams)
+  c->kind |= e << 8;
   if (kind == KIND_HTTP)
-    readURL(c, req);
+    readURL(c, req); // also when not unwound: the port labels the call
+  c->n = pps(c->dur, e) ? walk(ctx, c, role) : 0;
   __u32 size = __builtin_offsetof(struct call, ip) + c->n * sizeof(c->ip[0]); // the frames in use only
   if (size > sizeof(*c))
     size = sizeof(*c);
