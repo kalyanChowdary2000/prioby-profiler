@@ -42,10 +42,10 @@ int BPF_KPROBE(unix_send_enter, struct socket *sock, struct msghdr *msg, size_t 
   __u64 key         = (__u64)sk;
   struct round *cur = bpf_map_lookup_elem(&rounds, &key);
   struct round n    = {};
-  if (cur && (cur->h2 || !cur->last))
+  if (cur && (cur->skip || !cur->last))
     return 0; // HTTP/2, or more sends inside the same round
   if (is_h2(msg, size)) {
-    n.h2 = 1;
+    n.skip = 1;
     bpf_map_update_elem(&rounds, &key, &n, BPF_ANY);
     return 0;
   }
@@ -76,7 +76,7 @@ int BPF_KPROBE(unix_close_enter, struct socket *sock)
   struct round *r = sk ? bpf_map_lookup_elem(&rounds, &key) : 0;
   if (!r)
     return 0;
-  if (r->h2) {
+  if (r->skip) {
   } else if (r->last) {
     emit(r, r->last, K_UNIX);
   } else {

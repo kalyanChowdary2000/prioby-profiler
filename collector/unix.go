@@ -23,6 +23,9 @@ func attachUnix(o *netObjects) []io.Closer {
 	if err == nil {
 		err = spec.Variables["self_pid"].Set(uint32(os.Getpid()))
 	}
+	if err == nil {
+		err = spec.Variables["own_gap"].Set(ownGap())
+	}
 	var u struct {
 		Send     *ebpf.Program `ebpf:"unix_send_enter"`
 		Recv     *ebpf.Program `ebpf:"unix_recv_enter"`
@@ -33,6 +36,7 @@ func attachUnix(o *netObjects) []io.Closer {
 		err = spec.LoadAndAssign(&u, &ebpf.CollectionOptions{MapReplacements: map[string]*ebpf.Map{
 			"rounds": o.Rounds, "rsk": o.Rsk, "events": o.Events, "counter": o.Counter, "wakes": o.Wakes,
 			"cfg": o.Cfg, "progs": o.Progs, "ext_probe_value": o.ExtProbeValue,
+			"own": o.Own, "own_any": o.OwnAny, "parca": o.Parca, "lost": o.Lost, // one budget, Parca filter and drop count with TCP
 		}})
 	}
 	if err != nil {
