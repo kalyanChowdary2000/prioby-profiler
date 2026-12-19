@@ -1,9 +1,10 @@
 'use strict'
 // Prioby SDK for Node (docs/sdk/spec.md).
 // Load with `node --require @prioby/sdk app.js`, or `bun --preload @prioby/sdk app.ts` (no memory under Bun). Does nothing unless PRIOBY_SDK_ENABLED=1.
-// Reports prioby_async: for each async DB (pg, mysql2, ioredis, mongodb), HTTP (fetch, http/https.request) or unary gRPC
-// (@grpc/grpc-js) call, the stack of the function that STARTED it and the time until it completed, sent to Parca's WriteRaw
-// like the collector does. DB calls also carry a bounded `operation` label ("SELECT orders", "GET", "orders.find").
+// Reports prioby_async: for each async DB (pg, mysql2, ioredis, node-redis, mongodb; under Bun also Bun.sql, postgres.js,
+// Bun.redis), HTTP (fetch, http/https.request) or unary gRPC (@grpc/grpc-js) call, the stack of the function that STARTED
+// it and the time until it completed, sent to Parca's WriteRaw like the collector does. DB calls also carry a bounded
+// `operation` label ("SELECT orders", "GET", "orders.find").
 // Also reports prioby_memory: live heap bytes by allocation stack, from V8's sampling heap profiler (in-process inspector),
 // and, with PRIOBY_COUNT, prioby_calls: calls and time of the app functions named there.
 // Under Bun, also prioby_cpu: JS CPU by stack from JSC's sampling profiler (bun:jsc) at 19 Hz, as eBPF cannot name JSC frames.
@@ -157,6 +158,65 @@ function start() {
     mc.loadPackageDefinition = function (...a) { return walk(load.apply(this, a)) }
     hooks.push('@grpc/grpc-js')
   } catch { /* app does not use grpc-js */ }
+  if (process.versions.bun) {
+    // lazy queries (Bun.sql, postgres.js): made by the app's call, run when awaited. `await` calls then() from a
+    // microtask, where the stack no longer holds the app, so the stack is taken when the query is made, and the time
+    // from its first then() to settling.
+    const born = new WeakMap() // query -> frames
+    const lazyThen = (q, label) => {
+      const P = Object.getPrototypeOf(q), key = 'strings' in q ? 'strings' : Object.getOwnPropertySymbols(q).find((y) => y.description === 'strings')
+      // postgres.js: the constructor assigns its strings (`this.strings = strings`), and a setter on the prototype sees it
+      if (typeof key === 'string') Object.defineProperty(P, key, { configurable: true, set(v) {
+        Object.defineProperty(this, key, { value: v, writable: true, enumerable: true, configurable: true })
+        if (!inside.getStore()) { const f = capture(); if (f) born.set(this, f) }
+      } })
+      const then = P.then
+      P.then = function (ok, no) {
+        const frames = born.get(this)
+        if (!frames) return then.call(this, ok, no)
+        born.delete(this) // timed once, from its first then()
+        const strs = this[key]
+        const op = operation(sqlOf, [Array.isArray(strs) ? strs.join('?') : strs])
+        const t0 = process.hrtime.bigint()
+        const done = () => add('db', frames, t0, op)
+        return then.call(this, (v) => { done(); return ok ? ok(v) : v }, (e) => { done(); if (no) return no(e); throw e })
+      }
+      hooks.push(label)
+    }
+    try { // Bun.sql: its Query keeps its strings in class fields (no setter runs), so the sql functions are wrapped instead;
+      // `import { sql, SQL } from "bun"` reads Bun.sql and Bun.SQL as they are when the app's import runs
+      const tag = (fn) => new Proxy(fn, {
+        apply(t, self, a) { const q = Reflect.apply(t, self, a); if (typeof q?.then === 'function' && !inside.getStore()) { const f = capture(); if (f) born.set(q, f) } return q },
+        get(t, k) {
+          const v = Reflect.get(t, k)
+          if (typeof v !== 'function') return v
+          if (k === 'unsafe' || k === 'file') return tag(v.bind(t))
+          if (k === 'begin' || k === 'transaction' || k === 'savepoint') return (...a) => v.apply(t, a.map((x) => typeof x === 'function' ? (tx, ...r) => x(tag(tx), ...r) : x))
+          if (k === 'reserve') return (...a) => v.apply(t, a).then(tag)
+          return v
+        },
+      })
+      const S = Bun.SQL, q = new S('postgres://x@127.0.0.1:1/x')`select 1` // never awaited: never connects
+      Bun.SQL = new Proxy(S, { construct: (t, a, nt) => tag(Reflect.construct(t, a, nt)), apply: (t, self, a) => tag(Reflect.apply(t, self, a)) })
+      Bun.sql = tag(Bun.sql)
+      lazyThen(q, 'Bun.sql')
+    } catch (e) { warn(`Bun.sql: ${e?.message}`) }
+    try {
+      const pj = require(resolve('postgres'))
+      lazyThen((pj.default || pj)('postgres://x@127.0.0.1:1/x')`select 1`, 'postgres')
+    } catch { /* app does not use postgres.js */ }
+    try { // Bun.redis / RedisClient: every command is its own native method
+      const P = Bun.RedisClient.prototype, skip = new Set(['constructor', 'connect', 'close', 'duplicate', 'subscribe', 'unsubscribe', 'psubscribe', 'punsubscribe'])
+      for (const k of Object.getOwnPropertyNames(P)) { const d = Object.getOwnPropertyDescriptor(P, k); if (!skip.has(k) && typeof d.value === 'function') P[k] = wrap('db', d.value, k === 'send' ? (a) => String(a[0]).toUpperCase() : () => k.toUpperCase()) }
+      hooks.push('Bun.redis')
+    } catch (e) { warn(`Bun.redis: ${e?.message}`) }
+  }
+  try { // node-redis 4.6+/5: every command goes through sendCommand(args)
+    const C = require(require.resolve('@redis/client', { paths: [path.dirname(resolve('redis'))] }))
+    let P = C.createClient({}); while (P && !Object.hasOwn(P, 'sendCommand')) P = Object.getPrototypeOf(P)
+    P.sendCommand = wrap('db', P.sendCommand, (a) => String(a[0]?.[0] ?? '').toUpperCase())
+    hooks.push('redis')
+  } catch { /* app does not use node-redis */ }
   if (origFetch) { globalThis.fetch = wrap('http', origFetch); hooks.push('fetch') } // undici: does not go through http.request
   for (const name of ['http', 'https']) {
     try {
@@ -388,7 +448,7 @@ if (require.main === module && process.versions.bun) { // self-check under Bun: 
   const r = run({ PRIOBY_SDK_ENABLED: '1' }), off = run({ PRIOBY_SDK_ENABLED: '0' })
   fs.rmSync(dir, { recursive: true })
   assert.ok(r.status === 0, `app stopped: ${r.status} ${r.stderr}`)
-  assert.match(r.stderr, /hooks: fetch, http, https;/)
+  assert.match(r.stderr, /hooks: Bun.sql, Bun.redis, fetch, http, https;/)
   assert.doesNotMatch(r.stderr, /is not set/)
   const cpu = JSON.parse(r.stdout).filter((s) => s.labels.labels.some((l) => l.name === '__name__' && l.value === 'prioby_cpu'))
   const prof = Buffer.concat(cpu.map((s) => require('node:zlib').gunzipSync(Buffer.from(s.samples[0].rawProfile, 'base64'))))
