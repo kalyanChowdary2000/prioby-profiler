@@ -5,7 +5,7 @@ The collector names waits from the kernel. Two things are not visible from the k
 | Language | Page | Async DB / HTTP named | Memory |
 |---|---|---|---|
 | Node.js | [node.md](node.md) | `pg`, `mysql2`, `ioredis`, `mongodb`, `fetch`, `http`/`https` (axios, node-fetch, ...), `@grpc/grpc-js` unary calls | live bytes |
-| Bun | [node.md](node.md#bun) | the same as Node, plus `Bun.sql`, postgres.js, `Bun.redis`, node-redis 5; also CPU per JavaScript function, which the agent cannot name under Bun | none: Bun has no heap profiler the SDK can use |
+| Bun | [node.md](node.md#bun) | the same as Node, plus `Bun.sql`, postgres.js, `Bun.redis`, node-redis 5; also CPU per JavaScript function, which the agent cannot name under Bun | heap total only (`[JS heap]`): Bun has no sampling heap profiler, so no stacks |
 | Python | [python.md](python.md) | `asyncpg`, `psycopg` (async), `redis.asyncio`, `aiohttp`, `httpx` (async), `grpcio` unary calls | with `PRIOBY_MEMORY=1`: bytes allocated in 0.2 s of every 10 s and still alive |
 | Ruby | [ruby.md](ruby.md) | `pg`, `mysql2`, `trilogy`, `redis-client` (redis 5+), `Net::HTTP` | with `PRIOBY_MEMORY=1`: bytes allocated in 0.2 s of every 10 s and still alive |
 | Java | [java.md](java.md) | `HttpClient.send`, `HttpClient.sendAsync` (Java 25+), JDBC (`Statement.execute*`) | allocated bytes |
@@ -40,7 +40,7 @@ After that the SDK writes only when something fails, at most one line a minute, 
 | `PRIOBY_MEMORY` | off in Python and Ruby, on in Java and .NET; Node has no switch (on) | `1` sends memory (`prioby_memory`), `0` does not. Python and Ruby default to off: their memory costs the most ([below](#cost-measured-in-the-lab)). The startup line ends with `memory: on` or `memory: off` |
 | `PRIOBY_COUNT` | unset | Function names, comma-separated (`priced,Repo.save`), whose calls and time are counted exactly (`prioby_calls`). Node, Python 3.12+, Ruby, Java 25+, .NET. See [node.md](node.md#count-calls-of-your-functions), [python.md](python.md#count-calls-of-your-functions), [ruby.md](ruby.md#count-calls-of-your-methods), [java.md](java.md#count-calls-of-your-methods), [dotnet.md](dotnet.md#count-calls-of-your-methods) |
 
-Every upload has a 10 second time limit; a failed upload is not retried. At a normal exit the Python, Ruby, Java and .NET SDKs send what they collected since the last upload, waiting at most 2 s.
+Every upload has a 10 second time limit; a failed upload is not retried. At a normal exit (and on SIGTERM for Node and Bun) every SDK sends what it collected since the last upload, waiting at most 2 s.
 
 ### Reaching the Parca server
 
@@ -77,7 +77,7 @@ The SDKs use each runtime's own heap profiler, and the runtimes measure differen
 | Language | Profile type in Parca | What the number is | Limits |
 |---|---|---|---|
 | Node.js | `prioby_memory` `inuse_space` | bytes still alive, sampled about once per 32 KiB allocated | a function V8 inlines into its caller is shown as the caller ([node.md](node.md)) |
-| Bun | none | — | Bun has no sampling heap profiler |
+| Bun | `prioby_memory` `inuse_space` | JavaScriptCore's live heap bytes as of its last collection, under one frame `[JS heap]` | no stacks: Bun has no sampling heap profiler |
 | Python | `prioby_memory` `window_inuse_space` (only with `PRIOBY_MEMORY=1`) | bytes still alive of the objects allocated during 0.2 s of every 10 s: not the memory the process holds | `tracemalloc` is too slow to keep on ([python.md](python.md)) |
 | Ruby | `prioby_memory` `window_inuse_space` (only with `PRIOBY_MEMORY=1`) | bytes still alive of the objects allocated during 0.2 s of every 10 s: not the memory the process holds | one frame per sample: the method that owns the allocating line, not the whole stack; each upload walks the whole heap ([ruby.md](ruby.md#memory)) |
 | Java | `prioby_memory` `alloc_space` | bytes allocated (the allocation rate), not what is still alive | JFR samples at most 150 allocations a second |

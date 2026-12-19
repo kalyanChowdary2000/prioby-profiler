@@ -1,7 +1,7 @@
 #!/bin/sh
 # The local equivalent of CI (.github/workflows/ci.yml). Run from anywhere: sh scripts/check.sh [collector|sdks|config]...
 # No argument runs all three. The end-to-end test on a Docker host is separate: node tests/e2e/run.mjs (tests/e2e/README.md). Stops at the first failure.
-# Needs: Docker (with Compose), Node >= 20, Python >= 3.11. Ruby >= 3.1, or Docker runs the Ruby check.
+# Needs: Docker (with Compose), Node >= 20, Python >= 3.11. Ruby >= 3.1 and Bun, or Docker runs their checks.
 set -eu
 cd "$(dirname "$0")/.."
 passed=""
@@ -21,11 +21,20 @@ ruby_check() {
   fi
 }
 
+bun_check() { # the Node SDK under Bun: bun:jsc is internal, so a Bun release can break the CPU sampler
+  if command -v bun >/dev/null; then
+    bun sdk/node/index.cjs
+  else
+    docker run --rm -v "$PWD/sdk/node:/w:ro" -w /w oven/bun:1.3 bun index.cjs
+  fi
+}
+
 collector() { # go generate (bpf2go) and go test run inside the build stage
   step "collector image (go generate, go test, go build)" docker build -f collector/Dockerfile -t prioby:check .
 }
 sdks() {
   step "Node SDK self-check" node sdk/node/index.cjs
+  step "Node SDK self-check under Bun" bun_check
   step "Python SDK self-check" sh -c 'cd sdk/python && python3 -m prioby'
   step "Ruby SDK self-check" ruby_check
   step "Java SDK build and self-check" sh sdk/java/build.sh

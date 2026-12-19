@@ -126,6 +126,7 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
       - run: node sdk/node/index.cjs
+      - run: docker run --rm -v "$PWD/sdk/node:/w:ro" -w /w oven/bun:1.3 bun index.cjs # the same file under Bun
       - name: npm publish
         working-directory: sdk/node
         env:
