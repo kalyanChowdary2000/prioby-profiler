@@ -697,7 +697,7 @@ async function fnPage(q) {
   if (lat.length) h += `<h2>How long one call takes</h2><p class="lead">Every call is timed and counted in a bucket (a bucket holds the calls between half its limit and its limit), so p99 is "99 of 100 calls took at most this". Averages hide the slow ones; these do not.</p>` +
     table([["Kind"], ["Calls", "n"], ["p50", "n"], ["p95", "n"], ["p99", "n"], ["Calls by time"]], lat.map((l) => `<tr><td><span class="kind" style="--k:${l.sig.color}"><i></i>${H(l.sig.label)}</span></td><td class="n">${int(l.calls)}</td>
       <td class="n">≤ ${amount(l.p50, "nanoseconds")}</td><td class="n">≤ ${amount(l.p95, "nanoseconds")}</td><td class="n"><b>≤ ${amount(l.p99, "nanoseconds")}</b></td><td>${histo(l)}</td></tr>`))
-  if (slow.length) h += `<h2>Its slowest calls</h2>` + slowTable(slow, container, version) + `<p class="small muted">The 5 slowest calls of each process in each 10-second window, kept with their start time.</p>`
+  if (slow.length) h += `<h2>Its slowest calls</h2>` + slowTable(slow, container, version) + `<p class="small muted">The slowest calls of each process in each 10-second window (1 by default, the collector's -slow), kept with their start time.</p>`
   // over time
   h += `<h2>Over time</h2><div class="charts three" id="fncharts"><div class="a"></div><div class="b"></div><div class="c"></div></div>`
   later.push(() => {
