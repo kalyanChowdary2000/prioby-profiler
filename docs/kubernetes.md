@@ -88,7 +88,7 @@ Upload volume per node: [install.md](install.md#upload-volume-per-host).
 
 ## Labels
 
-Every profile from Prioby carries `node`, `namespace`, `pod`, `container`, `container_id`, and `version` taken from the pod label `app.kubernetes.io/version`. So label your pods with their build:
+Every profile from Prioby carries `node`, `namespace`, `pod`, `container`, `container_id`, `container_image`, `region` and `zone` (the node's `topology.kubernetes.io/` labels; the ClusterRole needs `get` on nodes), every pod label named as the agent's `labelmap` names it (`app.kubernetes.io/name` becomes `app_kubernetes_io_name`; the agent's `labeldrop` list left out), and `version` taken from the pod label `app.kubernetes.io/version`. So label your pods with their build:
 
 ```yaml
 metadata:

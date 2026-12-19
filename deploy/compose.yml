@@ -9,6 +9,8 @@
 #
 # Settings (environment variables, all optional):
 #   PARCA           Parca server host:port                       default parca:7070 (the server of --profile parca)
+#   PARCA_SCHEME    http, or https for a server (or proxy) with TLS  default http
+#   PARCA_INSECURE  the agent sends without TLS                  default true; false with PARCA_SCHEME=https
 #   NODE_NAME       name of this host in Parca's node label     default docker-host
 #   OFF_CPU         share of off-CPU events the agent records   default 0.1 (docs/install.md)
 #   CPU_HZ          agent CPU samples per second                default 19
@@ -33,7 +35,7 @@ services:
       - --node=${NODE_NAME:-docker-host}
       - --config-path=/etc/parca-agent/parca-agent.yaml
       - --remote-store-address=${PARCA:-parca:7070}
-      - --remote-store-insecure
+      - --remote-store-insecure=${PARCA_INSECURE:-true}
       - --off-cpu-threshold=${OFF_CPU:-0.1}
       - --profiling-cpu-sampling-frequency=${CPU_HZ:-19}
     privileged: true # as Parca documents the agent
@@ -50,7 +52,7 @@ services:
 
   prioby:
     image: ghcr.io/kalyanchowdary2000/prioby:v1.0.0
-    command: ["-server", "http://${PARCA:-parca:7070}", "-fsync", "-net", "-lock=${PRIOBY_LOCK:-false}", "-fileio=${PRIOBY_FILEIO:-false}", "-runq=${PRIOBY_RUNQ:-false}", "-in=${PRIOBY_IN:-false}", "-chan=${PRIOBY_CHAN:-false}", "-gc=${PRIOBY_GC:-false}", "-calls=${PRIOBY_CALLS:-}", "-metrics", ":9464"] # /status for the Prioby page; not published on the host. -lock, -fileio, -runq, -in: off by default, they cost more (docs/numbers.md#overhead)
+    command: ["-server", "${PARCA_SCHEME:-http}://${PARCA:-parca:7070}", "-fsync", "-net", "-lock=${PRIOBY_LOCK:-false}", "-fileio=${PRIOBY_FILEIO:-false}", "-runq=${PRIOBY_RUNQ:-false}", "-in=${PRIOBY_IN:-false}", "-chan=${PRIOBY_CHAN:-false}", "-gc=${PRIOBY_GC:-false}", "-calls=${PRIOBY_CALLS:-}", "-metrics", ":9464"] # /status for the Prioby page; not published on the host. -lock, -fileio, -runq, -in: off by default, they cost more (docs/numbers.md#overhead)
     environment:
       NODE_NAME: ${NODE_NAME:-docker-host} # the same node label as the agent
       PRIOBY_TOKEN: ${PRIOBY_TOKEN:-}
@@ -65,7 +67,7 @@ services:
       # the socket itself is root-equivalent: remove this line and the labels are left out (SECURITY.md)
       - /var/run/docker.sock:/var/run/docker.sock:ro
     healthcheck: # writes one tiny prioby_ping profile: proves the write path to Parca
-      test: ["CMD", "/prioby", "-server", "http://${PARCA:-parca:7070}", "-ping"]
+      test: ["CMD", "/prioby", "-server", "${PARCA_SCHEME:-http}://${PARCA:-parca:7070}", "-ping"]
       interval: 5m
       start_period: 30s
       start_interval: 5s
@@ -76,7 +78,7 @@ services:
   ui:
     image: ghcr.io/kalyanchowdary2000/prioby-ui:v1.0.0
     environment:
-      PARCA: http://${PARCA:-parca:7070}
+      PARCA: ${PARCA_SCHEME:-http}://${PARCA:-parca:7070}
       PRIOBY_STATUS: prioby:9464
       PRIOBY_TOKEN: ${PRIOBY_TOKEN:-}
       UI_USER: ${UI_USER:-} # a login for the page (basic auth); without it and UI_TOKEN the page is open

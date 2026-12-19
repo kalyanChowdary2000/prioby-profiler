@@ -42,6 +42,7 @@ Optional settings go in front of the command, like `PARCA` above:
 | Setting | Default | What it does |
 |---|---|---|
 | `PARCA` | the Parca server of `--profile parca` | your Parca server, `host:port` |
+| `PARCA_SCHEME`, `PARCA_INSECURE` | `http`, `true` | `https` and `false` for a Parca server (or proxy) with TLS: the collector and the page use `https://`, the agent TLS |
 | `NODE_NAME` | `docker-host` | this server's name in Parca (`node` label) |
 | `OFF_CPU` | `0.1` | share of off-CPU events the agent records (below) |
 | `CPU_HZ` | `19` | agent CPU samples per second (below) |
@@ -102,6 +103,8 @@ Check: `docker exec prioby /prioby -check -server http://<parca-host>:7070`, the
 | `-in` | off | incoming HTTP/1.x requests per route, status class and listening port → `prioby_in` ([numbers](numbers.md#what-a-call-is)) |
 | `-calls` | off | count calls of these native functions → `prioby_calls` (see below) |
 | `-flush` | `10s` | how often profiles are written (1s to 10m) |
+| `-slow` | `1` | slowest network calls kept per process and window, each its own `prioby_slow` series ([limits](#limits)); `0` turns them off |
+| `-tls-cert`, `-tls-key` | none | a client certificate and its key (PEM) for a Parca server or proxy that wants mutual TLS |
 | `-node` | env `NODE_NAME`, else the host name | `node` label on every profile |
 | `-meta` | `auto` | where container names come from: `docker` (the Docker socket), `kubernetes` (the API, this node's pods), `off`; `auto` picks Kubernetes inside a pod, else Docker if its socket is mounted |
 | `-metrics` | off | serve operator metrics on this address, e.g. `:9464`: `/metrics` (Prometheus format) and `/status` (JSON for the Prioby page: version, node, the start-up checks, write counters). The Compose file and the Kubernetes manifest turn it on; the port is not published outside the container network |
@@ -111,9 +114,11 @@ Check: `docker exec prioby /prioby -check -server http://<parca-host>:7070`, the
 
 Environment: `PRIOBY_TOKEN` is sent as a bearer token with every write. `SSL_CERT_FILE` points at your own CA for an `https://` server (the image carries the public CAs).
 
-At start prioby runs the same checks as `-check` and logs each line that is not `ok`. Exit codes: 1 = this host cannot run it (a `FAIL` line says why), or the tracer stopped (so `restart: on-failure` and Kubernetes restart it); 2 = a bad flag, or none of `-fsync`, `-net`, `-lock`, `-chan`, `-gc`, `-fileio`, `-runq`, `-in`, `-calls`.
+At start prioby runs the same checks as `-check` and logs each line that is not `ok`. A probe that cannot load (an older kernel for `-lock` or `-runq`, tracefs not writable, a missing kernel function) is logged as `skipped`, shown as a warning on the **Hosts** page (`/status`), and the others keep running. Exit codes: 1 = this host cannot run it (a `FAIL` line says why), or the tracer stopped (so `restart: on-failure` and Kubernetes restart it); 2 = a bad flag, or none of `-fsync`, `-net`, `-lock`, `-chan`, `-gc`, `-fileio`, `-runq`, `-in`, `-calls`. On SIGTERM (`docker stop`, a rolling update) it writes the current window and any unsent ones, for up to 5 s, then exits 0.
 
-When Parca cannot be reached, prioby keeps up to 30 unsent windows (5 minutes at `-flush 10s`) and sends them, oldest first, once it can; older windows are dropped and counted. In the lab, a 46 s outage lost nothing: 199 of 200 fsync calls made during it arrived (the first call of a new process can be missed).
+`-check` also asks Parca which `node` label the stock agent writes, and warns when it differs from the collector's: give both the same `NODE_NAME`, or one host shows as two half-empty nodes.
+
+When Parca cannot be reached, prioby keeps up to 30 unsent windows (5 minutes at `-flush 10s`) and sends them, oldest first, once it can; older windows are dropped and counted. A window Parca or a proxy rejects with a 4xx other than 408 and 429 (bad request, too large, a wrong token) is dropped at once and counted, so it does not hold back the newer ones. In the lab, a 46 s outage lost nothing: 199 of 200 fsync calls made during it arrived (the first call of a new process can be missed).
 
 Operator metrics (`-metrics`): `prioby_traces_total`, `prioby_net_unjoined_total`, `prioby_series_written_total`, `prioby_write_errors_total`, `prioby_windows_dropped_total`, `prioby_pending_windows`, `prioby_last_write_timestamp_seconds`, `prioby_build_info`.
 
@@ -144,6 +149,7 @@ Fixed sizes in this version. Past them data is lost, not memory: none of them gr
 | A network round's two halves must meet within | 30 s | the half is dropped and counted as unjoined (an idle pooled connection can lose its last round) |
 | Unsent windows while Parca is down | 30 (5 minutes at `-flush 10s`) | the oldest window is dropped, counted in `prioby_windows_dropped_total` |
 | Series per window | not capped | one series per (process, port) with activity; a host with very many short-lived processes makes large uploads. Not measured at scale |
+| Slow-call series (`prioby_slow`) | `-slow` (default 1) per process with network calls, per window | each kept call is a new Parca series (labels `start`, `duration`): at the default, 360 series per hour per busy process, which Parca indexes for as long as it keeps data. `-slow 0` turns them off; v1.0.0 kept 5 |
 
 ## Protect Parca
 

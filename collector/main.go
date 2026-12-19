@@ -284,8 +284,9 @@ func run() int {
 		say := func(l string) { fmt.Println(l) }
 		say("prioby " + version)
 		good := report(hostChecks(h, len(calls) > 0), say)
-		if err := pingServer(); err != nil {
-			say("FAIL  Parca server " + *server + ": " + err.Error())
+		pingErr := pingServer()
+		if pingErr != nil {
+			say("FAIL  Parca server " + *server + ": " + pingErr.Error())
 			good = false
 		} else {
 			say("ok    Parca server " + *server)
@@ -305,10 +306,12 @@ func run() int {
 			}
 		}
 		say("info  node label: " + *node)
-		nctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		an, err := agentNodes(nctx, *server, token)
-		cancel()
-		say(nodeLine(*node, an, err))
+		if pingErr == nil {
+			nctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			an, err := agentNodes(nctx, *server, token)
+			cancel()
+			say(nodeLine(*node, an, err))
+		}
 		if !good {
 			return 1
 		}
@@ -495,8 +498,7 @@ func run() int {
 		}
 	}
 	if attached == 0 && gp == nil && cc == nil {
-		logf("no probe could load (see above)")
-		return 1
+		logf("no probe could load (see above): running with nothing to write") // a restart would fail the same way
 	}
 	if *metricsAddr != "" {
 		m.serve(*metricsAddr) // after the probes: m.checks is final

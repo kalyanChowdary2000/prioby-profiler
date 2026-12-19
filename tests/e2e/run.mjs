@@ -13,7 +13,9 @@ import { dirname, join, resolve } from "node:path"
 
 const ROOT = resolve(dirname(new URL(import.meta.url).pathname), "../..")
 const KEEP = process.argv.includes("--keep"), SHOTS = process.argv.includes("--shots")
-const ENV = { ...process.env, PARCA_PORT: "7080", UI_PORT: "7181", NODE_NAME: "e2e-node", PRIOBY_CALLS: "main.scoreOrders" }
+// Every optional collector flag on (S16): what is not supported on this kernel is skipped by the collector and reported.
+const OPT = { PRIOBY_LOCK: "true", PRIOBY_FILEIO: "true", PRIOBY_RUNQ: "true", PRIOBY_IN: "true", PRIOBY_CHAN: "true", PRIOBY_GC: "true" }
+const ENV = { ...process.env, PARCA_PORT: "7080", UI_PORT: "7181", NODE_NAME: "e2e-node", PRIOBY_CALLS: "main.scoreOrders", ...OPT }
 const TRY = ["compose", "-p", "prioby-e2e", "-f", "deploy/compose.yml", "-f", "deploy/compose.build.yml", "--profile", "parca"]
 const DEMO = ["compose", "-p", "prioby-e2e-demo", "-f", "deploy/demo/compose.yml", "-f", "tests/e2e/compose.yml"]
 const UI = "http://127.0.0.1:7181", SHOP = "http://127.0.0.1:9180", PARCA = "http://127.0.0.1:7080"
@@ -169,6 +171,26 @@ try {
     const mem = Object.values(a.memory)[0]
     check(mem?.rows.some((r) => r.fn === "renderCatalogRows" && r.shareA > 0), `renderCatalogRows missing from memory: ${JSON.stringify(mem?.rows.map((r) => r.fn))}`)
     return { ...out, memory: Object.keys(a.memory) }
+  })
+
+  await scenario("S16", "Optional probes (-lock, -fileio, -runq, -in, -chan, -gc): each loads or is skipped with a reason; incoming requests per route match the app", async () => {
+    const logs = docker(...TRY, "logs", "prioby")
+    const attached = [...logs.matchAll(/probe (\w+) attached/g)].map((m) => m[1]), skipped = [...logs.matchAll(/^.*skipped: .*$/gm)].map((m) => m[0])
+    // -fileio and -in need nothing past 5.10 and -lock 5.15 (the host's -check lines): they must load
+    for (const p of ["lock_wait", "fileio_wait", "request_time"]) check(attached.includes(p), `probe ${p} not attached: ${skipped.join("; ") || logs.slice(-2000)}`)
+    const st = await shopStats(), sel = '{container="demo-shop",version="1.0"}'
+    const routes = Object.fromEntries((await series(`prioby_in:requests:count:requests:count:delta${sel}`, ["route"])).map((s) => [s.labels.route, s.total]))
+    for (const r of ["GET /db", "GET /net", "POST /disk", "GET /cpu"]) check(routes[r] > 0, `route ${r} missing from prioby_in: ${JSON.stringify(routes)}`)
+    check(near(routes["GET /db"], st.listProducts.calls, 0.05), `GET /db: ${routes["GET /db"]} requests, the app served ${st.listProducts.calls} (more than 5% apart)`)
+    const writes = (await series(`prioby_fileio:calls:count:calls:count:delta${sel}`, ["op"])).find((s) => s.labels.op === "write")?.total ?? 0
+    check(writes > 0, "no file writes in prioby_fileio: POST /disk writes a receipt file")
+    // lock, run-queue, channel and GC waits depend on the kernel and the load: counted, not required
+    const seen = {}
+    for (const [k, t] of [["lock", "prioby_lock"], ["runq", "prioby_runq"], ["chan", "prioby_chan"], ["gc", "prioby_gc"]]) {
+      const c = t === "prioby_gc" ? "pauses:count:pauses:count" : "calls:count:calls:count"
+      seen[k] = (await series(`${t}:${c}:delta${sel}`).catch(() => [])).reduce((n, s) => n + s.total, 0)
+    }
+    return { attached, skipped, routes, dbRequests: routes["GET /db"], appDbCalls: st.listProducts.calls, fileWrites: writes, seen }
   })
 
   // ---------- build 2.0: scoreOrders does twice the work ----------
