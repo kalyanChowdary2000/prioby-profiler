@@ -33,9 +33,10 @@ func TestJoinEitherOrder(t *testing.T) {
 	}
 
 	j.addStack(3, k, fr, now)
-	j.expire(now.Add(time.Minute), 30*time.Second)
-	if len(j.pending) != 0 || j.dropped != 1 {
-		t.Fatalf("expire: pending=%d dropped=%d", len(j.pending), j.dropped)
+	j.addDur(4, netEvent{dur: 7e6, pid: 42, dport: 5432}, now) // its stack never comes: its time is returned
+	durs := j.expire(now.Add(time.Minute), 30*time.Second)
+	if len(j.pending) != 0 || j.dropped != 2 || len(durs) != 1 || durs[0].dur != 7e6 || durs[0].pid != 42 {
+		t.Fatalf("expire: pending=%d dropped=%d durs=%+v", len(j.pending), j.dropped, durs)
 	}
 }
 

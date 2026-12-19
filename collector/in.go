@@ -42,11 +42,15 @@ func newInProbe(onReq func(id uint64, e netEvent)) *inProbe {
 		if err := spec.Variables["self_pid"].Set(uint32(os.Getpid())); err != nil {
 			return nil, err
 		}
+		if err := spec.Variables["own_gap"].Set(ownGap()); err != nil {
+			return nil, err
+		}
 		var o inObjects
 		if err := spec.LoadAndAssign(&o, loadOpts(ref)); err != nil {
 			return nil, fmt.Errorf("load in: %w", err)
 		}
 		cl := []io.Closer{&o}
+		addLost(o.Lost)
 		if err := inStream.bind(o.Cfg); err != nil {
 			return cl, fmt.Errorf("in sampling: %w", err)
 		}
@@ -63,7 +67,7 @@ func newInProbe(onReq func(id uint64, e netEvent)) *inProbe {
 			return cl, fmt.Errorf("listening ports: %w", err)
 		}
 		// Server threads wait for the next request inside tcp_recvmsg: room for 4,096 at once (waits.go).
-		ret, err := link.Kretprobe("tcp_recvmsg", o.RecvExit, &link.KprobeOptions{RetprobeMaxActive: 4096, TraceFSPrefix: tracefsGroup})
+		ret, err := link.Kretprobe("tcp_recvmsg", o.RecvExit, retOpts)
 		if err != nil {
 			return cl, fmt.Errorf("attach tcp_recvmsg return: %w", err)
 		}
@@ -106,7 +110,9 @@ func reqEvent(r inHttpReq) netEvent {
 
 // sweep ends the requests whose response has had no write for inIdle (the connection is idle, or
 // closed by a path tcp_close does not see). A request the probe ends at the same moment is sent
-// twice: the second copy finds no stack and is dropped as unjoined.
+// twice: the second copy finds no stack and is counted again as not unwound.
+// shortcut: that double count needs the probe to end it within the microseconds between the read
+// and the delete below; dedupe by id in the joiner if it shows up.
 func (p *inProbe) sweep() {
 	if p.reqs == nil {
 		return

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -370,6 +371,7 @@ func newGrpcProbe(fns []goProbeFn, onCall func(seriesKey, []frame, uint64, uint)
 	if err := spec.LoadAndAssign(&g.objs, nil); err != nil {
 		return nil, fmt.Errorf("load grpc: %w", err)
 	}
+	addLost(g.objs.Lost)
 	for _, f := range fns {
 		if f.kind < kindGC {
 			if err := goStreams[f.kind].bind(g.objs.Cfg); err != nil {
@@ -397,6 +399,9 @@ func (g *grpcProbe) Close() error {
 	return errors.Join(append(errs, g.objs.Close())...)
 }
 
+// grpcDropped: calls and waits whose process could not be read (exited, executable unknown, no bias).
+var grpcDropped atomic.Uint64
+
 func (g *grpcProbe) read(rec []byte) {
 	c := &g.c
 	if !decodeCall(rec, c) {
@@ -404,6 +409,7 @@ func (g *grpcProbe) read(rec []byte) {
 	}
 	p, ok := g.proc(c.Pid)
 	if !ok {
+		grpcDropped.Add(1)
 		return
 	}
 	kind, e := min(int(c.Kind&0xff), kindGC), uint(c.Kind>>8)

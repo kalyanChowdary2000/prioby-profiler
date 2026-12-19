@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* Shared by net.bpf.c and in.bpf.c: listening ports (which side of a connection a socket is) and
- * the user buffer of a send or receive. Include after vmlinux.h and the bpf headers. */
+/* Shared by net.bpf.c and in.bpf.c: listening ports (which side of a connection a socket is), the
+ * user buffer of a send or receive, and walk_bits. Include after vmlinux.h, the bpf headers and sample.h. */
 
 struct lkey {
   __u32 netns; // network namespace inode
@@ -83,4 +83,47 @@ static __always_inline __u64 msg_buf(struct msghdr *msg, __u64 size, const __u8 
   *buf    = (const __u8 *)v.iov_base + off;
   __u64 n = v.iov_len - off;
   return n < size ? n : size;
+}
+
+// Own walks: before the host-wide coin (sample.h coin_bits), each process gets one stack walk per
+// stream and OWN_NS, so a quiet app's calls are named however busy its neighbours are. Host-wide, a
+// stream's own walks are at most one per own_gap ns (the collector sets it to half the stream's
+// budget; 0: none). An own walk stands for itself only: its id carries s = 0, so it claims none of
+// the calls not unwound, which the coin's walks alone share (agg.addRest).
+#define OWN_NS 1000000000ULL
+
+const volatile __u64 own_gap = 0;
+
+struct own_key {
+  __u32 pid;
+  __u32 stream;
+};
+
+struct {
+  __uint(type, BPF_MAP_TYPE_LRU_HASH);
+  __uint(max_entries, 16384);
+  __type(key, struct own_key);
+  __type(value, __u64); // the process's last own walk
+} own SEC(".maps");
+
+struct {
+  __uint(type, BPF_MAP_TYPE_ARRAY);
+  __uint(max_entries, 8);
+  __type(key, __u32);
+  __type(value, __u64); // the stream's last own walk, host-wide
+} own_any SEC(".maps");
+
+// walk_bits: stream i's id bits for an event of the current process (as coin_bits).
+static __always_inline __u64 walk_bits(__u32 i)
+{
+  __u64 now        = bpf_ktime_get_ns();
+  struct own_key k = {.pid = bpf_get_current_pid_tgid() >> 32, .stream = i};
+  __u64 *p         = bpf_map_lookup_elem(&own, &k);
+  __u64 *any       = bpf_map_lookup_elem(&own_any, &i);
+  if (own_gap && any && (!p || now - *p >= OWN_NS) && now - *any >= own_gap) {
+    *any = now;
+    bpf_map_update_elem(&own, &k, &now, BPF_ANY);
+    return 0; // s = 0: unwound
+  }
+  return coin_bits(i);
 }

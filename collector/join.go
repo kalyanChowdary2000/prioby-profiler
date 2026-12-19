@@ -52,7 +52,7 @@ type joiner struct {
 	mu      sync.Mutex
 	pending map[uint64]*half
 	wakers  map[uint64]stackAt
-	dropped uint64 // halves that never found their partner
+	dropped uint64 // halves that never found their partner (a duration is still counted: expire)
 }
 
 func newJoiner() *joiner { return &joiner{pending: map[uint64]*half{}, wakers: map[uint64]stackAt{}} }
@@ -122,8 +122,9 @@ func (j *joiner) unjoined() uint64 {
 }
 
 // expire forgets halves older than ttl (a lost trace, or a round still open), and wakers'
-// stacks no round took (a wake with no send after it; not a drop).
-func (j *joiner) expire(now time.Time, ttl time.Duration) {
+// stacks no round took (a wake with no send after it; not a drop). It returns the durations among
+// those halves, for the caller to count as not unwound: only a stack's half carries no time.
+func (j *joiner) expire(now time.Time, ttl time.Duration) (durs []netEvent) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	for id, w := range j.wakers {
@@ -135,6 +136,10 @@ func (j *joiner) expire(now time.Time, ttl time.Duration) {
 		if now.Sub(h.at) > ttl {
 			delete(j.pending, id)
 			j.dropped++
+			if h.hasDur {
+				durs = append(durs, h.netEvent)
+			}
 		}
 	}
+	return durs
 }

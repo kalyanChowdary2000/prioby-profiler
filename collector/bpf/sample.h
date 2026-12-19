@@ -7,7 +7,8 @@
  * can share its time among the stacks that were unwound (agg.addW, agg.addRest).
  *   pps(dur, e): probability min(1, dur / 2^e), e in [10,40]: every event of 2^e ns or more is unwound.
  *   coin(s):     probability 2^-s, s in [0,20].
- *   coin_bits(i): stream i's coin as id bits (net.bpf.c, in.bpf.c): s at bits 40-45, ID_NOSTACK if lost. */
+ *   coin_bits(i): stream i's coin as id bits (net.bpf.c, in.bpf.c): s at bits 40-45, ID_NOSTACK if lost;
+ *                 they call it through walk_bits (sock.h), which first gives each process walks of its own. */
 
 struct {
   __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -46,4 +47,21 @@ static __always_inline __u64 coin_bits(__u32 i)
 {
   __u32 s = cfg_get(i, 0, 20, 6);
   return (__u64)s << ID_S_SHIFT | (coin(s) ? 0 : ID_NOSTACK);
+}
+
+// Records the ring buffer of net.bpf.c, in.bpf.c or grpc.bpf.c had no room for: the collector sums
+// them per CPU (prioby_ring_lost_total).
+struct {
+  __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+  __uint(max_entries, 1);
+  __type(key, __u32);
+  __type(value, __u64);
+} lost SEC(".maps");
+
+static __always_inline void count_lost(void)
+{
+  __u32 k  = 0;
+  __u64 *n = bpf_map_lookup_elem(&lost, &k);
+  if (n)
+    *n += 1;
 }

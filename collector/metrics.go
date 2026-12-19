@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"sync/atomic"
 )
 
@@ -14,6 +16,8 @@ type metrics struct {
 	pendingWindows, lastWrite                  atomic.Int64
 	traces                                     func() uint64 // stacks received from the tracer
 	unjoined                                   func() uint64 // network rounds whose two halves never met
+	inUnjoined                                 func() uint64 // the same for incoming requests
+	missed                                     func() uint64 // hand-off rounds whose waker's stack did not arrive
 	node                                       string
 	checks                                     []check // the start-up host report (prioby -check)
 }
@@ -25,7 +29,11 @@ func (m *metrics) write(w io.Writer) {
 	}{
 		{"prioby_build_info", "gauge", "Version of the collector.", fmt.Sprintf("{version=%q} 1", version)},
 		{"prioby_traces_total", "counter", "Stacks received from the tracer for prioby's probes.", m.traces()},
-		{"prioby_net_unjoined_total", "counter", "Network rounds dropped because the stack or the duration never arrived.", m.unjoined()},
+		{"prioby_net_unjoined_total", "counter", "Network rounds whose stack and duration never met (a duration alone is still counted, as [not unwound]).", m.unjoined()},
+		{"prioby_in_unjoined_total", "counter", "Incoming requests whose stack and duration never met (a duration alone is still counted, as [not unwound]).", m.inUnjoined()},
+		{"prioby_ring_lost_total", "counter", "Network rounds, incoming requests and Go calls lost because a probe's ring buffer was full.", ringLost()},
+		{"prioby_go_calls_dropped_total", "counter", "Go calls and waits dropped because their process could not be read (exited, executable not found).", grpcDropped.Load()},
+		{"prioby_handoff_missed_total", "counter", "Hand-off rounds charged to the hand-off thread because the waking thread's stack did not arrive.", m.missed()},
 		{"prioby_series_written_total", "counter", "Series written to Parca.", m.seriesWritten.Load()},
 		{"prioby_write_errors_total", "counter", "Failed writes to Parca (the window is retried).", m.writeErrors.Load()},
 		{"prioby_windows_dropped_total", "counter", "Flush windows dropped because Parca stayed unreachable.", m.windowsDropped.Load()},
@@ -37,6 +45,11 @@ func (m *metrics) write(w io.Writer) {
 			v = s
 		}
 		fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s %s\n%s%s\n", l.name, l.help, l.name, l.typ, l.name, v)
+	}
+	sh := shifts()
+	fmt.Fprint(w, "# HELP prioby_sampling_shift Sampling shift per stream: about 1 in 2^shift events is unwound (net, connect, dns, in), or those under 2^shift ns are sampled (the others).\n# TYPE prioby_sampling_shift gauge\n")
+	for _, n := range slices.Sorted(maps.Keys(sh)) {
+		fmt.Fprintf(w, "prioby_sampling_shift{stream=%q} %d\n", n, sh[n])
 	}
 }
 
@@ -64,6 +77,11 @@ func (m *metrics) status(w io.Writer) error {
 		"checks":         cs,
 		"traces":         m.traces(),
 		"netUnjoined":    m.unjoined(),
+		"inUnjoined":     m.inUnjoined(),
+		"ringLost":       ringLost(),
+		"goCallsDropped": grpcDropped.Load(),
+		"handoffMissed":  m.missed(),
+		"shifts":         shifts(),
 		"seriesWritten":  m.seriesWritten.Load(),
 		"writeErrors":    m.writeErrors.Load(),
 		"windowsDropped": m.windowsDropped.Load(),

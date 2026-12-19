@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/cilium/ebpf"
 )
@@ -70,6 +71,23 @@ func tickStreams() {
 			s.v = v
 		}
 	}
+}
+
+// ownGap: the host-wide gap between a stream's own walks (bpf/sock.h own_gap), so they take at most
+// half its budget.
+func ownGap() uint64 { return uint64(2*time.Second) / uint64(walksPerCPU*runtime.NumCPU()) }
+
+// shifts: each bound stream's shift, by name (/metrics, /status).
+func shifts() map[string]uint32 {
+	streams.Lock()
+	defer streams.Unlock()
+	m := map[string]uint32{}
+	for _, s := range streams.l {
+		if s.cfg != nil {
+			m[s.name] = s.v
+		}
+	}
+	return m
 }
 
 // streamShifts: "name=v" per bound stream, for the log.
