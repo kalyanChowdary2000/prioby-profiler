@@ -189,6 +189,9 @@ export function parcaClient(server = "http://localhost:7070", token = process.en
 
 // --- the comparison ---
 export const CPU = "parca_agent:samples:count:cpu:nanoseconds:delta"
+// the Bun SDK's JS CPU: the agent cannot name JavaScriptCore's frames, so for those apps it replaces the agent's
+// CPU per function (the apps list stays on the agent's, which counts native time and every thread)
+export const JS_CPU = "prioby_cpu:samples:count:cpu:nanoseconds:delta"
 export const CALLS = "prioby_calls:calls:count:calls:count:delta"
 export const WAITS = [ // title, wait type, calls type, extra matcher
   // network: the TCP rounds, Go gRPC calls and Go HTTP requests that got a reply; connects, DNS, failed calls and gRPC
@@ -225,14 +228,18 @@ export async function collect(p, container, version, range) {
   if (!side.containerIds.length) return { side }
   // collector and SDK series carry container_id: select them by the ids the agent saw
   const idSel = (extra = "") => `{container_id=~"${side.containerIds.join("|")}"${extra}}`
-  const types = ((await p.get("/profiles/types", {}))?.types ?? []).filter((t) => t.name === "prioby_memory")
+  const all = (await p.get("/profiles/types", {}))?.types ?? [], types = all.filter((t) => t.name === "prioby_memory")
   const queries = { cpu: CPU + agentSel, calls: CALLS + idSel(), slow: SLOW + idSel() }
+  if (all.some((t) => t.name === "prioby_cpu")) queries.jsCpu = JS_CPU + idSel()
   for (const [title, waitT, callsT, extra] of WAITS) { queries[title] = waitT + idSel(extra); queries[title + " calls"] = callsT + idSel(extra) }
   for (const t of types) queries["memory " + t.sampleType] = typeQuery(t) + idSel()
   const got = Object.fromEntries(await Promise.all(Object.entries(queries).map(async ([k, q]) => [k, await p.profile(q, range, { skipKernel: /^prioby_(net|fsync):/.test(q) })])))
+  side.jsCpu = got.jsCpu?.total > 0
+  if (side.jsCpu) queries.cpu = queries.jsCpu
+  delete queries.jsCpu
   return {
     side, queries,
-    cpu: got.cpu, calls: got.calls,
+    cpu: side.jsCpu ? got.jsCpu : got.cpu, calls: got.calls,
     waits: Object.fromEntries(WAITS.map(([title]) => [title, { wait: got[title], calls: got[title + " calls"] }])),
     memory: Object.fromEntries(types.map((t) => [t.sampleType, { live: !t.delta, prof: got["memory " + t.sampleType] }])),
   }
@@ -320,7 +327,8 @@ async function main() {
   }
   const counted = out.cpu.some((r) => r.a.calls || r.b.calls)
   const perCall = (v) => (v == null ? "—" : (v / 1e3).toFixed(1))
-  md.push("", `## CPU per function (stock agent${counted ? "; calls from prioby -calls" : ""}). App CPU: ${arrow(out.cpuTotalNs.a, out.cpuTotalNs.b, ms)} ms`, "",
+  const js = out.sides.a.jsCpu || out.sides.b.jsCpu
+  md.push("", `## ${js ? `JS CPU per function (Bun SDK${out.sides.a.jsCpu && out.sides.b.jsCpu ? "" : "; one side has only the agent's CPU: not comparable"}` : "CPU per function (stock agent"}${counted ? "; calls from prioby -calls" : ""}). App ${js ? "JS " : ""}CPU: ${arrow(out.cpuTotalNs.a, out.cpuTotalNs.b, ms)} ms`, "",
     `| function | CPU ms (A → B) | share of app CPU (A → B) | change, points |${counted ? " calls (A → B) | CPU µs per call (A → B) |" : ""}`, `|---|---|---|---|${counted ? "---|---|" : ""}`,
     ...out.cpu.map((r) => `| ${r.fn} | ${arrow(r.a.ns, r.b.ns, ms)} | ${arrow(r.a.share, r.b.share, pct)} | ${r.deltaPoints >= 0 ? "+" : ""}${r.deltaPoints.toFixed(1)} |` +
       (counted ? ` ${r.a.calls} → ${r.b.calls} | ${arrow(r.a.nsPerCall, r.b.nsPerCall, perCall)} |` : "")))

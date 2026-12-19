@@ -385,7 +385,7 @@ async function app(q) {
   const A = figures(mine.filter((a) => !version || a.version === version).reduce((x, a) => ({ ...x, cpuNs: x.cpuNs + a.cpuNs, netNs: x.netNs + a.netNs, netCalls: x.netCalls + a.netCalls, fsyncNs: x.fsyncNs + a.fsyncNs, fsyncCalls: x.fsyncCalls + a.fsyncCalls,
     last: Math.max(x.last, a.last), memBytes: a.memBytes == null ? x.memBytes : (x.memBytes ?? 0) + a.memBytes, nodes: [...new Set([...x.nodes, ...a.nodes])],
     spark: Object.fromEntries(Object.keys(x.spark).map((k) => [k, x.spark[k].map((v, i) => v + a.spark[k][i])])) }), { container, version, cpuNs: 0, netNs: 0, netCalls: 0, fsyncNs: 0, fsyncCalls: 0, last: 0, memBytes: null, nodes: [], spark: zero() }), d, all.buckets)
-  const Q = out.queries, counted = out.cpu.some((r) => r.a.calls), keys = Object.keys(out.waits)
+  const Q = out.queries, counted = out.cpu.some((r) => r.a.calls), keys = Object.keys(out.waits), KL = { ...KIND_LABEL, cpu: cpuLabel(out) }
   const waitsOf = (i) => out.waits[keys[i]] ?? []
   const sdkRows = waitsOf(2).length + waitsOf(3).length + waitsOf(4).length, mem = Object.entries(out.memory)
   const has = { parca: A.cpuNs > 0, prioby: A.netCalls + A.fsyncCalls > 0 || waitsOf(0).length + waitsOf(1).length > 0, sdk: sdkRows + mem.length > 0 || A.memBytes != null }
@@ -394,7 +394,7 @@ async function app(q) {
     <div class="apphead"><div><h1>${H(container)}</h1><div class="meta"><span><span class="dot${A.live ? " on" : ""}"></span>${A.live ? "Live" : "Idle"} · last data ${ago(A.last)}</span><span>·</span><span>host ${H(A.nodes.join(", ") || "?")}</span></div></div>
     <div class="spacer"></div><div class="toolbar" style="margin:0">${versions.length ? `<div class="seg" role="group" aria-label="Build">${versions.length > 1 ? `<a href="${href("app", { ...keep, version: "" })}" class="${version ? "" : "on"}">all builds</a>` : ""}${versions.map((v) => `<a href="${href("app", { ...keep, version: v })}" class="${v === version || versions.length === 1 ? "on" : ""}">${H(v)}</a>`).join("")}</div>` : ""}
     ${versions.length > 1 ? `<a class="iconbtn" href="${href("compare", { container, a: versions[0], b: versions[1] })}">Compare builds →</a>` : ""}</div></div>
-    <div class="srcs"><span class="muted small">Data from:</span>${src(has.parca, "Parca agent", "CPU per function", "no CPU data")}${src(has.prioby, "Prioby collector", "network and disk waits per function", "no network or disk waits seen")}${src(has.sdk, "Prioby SDK", "async calls and memory per function", "not installed (optional, adds async calls and memory)")}</div>`
+    <div class="srcs"><span class="muted small">Data from:</span>${src(has.parca, "Parca agent", out.sides.a.jsCpu ? "the app's CPU" : "CPU per function", "no CPU data")}${src(has.prioby, "Prioby collector", "network and disk waits per function", "no network or disk waits seen")}${src(has.sdk || out.sides.a.jsCpu, "Prioby SDK", `${out.sides.a.jsCpu ? "JS CPU, " : ""}async calls and memory per function`, "not installed (optional, adds async calls and memory)")}</div>`
   const big = [[0, "waiting on databases and services"], [1, "waiting on disk flushes"], [2, "in async database calls"], [3, "in async HTTP calls"], [4, "in gRPC calls"]]
     .flatMap(([i, what]) => waitsOf(i).slice(0, 1).map((r) => ({ ...r, what }))).sort((x, y) => y.a.ns - x.a.ns)[0]
   const hot = out.hot?.[0], hotKind = hot && SIGNALS[keys.indexOf(hot.kind)]
@@ -435,7 +435,7 @@ async function app(q) {
   // every function, every signal, one list
   const rows = [
     ...SIGNALS.flatMap(([k, label, color, source], i) => waitsOf(i).map((r) => ({ k, label, color, source, fn: r.fn, ns: r.a.ns, calls: r.a.calls, query: Q[keys[i]], callsQ: Q[keys[i] + " calls"] }))),
-    ...out.cpu.map((r) => ({ k: "cpu", label: "CPU", color: "var(--cpu)", source: "Parca", fn: r.fn, ns: r.a.ns, calls: r.a.calls || null, query: Q.cpu, callsQ: counted ? Q.calls : null })),
+    ...out.cpu.map((r) => ({ k: "cpu", label: KL.cpu, color: "var(--cpu)", source: out.sides.a.jsCpu ? "SDK" : "Parca", fn: r.fn, ns: r.a.ns, calls: r.a.calls || null, query: Q.cpu, callsQ: counted ? Q.calls : null })),
   ].filter((r, _, all) => !(r.fn.endsWith("-fm") && all.some((o) => o.k === r.k && o.fn === r.fn.slice(0, -3)))) // Go's method-value wrapper: the same time as its method
     .sort((x, y) => y.ns - x.ns)
   // one row per function, a column per kind of work: a function's CPU, network and disk side by side
@@ -457,11 +457,11 @@ async function app(q) {
   appSignals = signalsOf(out)
   later.push(() => loadLines(groups, rows))
   h += `<h2>Functions</h2><p class="lead">Each function once, with what it spent its time on: CPU, network (databases and services), disk flushes, SDK calls. Under a time: how many round trips, flushes or calls, × the time of one. A function's time includes the functions it calls; <b>Its own</b> is the part that is not in another function shown here. <b>Click a function to trace it</b>, or <b>open ↗</b> for its own page.</p>
-    <div class="toolbar"><div class="seg" id="fkind" role="group" aria-label="Show"><button type="button" data-kind="" class="on">All <span class="c">${groups.length}</span></button>${kinds.map((k) => { const n = groups.filter((g) => g.by[k]).length; return `<button type="button" data-kind="${k}"${n ? ` title="Functions with ${H(KIND_LABEL[k])} time, most first"` : ` disabled title="${H(whyNone[k])}"`}>${KIND_LABEL[k]} <span class="c">${n}</span>${layer(layerOfKind(k))}</button>` }).join("")}<button type="button" data-kind="own" title="Functions by their own time, most first: where to look first">Its own</button></div>
+    <div class="toolbar"><div class="seg" id="fkind" role="group" aria-label="Show"><button type="button" data-kind="" class="on">All <span class="c">${groups.length}</span></button>${kinds.map((k) => { const n = groups.filter((g) => g.by[k]).length; return `<button type="button" data-kind="${k}"${n ? ` title="Functions with ${H(KL[k])} time, most first"` : ` disabled title="${H(whyNone[k])}"`}>${KL[k]} <span class="c">${n}</span>${layer(layerOfKind(k))}</button>` }).join("")}<button type="button" data-kind="own" title="Functions by their own time, most first: where to look first">Its own</button></div>
     ${out.roots.length ? `<span class="muted small">Code:</span>${[...out.roots.filter((r) => r.pattern === match), ...out.roots.filter((r) => r.pattern !== match)].slice(0, 4).map((r) => `<a class="chip${r.pattern === match ? " on" : ""}" href="${href("app", { container, version, match: r.pattern })}">${H(r.root)}</a>`).join("")}<a class="chip${match ? "" : " on"}" href="${href("app", { container, version, match: "" })}">all functions</a>` : ""}</div>` +
-    `<div id="fns">` + table([["Function"], ["Load over time"], ...cols.map((k) => [`<span class="kind" style="--k:${colorOf[k]}"><i></i>${KIND_LABEL[k]}</span>`, "n"]), ...(rest.length ? [[`<span title="${H(rest.map((k) => KIND_LABEL[k]).join(", "))}">Other</span>`, "n"]] : []), ["<span title=\"Time in its own code and its own calls, not in the functions it calls\">Its own</span>", "n"], ["Time measured", "n"]],
+    `<div id="fns">` + table([["Function"], ["Load over time"], ...cols.map((k) => [`<span class="kind" style="--k:${colorOf[k]}"><i></i>${KL[k]}</span>`, "n"]), ...(rest.length ? [[`<span title="${H(rest.map((k) => KIND_LABEL[k]).join(", "))}">Other</span>`, "n"]] : []), ["<span title=\"Time in its own code and its own calls, not in the functions it calls\">Its own</span>", "n"], ["Time measured", "n"]],
       groups.map((g) => `<tr data-kinds="${[...Object.keys(g.by), ...(g.own ? ["own"] : [])].join(" ")}" data-total="${g.total}" data-own="${g.own}"${kinds.map((k) => g.by[k] ? ` data-${k}="${g.by[k].ns}"` : "").join("")}><td class="fn">${fnButton(g.fn, Q.cpu)} <a class="open" href="${fnHref(container, version, g.fn)}" title="Open its own page">open ↗</a></td><td id="${g.id}" class="ld"><span class="muted small">…</span></td>
-        ${cols.map((k) => cell(g.by[k])).join("")}${rest.length ? otherCell(g) : ""}<td class="n">${g.own ? `${amount(g.own, "nanoseconds")}<div class="small muted">${pct(g.own / g.total)}</div>` : '<span class="muted">—</span>'}</td><td class="n"><b>${amount(g.total, "nanoseconds")}</b><div class="stack mini" style="width:${Math.max(4, 120 * g.total / max).toFixed(0)}px">${kinds.filter((k) => g.by[k] && !(g.by.net && (k === "db" || k === "http"))).map((k) => `<span style="--k:${colorOf[k]};flex:${g.by[k].ns}" title="${KIND_LABEL[k]}: ${amount(g.by[k].ns, "nanoseconds")}"></span>`).join("")}</div></td></tr>`), "No functions in this time range.") +
+        ${cols.map((k) => cell(g.by[k])).join("")}${rest.length ? otherCell(g) : ""}<td class="n">${g.own ? `${amount(g.own, "nanoseconds")}<div class="small muted">${pct(g.own / g.total)}</div>` : '<span class="muted">—</span>'}</td><td class="n"><b>${amount(g.total, "nanoseconds")}</b><div class="stack mini" style="width:${Math.max(4, 120 * g.total / max).toFixed(0)}px">${kinds.filter((k) => g.by[k] && !(g.by.net && (k === "db" || k === "http"))).map((k) => `<span style="--k:${colorOf[k]};flex:${g.by[k].ns}" title="${KL[k]}: ${amount(g.by[k].ns, "nanoseconds")}"></span>`).join("")}</div></td></tr>`), "No functions in this time range.") +
     `<p class="small muted">— : none, or too little to be in that kind's top 40 (then not in its time measured either). Time measured adds up the kinds shown; the SDK's async database and HTTP calls are not added again when the network already timed them.</p></div>`
   // fn= in the link opens that function's trace
   if (q.get("fn")) later.push(() => [...document.querySelectorAll("#fns button.fnbtn")].find((b) => b.dataset.fn === q.get("fn"))?.click())
@@ -491,7 +491,7 @@ async function app(q) {
     h += `<h2>Memory per function <span class="muted small">from the SDK</span></h2>` + rateChart(qy, m.live ? "Memory in use over time" : "Memory allocated over time") +
       table([["Function"], ["Share of memory", "n"]], m.rows.map((r) => `<tr><td class="fn">${fnButton(r.fn, qy)}</td><td class="n">${bar(r.shareA, 1, pct(r.shareA), "var(--mem)")}</td></tr>`))
   }
-  const flames = [["CPU", Q.cpu, A.cpuNs], ["Network", Q[keys[0]], waitsOf(0).length], ["Disk", Q[keys[1]], waitsOf(1).length]].filter((f) => f[2])
+  const flames = [[KL.cpu, Q.cpu, A.cpuNs], ["Network", Q[keys[0]], waitsOf(0).length], ["Disk", Q[keys[1]], waitsOf(1).length]].filter((f) => f[2])
   if (flames.length) h += `<h2>Flame graphs</h2><p class="lead">The full call paths: each box is a function, its width is its share of the time. Click a box to zoom in.</p>` + flames.map(([t, qy]) => flameToggle(qy, `Flame graph: ${t}`)).join("")
   return h
 }
@@ -522,6 +522,8 @@ const sliceTime = (i, from, to, n) => { const t = (x) => new Date(x).toLocaleTim
 // with the collector's -calls, else estimated from its steps, else "not counted"), how long one run takes, what one
 // run spends its time on (each database port and service apart, disk flushes, CPU), whether that is normal, who calls
 // it, which lines wait, and when it ran.
+// the Bun SDK's JS CPU replaces the agent's per function (collect): only JavaScript time on the main thread
+const cpuLabel = (out) => out.sides.a.jsCpu ? "JS CPU (Bun SDK)" : "CPU"
 const KIND_LABEL = { cpu: "CPU", net: "Network", disk: "Disk flushes", db: "DB call", http: "HTTP call", grpc: "gRPC call", connect: "Connecting", dns: "DNS", fail: "Failed calls", stream: "gRPC streams", lock: "Lock waits", fileio: "File I/O", runq: "CPU queue", chan: "Channel waits" }
 const VERBS = { net: ["waiting on databases and services", "calls"], disk: ["waiting on disk flushes", "flushes"], db: ["in async database calls (SDK)", "calls"], http: ["in async HTTP calls (SDK)", "calls"], grpc: ["in gRPC calls (SDK)", "calls"],
   connect: ["connecting to databases and services", "connects"], dns: ["waiting on DNS lookups", "lookups"], fail: ["in calls that failed (no reply, reset, refused)", "failed calls"], stream: ["waiting for gRPC stream messages (idle time included)", "messages"],
@@ -532,7 +534,7 @@ const portName = (p) => p === "" ? "gRPC calls (Go, no port)" : PORTS[p] ? `${PO
 // the signals of an app (from /api/app): CPU, then each wait the app can have
 function signalsOf(out) {
   const Q = out.queries, keys = Object.keys(out.waits), counted = out.cpu.some((r) => r.a.calls)
-  return [{ k: "cpu", label: "CPU", color: "var(--cpu)", query: Q.cpu, callsQ: counted ? Q.calls : null, verb: "running on the CPU", unit: "calls" },
+  return [{ k: "cpu", label: cpuLabel(out), color: "var(--cpu)", query: Q.cpu, callsQ: counted ? Q.calls : null, verb: "running on the CPU", unit: "calls" },
     ...SIGNALS.map(([k, , color], i) => ({ k, label: KIND_LABEL[k], color, query: Q[keys[i]], callsQ: Q[keys[i] + " calls"], verb: VERBS[k][0], unit: VERBS[k][1] })).filter((s) => s.query && (!knownTypes || knownTypes.has(s.query.split("{")[0])))]
 }
 const fnHref = (container, version, fn) => href("fn", { container, version, fn })
@@ -623,7 +625,7 @@ async function fnPage(q) {
     ...fops.map((f) => ({ label: f.value === "read" ? "File reads" : f.value === "write" ? "File writes" : `File ${f.value}`, color: fio.sig.color, ns: f.ns, calls: f.calls, unit: f.value === "read" ? "reads" : "writes" })),
     ...fails.map((f) => ({ label: `Failed: ${REPLY[f.value] ?? f.value}`, color: fail.sig.color, ns: f.ns, calls: f.calls, unit: "failed calls" })),
     ...per.filter((p) => p.sig.k !== "cpu" && p.sig.k !== "net" && !(ops.length && p.sig.k === "db") && !(fails.length && p.sig.k === "fail") && !(fops.length && p.sig.k === "fileio")).map((p) => ({ label: p.sig.label, color: p.sig.color, ns: p.total, calls: p.calls, unit: p.sig.unit, dup: net && (p.sig.k === "db" || p.sig.k === "http") })),
-    ...(cpu ? [{ label: "CPU (sampled)", color: "var(--cpu)", ns: cpu.total, calls: null, unit: "" }] : []),
+    ...(cpu ? [{ label: out.sides.a.jsCpu ? "JS CPU (Bun SDK, sampled)" : "CPU (sampled)", color: "var(--cpu)", ns: cpu.total, calls: null, unit: "" }] : []),
   ]
   const dominant = rows.filter((r) => !r.dup).sort((a, b) => b.ns - a.ns)[0]
   // the one-line answer
@@ -634,7 +636,7 @@ async function fnPage(q) {
   const t = (color, label, big, sub) => tile({ color, label, big: `<b>${big}</b>`, sub })
   h += `<div class="tiles">${t("var(--accent)", "Runs", exact ? int(exact) : est ? `≈ ${int(est)}` : "not counted", exact ? `counted exactly · ${fmt(exact / Math.max(activeMin, 1 / 6), 1)} per minute while it ran` : est ? `estimated from its steps (each step's calls) · ${fmt(est / Math.max(activeMin, 1 / 6), 1)} per minute while it ran` : parts.some((p) => p.sig.k !== "cpu" && p.steps.some((x) => x.fn !== "(itself)" && x.calls > 0)) ? "its steps run different numbers of times, so its runs cannot be told from them; the collector's -calls counts them (native code)" : "the collector's -calls counts them (native code)")}
     ${t("var(--accent)", "Time per run", perRun ? `${exact ? "" : "≈ "}${amount(perRun, "nanoseconds")}` : "—", timedRun ? "each run timed from start to end (PRIOBY_COUNT)" : perRun ? "all its CPU and waits ÷ runs" : "needs runs; per-call times are below")}
-    ${t("var(--wait)", "Share of the app", `${pct(Math.max(waitShare, cpuShare))}`, `${pct(waitShare)} of the app's waits · ${pct(cpuShare)} of its CPU`)}
+    ${t("var(--wait)", "Share of the app", `${pct(Math.max(waitShare, cpuShare))}`, `${pct(waitShare)} of the app's waits · ${pct(cpuShare)} of its ${sigs[0].label}`)}
     ${t(ratio && ratio >= 1.5 ? "var(--bad)" : "var(--good)", "Now vs normal", now ? amount(now, "nanoseconds") : "—", normal ? `per ${mainW.sig.unit === "flushes" ? "flush" : "call"} in its latest slice · normal ${amount(normal, "nanoseconds")} (the median)${ratio ? ` · ${ratio >= 1.5 ? `${fmt(ratio, 1)}× slower` : ratio <= 0.67 ? `${fmt(1 / ratio, 1)}× faster` : "about normal"}` : ""}` : "needs a few calls per slice")}</div>`
   // what one run is made of
   h += `<h2>What its time is spent on</h2><p class="lead">${runs ? `Per run: each part's time ÷ ${exact ? "" : "≈ "}${int(runs)} runs. ` : ""}Per call: the time of one round trip, flush or call. "Measured" adds up its CPU and waits over all its runs; time in sleeps and Go channel or mutex waits is not measured.</p>
@@ -790,7 +792,7 @@ async function comparePage(q) {
   }))
   for (const r of out.cpu) {
     const perCall = r.a.calls >= 10 && r.b.calls >= 10
-    rows.push({ fn: r.fn, sig: ["CPU", "var(--cpu)"], before: perCall ? ms(r.a.nsPerCall) : pct(r.a.share), after: perCall ? ms(r.b.nsPerCall) : pct(r.b.share), what: perCall ? "CPU per call" : "share of CPU",
+    rows.push({ fn: r.fn, sig: [cpuLabel(out), "var(--cpu)"], before: perCall ? ms(r.a.nsPerCall) : pct(r.a.share), after: perCall ? ms(r.b.nsPerCall) : pct(r.b.share), what: perCall ? "CPU per call" : "share of CPU",
       change: perCall ? 100 * (r.b.nsPerCall - r.a.nsPerCall) / r.a.nsPerCall : r.a.share >= 0.01 ? 100 * (r.b.share - r.a.share) / r.a.share : null, note: r.a.share < 0.01 && !perCall ? "too small to judge" : "" })
   }
   rows.sort((x, y) => (y.change ?? -Infinity) - (x.change ?? -Infinity))

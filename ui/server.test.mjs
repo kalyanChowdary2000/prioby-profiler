@@ -16,6 +16,7 @@ function pprof(values) { // {fn: value}
 }
 
 // shop 1.0 (container id aaa): 10 database calls of 30 ms; shop 2.0 (bbb): 10 of 45 ms. One host process without a container.
+// bun (ccc): a Bun app whose SDK sends JS CPU (prioby_cpu); the agent sees only kernel frames in it.
 const ID = { "1.0": "aaa", "2.0": "bbb" }
 function parca(path, q) {
   const query = q.get("query") ?? q.get("merge.query") ?? ""
@@ -30,6 +31,7 @@ function parca(path, q) {
     { name: "prioby_slow", sampleType: "net_wait", sampleUnit: "nanoseconds", periodType: "calls", periodUnit: "count", delta: true },
     { name: "prioby_in", sampleType: "request_time", sampleUnit: "nanoseconds", periodType: "requests", periodUnit: "count", delta: true },
     { name: "prioby_in", sampleType: "requests", sampleUnit: "count", periodType: "requests", periodUnit: "count", delta: true },
+    { name: "prioby_cpu", sampleType: "samples", sampleUnit: "count", periodType: "cpu", periodUnit: "nanoseconds", delta: true },
     { name: "parca_agent", sampleType: "samples", sampleUnit: "count", periodType: "cpu", periodUnit: "nanoseconds", delta: true },
   ] }
   if (path === "/api/profiles/labels") return { labelNames: ["container", "node", "version"] }
@@ -39,6 +41,7 @@ function parca(path, q) {
     if (query.startsWith("parca_agent") && query.endsWith("{}") && by === "container,version,node,container_id")
       return { series: [series({ container: "shop", version: "1.0", node: "n1", container_id: "aaa" }, 2e9), series({ container: "shop", version: "2.0", node: "n1", container_id: "bbb" }, 1e9), series({ node: "n1" }, 5e9)] }
     if (query.startsWith("parca_agent") && query.endsWith("{}")) return { series: [series({ node: "n1", container_id: "aaa", container: "shop" }, 1)] }
+    if (query.startsWith("parca_agent") && query.includes('container=~"^bun$"')) return { series: [series({ container_id: "ccc", container: "bun" }, 1)] }
     if (query.startsWith("parca_agent")) return { series: ids.map((v) => series({ container_id: ID[v], version: v, container: "shop" }, 1)) }
     if (query.startsWith("prioby_net:net_wait") && by === "container,version") return { series: [series({ container: "shop", version: "1.0" }, 300e6)] }
     if (query.startsWith("prioby_net:calls") && by === "container,version") return { series: [series({ container: "shop", version: "1.0" }, 10)] }
@@ -56,6 +59,8 @@ function parca(path, q) {
     return { series: [] }
   }
   if (path === "/api/profiles/query") {
+    if (query.startsWith("prioby_cpu")) return { pprof: pprof(query.includes("ccc") ? { handleOrder: 6e8, priceOrder: 3e8 } : {}) }
+    if (query.startsWith("parca_agent") && query.includes('container=~"^bun$"')) return { pprof: pprof({ el0_svc: 2e9 }) }
     const v = ids[0]
     if (!v || /phase="connect"|proto="udp"|reply!=""|proto="grpc-stream"/.test(query)) return { pprof: pprof({}) } // no connects, DNS or failed calls in this shop
     if (query.startsWith("prioby_net:net_wait")) return { pprof: pprof({ "main.listProducts": (v === "1.0" ? 30e6 : 45e6) * 10 }) }
@@ -147,8 +152,19 @@ test("one app: waits per function with time per call, and the queries behind the
   assert.equal(s, 200)
   const row = out.waits["Waits on the database and other services (network)"].find((r) => r.fn === "main.listProducts")
   assert.equal(row.a.calls, 10); assert.equal(row.a.nsPerCall, 30e6)
-  assert.match(out.queries.cpu, /container=~"\^shop\$",version="1\.0"/)
+  assert.match(out.queries.cpu, /^parca_agent:.*container=~"\^shop\$",version="1\.0"/) // no JS CPU from an SDK: the agent's
+  assert.equal(out.sides.a.jsCpu, false)
   assert.equal(out.cpu.find((r) => r.fn === "main.scoreOrders").a.share, 1)
+})
+
+test("one Bun app: CPU per function from the SDK's JS CPU, and its function pages read the same", async () => {
+  const [s, out] = await get("/api/app?container=bun&match=")
+  assert.equal(s, 200); assert.equal(out.sides.a.jsCpu, true)
+  assert.equal(out.queries.cpu, 'prioby_cpu:samples:count:cpu:nanoseconds:delta{container_id=~"ccc"}')
+  assert.deepEqual(out.cpu.map((r) => [r.fn, r.a.ns]), [["main.handler", 9e8], ["handleOrder", 6e8], ["priceOrder", 3e8]])
+  assert.ok(!out.cpu.some((r) => r.fn === "el0_svc")); assert.equal(out.cpuTotalNs.a, 9e8)
+  const [, f] = await get(`/api/function?query=${enc(out.queries.cpu)}&fn=handleOrder&slices=4`)
+  assert.equal(f.total, 6e8)
 })
 
 test("one app, match=auto: Go's package main is picked; namespaces listed for one-click filters", async () => {

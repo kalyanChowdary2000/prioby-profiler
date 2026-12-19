@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { gzipSync } from "node:zlib"
-import { fnTotals, parseProfile, flameTree, neighbours } from "./compare.mjs"
+import { fnTotals, parseProfile, flameTree, neighbours, collect, CPU, JS_CPU } from "./compare.mjs"
 
 // minimal protobuf encoder for the test profile
 const varint = (n) => { const b = []; do { let x = n % 128; n = Math.floor(n / 128); if (n) x |= 128; b.push(x) } while (n); return b }
@@ -71,4 +71,31 @@ test("callers and callees: each sample once, recursion not double counted", () =
   assert.deepEqual(n.callees, [["score", 7e10 + 100]]) // innermost handle calls score (inlined) in both samples
   assert.equal(n.file, "shop.go")
   assert.deepEqual(neighbours(parseProfile(p), "query").callees, [["(itself)", 7e10]])
+})
+
+test("collect: a Bun app's JS CPU from the SDK replaces the agent's per function; other apps keep the agent's", async () => {
+  // the Bun SDK's stacks: tax:4 < priceOrder:5 < handleOrder:9 (30 samples), fib:6 < handleOrder:9 (10), file /w/app.ts
+  const st = ["", "handleOrder", "priceOrder", "tax", "fib", "/w/app.ts"]
+  const at = (id, f, line) => field(4, msg(field(1, id), field(4, msg(field(1, f), field(2, line)))))
+  const bun = Buffer.from(msg(
+    sample([3, 2, 1], 30), sample([4, 1], 10),
+    ...[1, 2, 3, 4].map((i) => field(5, msg(field(1, i), field(2, i), field(4, 5)))),
+    at(1, 1, 9), at(2, 2, 5), at(3, 3, 4), at(4, 4, 6),
+    ...st.map((s) => field(6, str(s))),
+  ))
+  const fake = (types, sdk) => ({
+    labelValues: async () => ({ container_id: ["ccc"], version: [], container: ["app"] }),
+    get: async () => ({ types: types.map((name) => ({ name })) }),
+    profile: async (q) => q.startsWith(JS_CPU) && sdk ? fnTotals(bun) : q.startsWith(CPU) ? { total: 100, fns: { el0_svc: 100 } } : { total: 0, fns: {} },
+  })
+  const A = await collect(fake(["parca_agent", "prioby_cpu"], true), "^app$", null, [0, 1])
+  assert.equal(A.side.jsCpu, true); assert.equal(A.queries.cpu, `${JS_CPU}{container_id=~"ccc"}`)
+  assert.equal(A.cpu.total, 40); assert.deepEqual(A.cpu.fns, { handleOrder: 40, priceOrder: 30, tax: 30, fib: 10 }); assert.equal(A.cpu.files.tax, "/w/app.ts")
+  const tax = neighbours(parseProfile(bun), "tax")
+  assert.equal(tax.file, "/w/app.ts"); assert.deepEqual(tax.lines, [[4, 30]]); assert.deepEqual(tax.callers, [["priceOrder", 30]])
+  // a Node or Go app: no prioby_cpu type at all, or the type is there (a Bun app elsewhere) but not for this app
+  for (const p of [fake(["parca_agent"], false), fake(["parca_agent", "prioby_cpu"], false)]) {
+    const B = await collect(p, "^app$", null, [0, 1])
+    assert.equal(B.side.jsCpu, false); assert.equal(B.queries.cpu, `${CPU}{container=~"^app$"}`); assert.deepEqual(B.cpu.fns, { el0_svc: 100 })
+  }
 })
