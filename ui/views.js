@@ -5,7 +5,50 @@ export const H = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp
 export const fmt = (x, d = 1) => x == null || !isFinite(x) ? "—" : Number(x).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d })
 export const int = (x) => x == null ? "—" : Math.round(x).toLocaleString()
 export const pct = (x) => x == null || !isFinite(x) ? "—" : fmt(100 * x, 1) + "%"
-const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+
+// ---------- time ----------
+const DAY = 864e5
+// a time of day, with the day too when span (the range's length, ms) is more than one day
+export const timeOf = (t, span = 0, seconds = false) => new Date(t).toLocaleString([], { ...(span >= DAY ? { month: "short", day: "numeric" } : {}), hour: "2-digit", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}) })
+// the reader's time zone, short ("CET", "GMT+5:30"): page times are in it
+export const zone = (t = Date.now()) => new Intl.DateTimeFormat([], { timeZoneName: "short" }).formatToParts(t).find((p) => p.type === "timeZoneName")?.value ?? ""
+// a time as the value of a datetime-local input (local time, to the minute); new Date(value) reads it back
+export const toLocalInput = (t) => new Date(t - new Date(t).getTimezoneOffset() * 6e4).toISOString().slice(0, 16)
+// the time range a page URL names: {from, to} (epoch ms) or {since} (one of presets); null for none or a bad one
+export function rangeOf(q, presets) {
+  const from = Number(q.get("from")), to = Number(q.get("to"))
+  if (from > 0 && to > from) return { from, to }
+  return presets.includes(q.get("since")) ? { since: q.get("since") } : null
+}
+// Where the data starts in an /api/apps answer: the start of the first slice with any app's data, when slices before
+// it are empty (Parca no longer holds them, or nothing ran); null when the data reaches the range's start, or no data.
+// The server's first (the oldest point) wins when it sends one.
+export function dataStart({ apps, from, to, buckets, first }) {
+  if (first != null) return first > from ? first : null
+  for (let i = 0; i < buckets; i++) if (apps.some((a) => Object.values(a.spark).some((s) => s[i] > 0))) return i ? from + i * (to - from) / buckets : null
+  return null
+}
+
+// ---------- compare ----------
+// Compare's rows, one per function and kind: before, after and the change in percent, most slower first. Waits are
+// judged per call; CPU per call when both builds count calls, else by its share of the app's CPU (compare.mjs's gate).
+// sigOf(title, i): [label, color] for a wait kind of out.waits, or nothing to use its title; cpuSig: [label, color].
+export function compareRows(out, sigOf, cpuSig) {
+  const t = (ns) => ns == null ? "—" : amount(ns, "nanoseconds"), rows = []
+  Object.entries(out.waits).forEach(([title, list], i) => {
+    const sig = sigOf(title, i) || [title, "var(--wait)"]
+    for (const r of list) {
+      const judged = r.a.calls >= 10 && r.b.calls >= 10
+      rows.push({ fn: r.fn, sig, before: t(r.a.nsPerCall), after: t(r.b.nsPerCall), what: "per call", change: judged && r.a.nsPerCall ? 100 * (r.b.nsPerCall - r.a.nsPerCall) / r.a.nsPerCall : null, note: judged ? "" : "too few calls to judge" })
+    }
+  })
+  for (const r of out.cpu) {
+    const perCall = r.a.calls >= 10 && r.b.calls >= 10, byShare = !perCall && !(r.a.calls && r.b.calls) && r.a.share >= 0.01
+    rows.push({ fn: r.fn, sig: cpuSig, before: perCall ? t(r.a.nsPerCall) : pct(r.a.share), after: perCall ? t(r.b.nsPerCall) : pct(r.b.share), what: perCall ? "CPU per call" : "share of CPU",
+      change: perCall ? 100 * (r.b.nsPerCall - r.a.nsPerCall) / r.a.nsPerCall : byShare ? 100 * (r.b.share - r.a.share) / r.a.share : null, note: perCall || byShare ? "" : r.a.calls && r.b.calls ? "too few calls to judge" : "too small to judge" })
+  }
+  return rows.sort((x, y) => (y.change ?? -Infinity) - (x.change ?? -Infinity))
+}
 
 // A value in the profile's unit, readable: nanoseconds as ms or s, bytes as KiB/MiB/GiB, counts as numbers.
 export function amount(v, unit) {
@@ -41,7 +84,7 @@ export function flameGraph(el, data, opts = {}) {
   el.innerHTML = `<div class="fg-bar"><input type="search" placeholder="Search functions (text or /regex/)" value="${H(query)}" aria-label="Search functions">
     <span class="fg-match muted small"></span><button type="button" class="fg-reset secondary" hidden>Reset zoom</button>
     <span class="muted small">${diff ? "Width: build B. Red: a bigger share in B than in A; green: smaller." : "Width: share of the total. Click a box to zoom in."}</span></div>
-    <div class="fg" role="img" aria-label="Flame graph"></div><div class="fg-tip" hidden></div>`
+    <div class="fg" role="group" aria-label="Flame graph. Tab to a box, Enter to zoom into it, Escape to zoom out"></div><div class="fg-tip" hidden></div>`
   const box = el.querySelector(".fg"), tip = el.querySelector(".fg-tip"), input = el.querySelector("input"), reset = el.querySelector(".fg-reset")
   const matcher = () => {
     if (!query) return null
@@ -76,7 +119,7 @@ export function flameGraph(el, data, opts = {}) {
         else d.classList.add("fg-faint")
       }
       d.style.background = bg
-      if (w > 28) d.textContent = n.n
+      if (w > 28) { d.textContent = n.n; d.tabIndex = 0; d.setAttribute("role", "button"); d.setAttribute("aria-label", `${n.n}: ${amount(n.v, unit)}, ${pct(n.v / root.v)} of the total`) }
       d.node = n
       frag.append(d)
     }
@@ -85,7 +128,13 @@ export function flameGraph(el, data, opts = {}) {
     el.querySelector(".fg-match").textContent = match ? `matches: ${pct(matched / focus.v)} of ${focus === root ? "the total" : "this view"}` : ""
     reset.hidden = focus === root
   }
-  box.addEventListener("click", (e) => { const n = e.target.node; if (!n || n.other) return; focus = n.c.length || n.parent ? n : focus; draw(); opts.onPick?.(n) })
+  const pick = (n) => { if (!n || n.other) return; focus = n.c.length || n.parent ? n : focus; draw(); opts.onPick?.(n) }
+  box.addEventListener("click", (e) => pick(e.target.node))
+  box.addEventListener("keydown", (e) => {
+    const n = e.target.node
+    if ((e.key === "Enter" || e.key === " ") && n) { e.preventDefault(); pick(n); [...box.children].find((d) => d.node === n)?.focus() }
+    else if (e.key === "Escape" && focus !== root) { focus = root; draw(); box.firstChild?.focus() }
+  })
   box.addEventListener("mousemove", (e) => {
     const n = e.target.node
     if (!n) { tip.hidden = true; return }
@@ -100,7 +149,7 @@ export function flameGraph(el, data, opts = {}) {
     tip.style.top = `${e.clientY - r.top + 16}px`
   })
   box.addEventListener("mouseleave", () => { tip.hidden = true })
-  input.addEventListener("input", () => { query = input.value; draw() })
+  input.addEventListener("input", () => { query = input.value; draw(); opts.onSearch?.(query) })
   reset.addEventListener("click", () => { focus = root; draw() })
   draw()
   const ro = new ResizeObserver(() => draw())
@@ -143,7 +192,7 @@ export function timeChart(el, { series, format = (v) => fmt(v), from, to, onRang
   el.innerHTML = `<div class="chart-title small muted">${H(title)}${onRange ? " · drag across the chart to pick a time range" : ""}</div>
     <svg width="${W}" height="${Hh}" class="chart" role="img" aria-label="${H(title)}">
     ${ticks.map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" class="grid"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" class="axis">${H(format(v))}</text>`).join("")}
-    ${times.map((t) => `<text x="${x(t)}" y="${Hh - 6}" text-anchor="middle" class="axis">${clock(t)}</text>`).join("")}
+    ${times.map((t) => `<text x="${x(t)}" y="${Hh - 6}" text-anchor="middle" class="axis">${timeOf(t, t1 - t0)}</text>`).join("")}
     ${shown.map((s, i) => `<path d="${path(s)}" fill="none" style="stroke:${s.color}" stroke-width="1.6"/>${dots(s, i)}`).join("")}
     <line class="cursor" y1="${T}" y2="${Hh - B}" visibility="hidden"/><rect class="sel" y="${T}" height="${Hh - T - B}" visibility="hidden"/>
     <rect class="hit" x="${L}" y="${T}" width="${W - L - R}" height="${Hh - T - B}" fill="transparent"/></svg>
@@ -157,7 +206,7 @@ export function timeChart(el, { series, format = (v) => fmt(v), from, to, onRang
     cursor.setAttribute("x1", x(t)); cursor.setAttribute("x2", x(t)); cursor.setAttribute("visibility", "visible")
     const near = shown.map((s, i) => { const p = s.points.reduce((b, q) => Math.abs(q[0] - t) < Math.abs(b[0] - t) ? q : b, s.points[0] ?? [0, null]); return [i, s.name, p] })
     tip.hidden = false
-    tip.innerHTML = `${clock(near[0]?.[2][0] ?? t)}<br>` + near.map(([i, n, p]) => `<i style="background:${shown[i].color}"></i>${shown.length > 1 ? H(n) + ": " : ""}${H(format(p[1]))}`).join("<br>")
+    tip.innerHTML = `${timeOf(near[0]?.[2][0] ?? t, t1 - t0)} ${H(zone())}<br>` + near.map(([i, n, p]) => `<i style="background:${shown[i].color}"></i>${shown.length > 1 ? H(n) + ": " : ""}${H(format(p[1]))}`).join("<br>")
     tip.style.left = `${Math.min(x(t) + 10, W - 220)}px`
     if (start != null) { sel.setAttribute("x", Math.min(x(start), x(t))); sel.setAttribute("width", Math.abs(x(t) - x(start))); sel.setAttribute("visibility", "visible") }
   })

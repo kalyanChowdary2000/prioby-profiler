@@ -310,9 +310,9 @@ Settings, hooks and limits of each SDK: [sdk/README.md](sdk/README.md).
 Open the Prioby page. The time range at the top right applies everywhere; on any chart, drag across a stretch to zoom into it.
 
 1. **Apps**: every container with its database and network calls, disk flushes and CPU, one row per build. Pick the slow one.
-2. **The app**: per kind of wait, a chart of calls per second and time per call, then the functions with the most wait. Type `^main\.` (Go) or your package or class name in **Only functions matching** to hide the runtime.
+2. **The app**: what it spends its time on, its peak times, then every function with its CPU and each kind of wait. It opens on your own code when it can tell (Go's `main`, a namespace named like the container); the **Code** chips switch to another package or to all functions, and `&match=<regex>` in the address does the same for any pattern.
 3. **Click a function**: its calls and time per call over time (a step in the chart is when it got slower), **Called from** and **Calls into**, its file and lines.
-4. **Flame graph** under a table, or **Explore**: the call paths. Click a box to zoom in and open that function's panel; search by name.
+4. **Flame graphs** at the bottom of the app page (one per kind with functions), or **Explore**: the call paths. Click a box to zoom in and open that function's panel; search by name.
 5. **Explore** for anything else: any profile type, any label (`dport` splits waits by destination port: 5432 Postgres, 3306 MySQL, 6379 Redis), any time range.
 
 What each page shows: [ui.md](ui.md). What the numbers mean (exact counts versus samples, what a call is): [numbers.md](numbers.md).

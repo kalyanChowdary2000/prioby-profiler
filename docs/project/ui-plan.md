@@ -1,6 +1,12 @@
 # The Prioby page: UI plan
 
-Status: plan only, 2026-12-17. Nothing here is built yet.
+Status, 2026-12-19: partly built. Written 2026-12-17 as a plan; the page was redesigned after it (99e6bb7d and later), and the redesign replaced some elements in its own way. What the page has now:
+
+- **Built as planned.** The time range in the URL (`since=`, or `from=`/`to=`), which wins over the remembered one; Back undoes a drag; typed From/To fields; **Copy link** with the range pinned. The coverage line ("Data in this range starts at …"), from the first slice with data, or from a server `first` field when the server sends one. Dates on axes and times from 24 h ranges, and the time zone named. Compare: the gate at 25 in one constant, the verdict from the server's gate (`regressions`, listed in the verdict), the scope text (judged, not judged, memory not gated), function links, sign/arrow/word cells, **Reproduce in CI**. Explore's Phase 1 fixes (unique filter-row ids, flame search in the URL, the note when Split by hides the per-call charts, the Table's 0.1% note). Accessibility: a polite status region, flame boxes reachable by Tab with Enter to zoom and Escape to reset, column titles with `scope` and Enter/Space to sort.
+- **Replaced by the redesign.** The answer strip is the "Biggest wait in your code" line plus the tiles; the app page is one scroll with kind buttons instead of tabs; the function side panel is the trace under the row plus a page per function (`#/fn`); Explore is reached from a function, not the menu.
+- **Not built (large, each its own change).** Getting started as the Apps empty state; the health strip; Group versions and the 100-row cap; the Kubernetes namespace in the key; "—" vs "0" (server); Health merged with the SDK page, redirects and `netUnjoined` (the server does not return it); Compare running on change and its time-range mode; charts' "Show as table"; more y ticks; sections that draw as they arrive (the page still blanks to "Loading…" on a route change); the whole of Phase 2 (`first` everywhere, "vs previous", `regressionRows`, `compare.mjs --page`, SDK waits in Apps totals, node filter, `stepOf`).
+
+The sections below are the plan as written; "today" in them means 2026-12-17.
 
 It was written from four inventories:
 - the current page

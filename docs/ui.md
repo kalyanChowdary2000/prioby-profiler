@@ -8,7 +8,11 @@ It is one small container. It only reads: Parca's HTTP query API, and each colle
 
 With the [quick start](quickstart.md) or [install](install.md) Compose file it already runs: **http://localhost:7171**. On Kubernetes: [kubernetes.md](kubernetes.md#4-the-prioby-page).
 
-Pick the time range at the top right: 5 minutes to 7 days. **Live** refreshes the page every 10 seconds (not while a function panel or flame graph is open); ◐ switches between light and dark. It applies to every page. On any chart, **drag across it** to zoom into that stretch of time. A chip then shows the range picked; its × goes back to the list.
+Pick the time range at the top right: 5 minutes to 7 days. It applies to every page. On any chart, **drag across it** to zoom into that stretch of time, or type dates and times in **From – to** (no mouse needed). A chip then shows the range picked, with the date and your time zone; its × goes back to the list. **Live** refreshes the page every 10 seconds (not while a function panel or flame graph is open, nor on a picked range); ◐ switches between light and dark.
+
+The range is in the address (`since=1h`, or `from=` and `to=` in Unix milliseconds), so a reload keeps it and Back goes to the range before; an address without one uses the last range you picked. A `since=` link moves with time: "last hour" is another hour tomorrow. **Copy link** copies a link to the page with the exact range pinned, for a bug report or a teammate.
+
+Times are in your browser's time zone, which the chip, chart hovers and the slowest-call tables name (`GMT+5:30`); from 24-hour ranges they carry the date. When Parca holds less than the range (the try-it Parca keeps about an hour in memory), a line under the title says where the data starts: "Data in this range starts at 13:51 (its last 1.2 h)". Before it the charts are empty because there is no data, not because nothing ran.
 
 ## Apps
 
@@ -24,7 +28,7 @@ No apps? The agent is not running, or it lacks the relabel rules that add the `c
 
 One page with everything Prioby knows about the app, from every source at once. The header says whether it is live, its host and its builds (**Compare builds** when there are two or more). **Data from** shows which sources send data for it: the **Parca agent** (CPU per function), the **Prioby collector** (network and disk waits per function) and the **Prioby SDK** (async calls and memory per function, optional).
 
-Then: the function of your own code that waited longest; CPU, network calls, disk flushes and memory (average, now, and a line over the range); **Peak times**, the slice of the range when each was highest, against the average; and **Functions**: each function once, with columns for CPU, Network and Disk flushes, and an **Other** column that lists the function's other kinds (connecting, DNS, failed calls, lock waits, file I/O, CPU queue, the SDK's calls), each with its time; hover one for its calls × the time of one call. Under each time: its calls × the time of one call. **Time measured** adds them up (the SDK's database and HTTP calls are not added again when the network already timed them), with a bar split by kind, and a **load line**: its time in each slice of the range. A function's time includes the functions it calls, so a loop or handler that runs others (the demo store's `main.loop.func1`, the goroutine behind its load buttons) is near the top. A kind button keeps the functions with that kind of time, most first. With SDK memory, memory per function follows; at the bottom, flame graphs for CPU, network and disk.
+Then: the function of your own code that waited longest; CPU, network calls, disk flushes and memory (average, now, and a line over the range); **Peak times**, the slice of the range when each was highest, against the average; and **Functions**: each function once, with columns for CPU, Network and Disk flushes, and an **Other** column that lists the function's other kinds (connecting, DNS, failed calls, lock waits, file I/O, CPU queue, the SDK's calls), each with its time; hover one for its calls × the time of one call. Under each time: its calls × the time of one call. **Time measured** adds them up (the SDK's database and HTTP calls are not added again when the network already timed them), with a bar split by kind, and a **load line**: its time in each slice of the range. A function's time includes the functions it calls, so a loop or handler that runs others (the demo store's `main.loop.func1`, the goroutine behind its load buttons) is near the top. A kind button keeps the functions with that kind of time, most first. With SDK memory, memory per function follows; at the bottom, a flame graph for each kind that has functions (CPU, network, disk, the SDK's async database, HTTP and gRPC calls, connects, DNS, locks…).
 
 ### Kinds of wait
 
@@ -38,21 +42,21 @@ The collector times each network call and sorts it into one kind: **Network** (a
 
 Click a function on the app page. Its panel shows **where its time went**: a bar split by CPU, network (databases and services), disk and the SDK's calls, with the time, calls and time per call of each. Then **its steps**: the functions it called, each with what it spent the time on, calls, time per call and its share of the function's time (for a checkout: the inventory query 20 ms, the payment call 60 ms, the order flush 2 ms…). Click a step to follow it down; the trail at the top goes back. **Called by** goes up. At the bottom, its calls and time per call over the range. A link with `&fn=<function>` opens the app with that function traced.
 
-Each table lists the functions with the most time first. The network and disk tables leave out the kernel frames at the bottom of each stack. The page opens on your own code when it can tell which it is: Go's `main` package, or a namespace named like the container (`cartservice` in `ob-cartservice`); a note says so, with **Show all functions**. **Only code in** lists the namespaces seen in the app (Go packages, .NET and Java namespaces), one click each. Or type a name or a regular expression in **Only functions matching**.
+The Functions table lists the functions with the most time measured first. It leaves out the kernel frames at the bottom of each stack. The page opens on your own code when it can tell which it is: Go's `main` package, or a namespace named like the container (`cartservice` in `ob-cartservice`). The **Code** chips above the table list the namespaces seen in the app (Go packages, .NET and Java namespaces), one click each, and **all functions** shows everything. Any other pattern: add `&match=<regular expression>` to the address (`&match=` alone: all functions).
 
-**Flame graph** under each table opens the call paths of that kind of wait for the app.
+**Flame graph: <kind>** at the bottom of the page opens the call paths of that kind for the app.
 
 ![One app: the waits per function](img/ui-app.png)
 
-### One function
+### One function's panel
 
-Click a function name. A panel opens under its row:
+In Explore's table and the memory table, click a function name. A panel opens under its row:
 
 - its total, calls and time per call, and its source file and lines when the profile has them (the Go demo shop's do: `/src/main.go`, line 88);
 - two charts: its calls in each slice of the time range, and its time per call in each slice. A step in the right chart is the moment it got slower;
 - **Called from**: the functions that called it, with their share, calls and time per call;
 - **Calls into**: what it spent its time in;
-- **Open in Explore**: the whole profile with this function searched.
+- **Open its flame graph**: Explore, with the whole profile and this function searched.
 
 ![One function: its history, callers and callees](img/ui-function.png)
 
@@ -103,7 +107,8 @@ The root is at the top. Each box is a function, its width is its share of the to
 
 - **Hover** a box: its value, its share of the total and of its caller, the time in itself, its file and lines.
 - **Click** a box: it fills the width, and the panel of that function opens below (the same as on the app page). **Reset zoom** goes back.
-- **Search**: text, or `/regex/`. Matching boxes are outlined, and the share they cover is shown (of the total, or of the zoomed view).
+- **Search**: text, or `/regex/`. Matching boxes are outlined, and the share they cover is shown (of the total, or of the zoomed view). In Explore the search goes into the address, so a copied link keeps it.
+- **Keyboard**: Tab moves through the named boxes (a screen reader reads each name, time and share), Enter or Space zooms into one, Escape zooms back out.
 - **Table**: the functions with their total, share and the time in themselves, names in full.
 
 Boxes under 0.1% of the total are merged into one "more" box per caller, to keep the page fast.
@@ -112,9 +117,7 @@ Above each flame graph: **Top-down** starts at the thread's start; **Bottom-up**
 
 ## Compare builds
 
-One question: did a new build of an app make anything slower? Pick the app, the build **Before** and the build **After**. The answer is one line at the top: "2.0 is slower than 1.0", with the functions that got more than 20% slower, or "2.0 is not slower than 1.0". Below it, one row per function: what it spent its time on, its time per call before and after (or its share of the app's CPU, when calls are not counted), and the change, slowest first. It lists your own code by default; **all functions** lists everything.
-
-A function needs 10 calls in each build to be judged. It is the gate of [`compare.mjs`](compare.md) `--fail-over 20`, the command to run in CI.
+One question: did a new build of an app make anything slower? Pick the app, the build **Before** and the build **After**. The answer is one line at the top: "2.0 is slower than 1.0", with the functions that got more than 25% slower, or "2.0 is not slower than 1.0". The verdict is the gate of [`compare.mjs`](compare.md) `--fail-over 25`, the same code CI runs; a line under it says what was judged (the top 15 functions of each kind, your code) and what not (fewer than 10 calls in a build, CPU rows without call counts under 1%, memory). Below it, one row per function and kind (CPU, network, disk, the SDK's calls, connects, DNS, failed calls, locks, incoming requests…): its time per call before and after (or its share of the app's CPU, when calls are not counted), and the change with an arrow and a word, slowest first. A function name opens its page for build After. It lists your own code by default; **all functions** lists everything. **Reproduce in CI** gives the `compare.mjs` command for the same view. The page has no flame graph of the change; Explore with `version=` filters shows each build's.
 
 Only one build listed? Your builds need a version label: `org.opencontainers.image.version` on the container, or `app.kubernetes.io/version` on the pod ([compare.md](compare.md)). Widen the time range to cover both builds.
 
@@ -158,4 +161,4 @@ UI_USER=ops UI_PASSWORD='<a long password>' UI_TOKEN='<a long random token>' doc
 
 The login is new after v1.0.0: until the next release, build the page from source (`-f deploy/compose.build.yml`). Parca's own port has no login either: [install.md](install.md#protect-parca).
 
-Click a column title in any table to sort by it, again to reverse; times sort by their size (5.97 s above 604 ms).
+Click a column title in any table to sort by it, again to reverse; times sort by their size (5.97 s above 604 ms). From the keyboard: Tab to the title, then Enter or Space. A screen reader hears "<page> loaded" when a page has drawn.

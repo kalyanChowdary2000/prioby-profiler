@@ -43,6 +43,11 @@
   #custom { display: flex; gap: 6px; align-items: center; font-size: 12px; background: var(--accentbg); color: var(--accent); padding: 4px 10px; border-radius: 8px; font-weight: 600; }
   #custom[hidden] { display: none; }
   #custom button { padding: 0 4px; background: none; border: 0; color: inherit; }
+  #pick { position: relative; } #pick > summary { list-style: none; cursor: pointer; } #pick > summary::-webkit-details-marker { display: none; }
+  #trange { position: absolute; right: 0; top: 40px; display: flex; gap: 8px; align-items: end; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px; box-shadow: var(--shadow); z-index: 25; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .coverage { margin: -6px 0 14px; }
+  pre.cmd { background: var(--soft); padding: 10px 12px; border-radius: 8px; font: 12.5px ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-all; }
   #bar { position: fixed; top: 57px; left: 0; height: 2px; width: 0; background: var(--accent); z-index: 30; transition: width .3s; }
   #bar.on { width: 70%; transition: width 6s cubic-bezier(.1,.7,.2,1); }
 
@@ -129,7 +134,8 @@
   .fg-bar { display: flex; gap: 10px; align-items: center; margin: 8px 0; flex-wrap: wrap; } .fg-bar input { min-width: 280px; }
   .fg { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; min-height: 40px; }
   .fg-n { position: absolute; height: 19px; padding: 0 4px; font: 11.5px/19px ui-monospace, Menlo, monospace; color: #1d1d1b; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; border-radius: 2px; }
-  .fg-n:hover { outline: 1px solid #1d1d1b; z-index: 1; }
+  .fg-n:hover { outline: 1px solid #1d1d1b; z-index: 1; } .fg-n:focus-visible { outline: 2px solid var(--accent); z-index: 2; }
+  th:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .fg-dim { opacity: .55; } .fg-other { background: repeating-linear-gradient(45deg, #ddd, #ddd 4px, #eee 4px, #eee 8px) !important; color: #555; }
   .fg-faint { opacity: .25; } .fg-hit { outline: 2px solid #9333ea; z-index: 1; }
   .fg-tip { position: absolute; max-width: 380px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; pointer-events: none; box-shadow: var(--shadow); z-index: 5; }
@@ -235,10 +241,14 @@
       <option value="5m">Last 5 minutes</option><option value="15m">Last 15 minutes</option><option value="1h" selected>Last hour</option><option value="6h">Last 6 hours</option>
       <option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option>
     </select>
+    <details id="pick"><summary class="iconbtn" title="Type a time range: from and to">From – to</summary>
+      <form id="trange"><label>From<input type="datetime-local" id="tfrom" required></label><label>To<input type="datetime-local" id="tto" required></label><button>Show</button></form></details>
+    <button type="button" id="copylink" class="iconbtn" title="Copy a link to this page with this exact time range (the address bar's link moves with time)">Copy link</button>
     <button type="button" id="theme" class="iconbtn" aria-label="Switch light or dark theme" title="Light or dark">◐</button>
   </div>
 </header>
 <div id="bar"></div>
+<div id="status" class="sr" role="status" aria-live="polite"></div>
 <main id="main"><div class="loading">Loading…</div></main>
 </body>
 </html>

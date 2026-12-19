@@ -37,7 +37,7 @@ The shop times itself: `curl localhost:9180/stats` shows its own call counts and
 
 ## 3. Open the Prioby page
 
-Wait one minute, then open **http://localhost:7171**. The Apps page lists `demo-shop` with its database and network calls and its disk flushes. Click it. Type `^main\.` in **Only functions matching** to keep only the shop's own functions: `main.listProducts` waits about 30 ms per call on the database, and `main.saveReceiptSync` waits about 2 ms per disk flush.
+Wait one minute, then open **http://localhost:7171**. The Apps page lists `demo-shop` with its database and network calls and its disk flushes. Click it. The page opens on the shop's own code (Go's package `main`; the **Code** chips above the Functions table switch to another package or to all functions): `main.listProducts` waits about 30 ms per call on the database, and `main.saveReceiptSync` waits about 2 ms per disk flush.
 
 ![The demo shop on the Prioby page](img/ui-app.png)
 

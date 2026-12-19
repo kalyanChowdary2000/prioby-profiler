@@ -40,6 +40,7 @@ config() {
   for f in ui/*.js; do step "node --check $f (browser module)" sh -c 'node --input-type=module --check < "$1"' sh "$f"; done
   step "compare.mjs pprof decoder test" node --test tools/compare/compare.test.mjs
   step "Prioby UI server test (fake Parca)" node --test ui/server.test.mjs
+  step "Prioby page logic test (views.js)" node --test ui/views.test.mjs
   step "UI image" docker build -q -f ui/Dockerfile -t prioby-ui:check .
   step "relative links in the docs" node scripts/check-links.mjs
 }
