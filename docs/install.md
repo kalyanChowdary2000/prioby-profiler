@@ -103,6 +103,7 @@ Check: `docker exec prioby /prioby -check -server http://<parca-host>:7070`, the
 | `-fileio` | off | reads and writes of regular files per stack → `prioby_fileio` (label `op`) |
 | `-runq` | off | CPU run-queue delay, from a wakeup or a preemption to running, per stack (the kernel's `schedstat` `run_delay`) → `prioby_runq` |
 | `-in` | off | incoming HTTP/1.x requests per route, status class and listening port → `prioby_in` ([numbers](numbers.md#what-a-call-is)) |
+| `-unix` | off | with `-net`: also times rounds to servers on a Unix socket path (Postgres, MySQL, Redis sockets) → `prioby_net` with `proto="unix"` ([support](support.md#what-you-get-per-language)) |
 | `-calls` | off | count calls of these native functions → `prioby_calls` (see below) |
 | `-flush` | `10s` | how often profiles are written (1s to 10m) |
 | `-slow` | `1` | slowest network calls kept per process and window, each its own `prioby_slow` series ([limits](#limits)); `0` turns them off |
