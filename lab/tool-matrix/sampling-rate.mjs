@@ -14,6 +14,7 @@ import { createRequire } from "node:module"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
+import { mib, percent as pct, stat } from "./lib.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const run = promisify(execFile)
@@ -39,10 +40,6 @@ async function total(query, [from, to], contains) {
 }
 const CPU = "parca_agent:samples:count:cpu:nanoseconds:delta"
 
-const pct = (s) => Number(s.replace("%", ""))
-const mib = (s) => { const [v, u] = [parseFloat(s), s.replace(/[\d.]/g, "")]; return u.startsWith("GiB") ? v * 1024 : u.startsWith("KiB") ? v / 1024 : v }
-const stat = (xs) => { const s = [...xs].sort((a, b) => a - b); return { median: s[Math.floor(s.length / 2)] ?? 0, mean: s.reduce((a, b) => a + b, 0) / (s.length || 1), max: s.at(-1) ?? 0 } }
-console.assert(pct("12.5%") === 12.5 && mib("1.5GiB") === 1536 && stat([3, 1, 2]).median === 2, "parse self-check")
 
 async function metrics() {
   const text = await (await fetch("http://localhost:7071/metrics")).text()

@@ -37,6 +37,7 @@ type traceReporter struct {
 	handoffs, missed atomic.Uint64 // rounds charged to the waking thread; wakers' stacks that did not arrive
 	gp               *grpcProbe    // nil: Go HTTP requests are not timed per caller
 	in               *agg          // prioby_in: incoming HTTP requests, joined by inj like rounds
+	cpu              *agg          // -ruby-cpu: perf-event CPU samples of Ruby threads (prioby_cpu); nil: off
 	inj              *joiner
 	routes           *routes
 }
@@ -130,10 +131,19 @@ func (r *traceReporter) reqKey(k seriesKey, e netEvent) seriesKey {
 }
 
 func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMeta) error {
-	if m.ProfileType == nil || len(m.ProfileType.SampleTypes) == 0 || len(m.ContextValues) == 0 {
+	if m.ProfileType == nil || len(m.ProfileType.SampleTypes) == 0 {
 		return nil
 	}
 	k := seriesKey{Comm: m.Comm.String(), Container: m.ContainerID.String(), PID: int64(m.PID)}
+	if m.ProfileType.SampleTypes[0].Type == "samples" { // the tracer's perf-event CPU sample (-ruby-cpu): no context value
+		if r.cpu != nil && hasRuby(t) { // the stock agent names every other language; Ruby only with the patched library
+			r.cpu.add(k, toFrames(t), 1)
+		}
+		return nil
+	}
+	if len(m.ContextValues) == 0 {
+		return nil
+	}
 	for _, h := range t.Frames {
 		f := h.Value()
 		r.fr.count(f.Type.String(), f.FunctionName.String())
@@ -173,6 +183,16 @@ func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMe
 		}
 	}
 	return nil
+}
+
+// hasRuby: the trace has a Ruby frame (a thread running Ruby code, or C code that Ruby called).
+func hasRuby(t *libpf.Trace) bool {
+	for _, h := range t.Frames {
+		if h.Value().Type == libpf.RubyFrame {
+			return true
+		}
+	}
+	return false
 }
 
 type noExec struct{}
@@ -229,6 +249,7 @@ func run() int {
 	doChan := flag.Bool("chan", false, "time Go channel waits (blocked send, receive, select) per goroutine stack, kernel 6.6+; goroutines idle on a channel (worker loops) show their whole idle time (profile prioby_chan)")
 	doGC := flag.Bool("gc", false, "time Go GC stop-the-world pauses per process, kernel 6.6+, Go 1.21+ (profile prioby_gc)")
 	doFileio := flag.Bool("fileio", false, "time reads and writes of regular files per stack (profile prioby_fileio, label op)")
+	doRubyCPU := flag.Bool("ruby-cpu", false, "sample the CPU of Ruby threads at 19 Hz with the patched Ruby unwinder and send it as prioby_cpu (the stock agent names no Ruby frame); unwinds every process on the host like the agent's CPU profiling, so it costs about as much")
 	doRunq := flag.Bool("runq", false, "time CPU run-queue delay, waits to run after a wakeup or a preemption (the kernel's schedstat run_delay), per stack (profile prioby_runq)")
 	flag.BoolVar(&unixRounds, "unix", false, "with -net, also time rounds on Unix stream sockets: databases and other servers reached over a socket path (label proto=unix, no dport)")
 	doIn := flag.Bool("in", false, "time incoming HTTP/1.x requests on server sockets, from the request's first bytes read to its last response write, per route, status class and listening port, under the stack that wrote the response (profile prioby_in); HTTPS, HTTP/2 and gRPC servers are not seen")
@@ -322,8 +343,8 @@ func run() int {
 		logf("-unix needs -net: Unix-socket rounds are part of the network probe")
 		return 2
 	}
-	if !*doFsync && !*doNet && !*doLock && !*doFileio && !*doRunq && !*doChan && !*doGC && !*doIn && len(calls) == 0 {
-		logf("nothing to do: pass -fsync, -net, -lock, -fileio, -runq, -chan, -gc, -in and/or -calls")
+	if !*doFsync && !*doNet && !*doLock && !*doFileio && !*doRunq && !*doChan && !*doGC && !*doIn && !*doRubyCPU && len(calls) == 0 {
+		logf("nothing to do: pass -fsync, -net, -lock, -fileio, -runq, -chan, -gc, -in, -ruby-cpu and/or -calls")
 		return 2
 	}
 	cs := hostChecks(h, len(calls) > 0)
@@ -363,7 +384,7 @@ func run() int {
 		TraceReporter:               r,
 		InterpretersConfig:          interp,
 		Intervals:                   times.New(5*time.Second, 5*time.Second, time.Minute),
-		SamplesPerSecond:            19, // unused: perf sampling is never attached
+		SamplesPerSecond:            cpuHz, // perf sampling is attached only with -ruby-cpu
 		FilterErrorFrames:           true,
 		FilterIdleFrames:            true,
 		KernelVersionCheck:          true,
@@ -438,6 +459,17 @@ func run() int {
 		attached++
 		logf("probe %s attached", p.meta.SampleTypes[0].Type)
 	}
+	if *doRubyCPU { // the perf events close with the tracer (trc.Close)
+		if err := trc.AttachTracer(nil); err != nil {
+			skip("-ruby-cpu", err)
+		} else if err := trc.EnableProfiling(); err != nil {
+			skip("-ruby-cpu", err)
+		} else {
+			r.cpu = newAgg("prioby_cpu", "samples", "count")
+			attached++
+			logf("Ruby CPU sampling at %d Hz attached", cpuHz)
+		}
+	}
 
 	// Go calls and waits timed per goroutine (grpc.go): uprobe_multi, kernel 6.6+
 	var kinds []int
@@ -511,7 +543,8 @@ func run() int {
 		logf("no probe could load (see above): running with nothing to write") // a restart would fail the same way
 	}
 	if *metricsAddr != "" {
-		m.serve(*metricsAddr) // after the probes: m.checks is final
+		m.lock = r.waits["lock_wait"] // after the probes: a skipped one is gone from r.waits
+		m.serve(*metricsAddr)         // after the probes: m.checks is final
 	}
 
 	traceCh := make(chan *libpf.EbpfTrace)
@@ -523,6 +556,7 @@ func run() int {
 	// shortcut: 30 windows (5 min at -flush 10s) kept in memory while Parca is down; make it a flag if users need longer.
 	snd := &sender{server: *server, token: token, max: 30, m: m}
 	last, lastStats := time.Now(), time.Now()
+	var idleLogged [2]uint64 // idle futex waits (count, ns) at the last log line: the counters stay totals for /metrics
 	flush := func(ctx context.Context, now time.Time, final bool) {
 		// a call that waits longer (or the round before a longer idle gap) loses its stack, not its time
 		for _, e := range r.j.expire(now, 2*time.Minute) {
@@ -540,6 +574,9 @@ func run() int {
 			ss = append(ss, w.flush(last, now.Sub(last))...)
 		}
 		ss = append(append(ss, chans.flush(last, now.Sub(last))...), gcs.flush(last, now.Sub(last))...)
+		if r.cpu != nil {
+			ss = append(ss, cpuSeries(r.cpu.flush(last, now.Sub(last)))...)
+		}
 		if cc != nil {
 			ss = append(ss, cc.flush(last, now.Sub(last))...)
 			if !final {
@@ -560,8 +597,11 @@ func run() int {
 			if n, miss := r.handoffs.Load(), r.missed.Load(); n+miss > 0 {
 				logf("hand-off threads: %d rounds charged to the waking thread, %d without its stack", n, miss)
 			}
-			if l := r.waits["lock_wait"]; l != nil && l.idleN.Load() > 0 {
-				logf("lock: dropped %d futex waits (%.1f s) of idle Go runtime threads", l.idleN.Swap(0), float64(l.idleNs.Swap(0))/1e9)
+			if l := r.waits["lock_wait"]; l != nil {
+				if n, ns := l.idleN.Load(), l.idleNs.Load(); n > idleLogged[0] {
+					logf("lock: dropped %d futex waits (%.1f s) of idle Go runtime threads", n-idleLogged[0], float64(ns-idleLogged[1])/1e9)
+					idleLogged = [2]uint64{n, ns}
+				}
 			}
 			lastStats = now
 		}

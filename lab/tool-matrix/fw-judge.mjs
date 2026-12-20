@@ -16,6 +16,7 @@ import { createRequire } from "node:module"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
+import { norm, shareVerdict, spell, through as throughWith, verdict } from "./lib.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const run = promisify(execFile)
@@ -50,9 +51,6 @@ const TARGETS = {
 const SELECTED = arg("targets", Object.keys(TARGETS).filter((t) => !TARGETS[t].sdk).join(",")).split(",")
 for (const t of SELECTED) if (!TARGETS[t]) throw new Error(`unknown target ${t}`)
 
-const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "")
-const spell = (name, style) => style === "snake" ? name.replace(/[A-Z]/g, (c) => "_" + c.toLowerCase()) : style === "pascal" ? name[0].toUpperCase() + name.slice(1) : name
-
 // Parca query client (same setup as judge.mjs)
 const UI = join(here, "..") // lab/: package.json (gRPC client) and proto/
 const require = createRequire(join(UI, "package.json"))
@@ -68,12 +66,7 @@ async function total(query, [from, to], contains) {
     return Number(r.total ?? 0)
   } catch (e) { if (/no profiles|not found|empty/i.test(e.details ?? "")) return 0; throw e }
 }
-// Value through `fn`, minus names that contain it ("listProducts" also matches "listProductsSync").
-async function through(query, win, fn, all) {
-  let v = await total(query, win, fn)
-  for (const o of all) if (o !== fn && o.includes(fn)) v -= await total(query, win, o)
-  return Math.max(0, v)
-}
+const through = (query, win, fn, all) => throughWith(total, query, win, fn, all) // lib.mjs
 
 const NET = "prioby_net:net_wait:nanoseconds:calls:count:delta"
 const NETN = "prioby_net:calls:count:calls:count:delta"
@@ -82,9 +75,6 @@ const FSN = "prioby_fsync:calls:count:calls:count:delta"
 const WALL = "parca_agent:wallclock:nanoseconds:samples:count:delta"
 const CPU = "parca_agent:samples:count:cpu:nanoseconds:delta"
 const ASYNC_T = "prioby_async:async_wait:nanoseconds:calls:count:delta"
-const verdict = (ratio) => (ratio >= 0.1 ? "y" : ratio >= 0.01 ? "p" : "n")
-const shareVerdict = (s, found, partly) => (s >= found ? "y" : s > partly ? "p" : "n")
-console.assert(shareVerdict(0.1, 0.1, 0.005) === "y" && shareVerdict(0.006, 0.1, 0.005) === "p" && shareVerdict(0.29, 0.3, 0.02) === "p" && shareVerdict(0.02, 0.3, 0.02) === "n", "share self-check")
 let profTypes // Parca profile types as query strings, fetched once
 const typesMatching = async (re) => (profTypes ??= (await call("ProfileTypes", {})).types.map((x) => `${x.name}:${x.sampleType}:${x.sampleUnit}:${x.periodType}:${x.periodUnit}${x.delta ? ":delta" : ""}`)).filter((x) => re.test(x))
 // Share of a profile through `fn`: the best of several profile types (judge.mjs rule). null if no type has data.

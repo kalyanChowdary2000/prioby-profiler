@@ -37,7 +37,14 @@ Seen in the lab (Docker Desktop, parca-agent v0.52.1, 2026-12-18): after each co
 docker compose -f deploy/compose.yml restart parca-agent     # Kubernetes: kubectl -n parca rollout restart ds/parca-agent
 ```
 
-The cause is not known; it was not reproduced on a host of its own. What the collector does at start does not touch the agent: it loads its own copy of the eBPF profiler (its own maps, no CPU sampling), attaches its own kprobes, and removes only the tracefs probes of earlier prioby runs (group `prioby_*`, with `-lock`, `-fileio` or `-in`). The agent does see a new process with a new build ID on every collector build and uploads its debug info to Parca (prioby is a Go binary of tens of MB). If you see this, attach the agent's log from those minutes (`docker compose logs parca-agent --since 10m`) to an issue.
+The cause is not known; it was not reproduced on a host of its own. Read from the code (2026-12-20), nothing the collector does at start reaches the agent's CPU path:
+
+- **eBPF maps and buffers:** prioby loads its own copy of the profiler with no BPF filesystem root, so it pins nothing and shares no map, ring or perf buffer with the agent (the profiler pins one map only when given a root and OBI context, `tracer.go`).
+- **tracefs:** the stale-probe cleanup reads `kprobe_events` and appends `-:prioby_<id>/<event>` for each event in a `prioby_` group only. It opens the file for appending, never truncating (a truncating open would clear every kprobe on the host), so the agent's own probes are never touched; it runs once, before prioby attaches its probes.
+- **perf events:** without `-ruby-cpu` prioby opens none for sampling; with it, 19 Hz software `cpu-clock` events of its own on each CPU, which do not take hardware counters from the agent or multiplex with its events.
+- **Go uprobes** (`-net`, `-lock`, `-chan`, `-gc`, kernel 6.6+): prioby probes every Go executable, the agent's own included (its gRPC client, HTTP client, mutexes, channel parks). Each hit costs microseconds, and the probes are on the file, so a restarted agent is probed again within one flush: that does not fit a stall that a restart ends at once.
+
+What is left is the agent's side: a new prioby build is a new executable with a new build ID (tens of MB, debug info not stripped), and the agent reads it and uploads its debug info to Parca. In the profiler library the agent is built on, the upload hook is called synchronously from the code that learns a new process (`processmanager/processinfo.go`, `ReportExecutable`); if the agent's hook waits on that upload, new processes are not learned meanwhile. A restarted agent would find the debug info already in Parca. Unconfirmed: look for debuginfo upload lines in the agent's log for those minutes. If you see this, attach the agent's log from those minutes (`docker compose logs parca-agent --since 10m`) to an issue.
 
 ## Nothing appears on the Prioby page
 
