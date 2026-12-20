@@ -62,6 +62,10 @@ const keyed = (f) => GENERIC.test(f.fn) && f.file ? { ...f, fn: `${f.fn} (${f.fi
 const SRC = /\.(?:[cm]?[jt]sx?|py|rb)$/, DEP = /node_modules\/|site-packages\/|dist-packages\/|\/gems\/|\/lib\/(?:python\d|ruby\/)|^(?:node|internal|bun):|^<frozen /
 export const OWN_FILES = { source: "own-files", test: (fn, file) => SRC.test(file ?? "") && !DEP.test(file) }
 export const MARKER = /^\[(?:not unwound|counted elsewhere)\]$/
+// libc and the C runtime under the app's code (file "?" or none: no line info): DNS lookups, sockets, epoll, threads,
+// futexes, sleeps. Never a row: a stack named only by these is counted apart (runtime), like the placeholders.
+const LIBC_NAME = /^(?:__libc_\w+|__GI_\w+|__res_\w+|_nss_\w+|__nss_\w+|getaddrinfo|gethostbyname\w*|epoll_p?wait\w*|(?:__)?pthread_\w+|__futex\w*|__lll_\w+|(?:__)?syscall\w*|start_thread|(?:__)?clone3?|thread_start|(?:__)?(?:clock_)?nanosleep\w*|(?:__)?(?:read|write|recv|recvfrom|recvmsg|send|sendto|sendmsg|poll|ppoll|select|accept4?|connect|fsync|fdatasync|close|pread64|pwrite64|readv|writev)(?:_nocancel)?)$/
+export const libc = (fr) => !fr.address && (!fr.file || fr.file === "?") && LIBC_NAME.test(fr.fn)
 
 // Every sample with its stack, leaf first: one frame per line of each location (inlined functions included),
 // with its source file and line. A location the server could not name becomes its address.
@@ -101,18 +105,21 @@ export function parseProfile(gz) {
 // line of a location counts). Also the profile total.
 // skipKernel: Prioby's wait stacks start (leaf first) with kernel frames, named but with no file and no address;
 // they are never the app's code, so they are left out (a stack with nothing else keeps them).
-// unnamed: the value of the samples with no named frame (only addresses: JIT code, a binary with no symbols)
+// unnamed: the value of the samples with no named frame (only addresses: JIT code, a binary with no symbols);
+// runtime: of the samples named only by libc frames (getaddrinfo, epoll_wait, pthread_*), which are never rows
 export function fnTotals(gz, { skipKernel = false } = {}) {
   const fns = {}, files = {}
-  let total = 0, unnamed = 0
+  let total = 0, unnamed = 0, runtime = 0
   for (const s of parseProfile(gz)) {
     total += s.value
     const names = new Set(), i = skipKernel ? s.frames.findIndex((f) => f.file || f.address) : 0
-    for (const fr of i > 0 ? s.frames.slice(i) : s.frames) if (!fr.address) { names.add(fr.fn); if (fr.file) files[fr.fn] = fr.file }
+    let lib = false
+    for (const fr of i > 0 ? s.frames.slice(i) : s.frames) if (libc(fr)) lib = true; else if (!fr.address) { names.add(fr.fn); if (fr.file) files[fr.fn] = fr.file }
     for (const n of names) fns[n] = (fns[n] ?? 0) + s.value
-    if (!names.size) unnamed += s.value
+    if (names.size) continue
+    if (lib) runtime += s.value; else unnamed += s.value
   }
-  return { total, fns, files, unnamed }
+  return { total, fns, files, unnamed, runtime }
 }
 
 // The flame graph: a tree from the root, children merged by function name, each node with its total, its own
@@ -305,7 +312,7 @@ export function compare(A, B, { fns, match, top = 15, failOver = null } = {}) {
     }
     out.waits[title] = rows
   }
-  const cover = (t) => ({ total: t.total, unnamed: t.unnamed ?? 0, notUnwound: Object.entries(t.fns).reduce((s, [f, v]) => s + (MARKER.test(f) ? v : 0), 0) })
+  const cover = (t) => ({ total: t.total, unnamed: t.unnamed ?? 0, runtime: t.runtime ?? 0, notUnwound: Object.entries(t.fns).reduce((s, [f, v]) => s + (MARKER.test(f) ? v : 0), 0) })
   out.unnamed = { cpu: { a: cover(A.cpu), b: cover(B.cpu) }, ...Object.fromEntries(WAITS.map(([t]) => [t, { a: cover(A.waits[t].wait), b: cover(B.waits[t].wait) }])) }
   const none = { total: 0, fns: {} }
   for (const type of new Set([...Object.keys(A.memory), ...Object.keys(B.memory)])) {

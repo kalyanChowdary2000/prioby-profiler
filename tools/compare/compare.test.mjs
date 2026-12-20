@@ -145,6 +145,18 @@ test("compare: placeholders and unnamed stacks are reported apart, not ranked; i
   const out = compare(side(1), side(3), { failOver: 20 })
   const title = WAITS[0][0]
   assert.deepEqual(out.waits[title].map((r) => r.fn), ["main.get"])
-  assert.deepEqual(out.unnamed[title].a, { total: 100, unnamed: 60, notUnwound: 30 })
+  assert.deepEqual(out.unnamed[title].a, { total: 100, unnamed: 60, runtime: 0, notUnwound: 30 })
   assert.deepEqual(out.regressions, []) // the stream wait tripled: idle time, not judged
+})
+
+test("libc frames (no line info) are never rows; a stack named only by them is counted as runtime", () => {
+  // DNS from Bun: getaddrinfo > __res_context_send under an address; a Go call through libc recv keeps its Go row
+  const b = profileOf([
+    [[[0x3100947], ["getaddrinfo", "?"], ["__res_context_send", "?"], [0x10bfd7]], 40],
+    [[["main.get", "main.go"], ["recv", "?"]], 10],
+    [[["pg_main", "?"], ["epoll_wait"]], 5], // a C app's own function with no line info stays a row
+  ])
+  const t = fnTotals(b)
+  assert.deepEqual(t.fns, { "main.get": 10, pg_main: 5 })
+  assert.equal(t.runtime, 40); assert.equal(t.unnamed, 0)
 })

@@ -29,7 +29,75 @@ export function dataStart({ apps, from, to, buckets, dataFrom }) {
   return null
 }
 
+// how long ago a time was, in words ("8 s ago", "36 min ago"); none: "never"
+export const ago = (t, now = Date.now()) => { if (!t) return "never"; const s = Math.round((now - t) / 1000); return s < 90 ? `${s} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago` }
+
+// ---------- apps ----------
+const addNull = (x, y) => x == null && y == null ? null : (x ?? 0) + (y ?? 0) // null: not measured on any of them
+// Several /api/apps rows (builds of one app) as one, onto seed: totals and activity added, the latest data, every host
+export const mergeApps = (rows, seed) => rows.reduce((x, a) => ({ ...x, cpuNs: x.cpuNs + a.cpuNs, netNs: addNull(x.netNs, a.netNs), netCalls: addNull(x.netCalls, a.netCalls),
+  fsyncNs: addNull(x.fsyncNs, a.fsyncNs), fsyncCalls: addNull(x.fsyncCalls, a.fsyncCalls), last: Math.max(x.last, a.last), memBytes: addNull(x.memBytes, a.memBytes),
+  nodes: [...new Set([...x.nodes, ...a.nodes])], memKind: x.memKind ?? a.memKind, allocBytes: addNull(x.allocBytes, a.allocBytes), runtime: x.runtime ?? a.runtime,
+  collector: x.collector || a.collector, sdk: x.sdk || a.sdk, spark: Object.fromEntries(Object.keys(x.spark).map((k) => [k, x.spark[k].map((v, i) => v + a.spark[k][i])])) }), seed)
+// The Apps rows with each app's builds folded into one row (by container and namespace): versions, newest first;
+// version "" when there are several (the app page then shows all builds)
+export function groupApps(apps, buckets) {
+  const by = new Map()
+  for (const a of apps) { const k = `${a.container}\u0000${a.namespace}`; by.set(k, [...(by.get(k) ?? []), a]) }
+  return [...by.values()].map((rows) => {
+    rows.sort((x, y) => y.last - x.last)
+    const versions = rows.map((r) => r.version).filter(Boolean)
+    if (rows.length === 1) return { ...rows[0], versions }
+    const zero = Object.fromEntries(Object.keys(rows[0].spark).map((k) => [k, new Array(buckets).fill(0)]))
+    return { ...mergeApps(rows, { ...rows[0], cpuNs: 0, netNs: null, netCalls: null, fsyncNs: null, fsyncCalls: null, last: 0, memBytes: null, memKind: null, allocBytes: null, runtime: null, nodes: [], collector: false, sdk: false, spark: zero }), version: "", versions }
+  })
+}
+
+// ---------- health ----------
+const FRESH = 5 * 60e3 // data newer than this: the part is sending
+// The health strip from /api/hosts: one line on Parca, the agents and the collectors; state good, warn or bad
+export function healthLine(h, now = Date.now()) {
+  if (h.parcaError) return { state: "bad", text: "Parca unreachable" }
+  const n = h.nodes.length, fresh = (t) => t > 0 && now - t < FRESH
+  if (!n) return { state: "bad", text: "no data in Parca in the last hour" }
+  const agents = h.nodes.filter((x) => fresh(x.agent)).length, cols = h.nodes.filter((x) => fresh(x.collector)).length, down = h.collectors.filter((c) => c.error).length
+  const last = Math.max(0, ...h.nodes.flatMap((x) => [x.agent, x.collector]))
+  return { state: !agents ? "bad" : down || agents < n ? "warn" : "good",
+    text: [`${n} host${n === 1 ? "" : "s"}`, `agent sending on ${agents}`, `collector on ${cols}`, ...(down ? [`${down} collector${down === 1 ? "" : "s"} not answering`] : []), `last data ${ago(last, now)}`].join(" · ") }
+}
+// Getting started: the steps from install to the first app, each ok (true), a problem (false) or waiting (null), with
+// a fix. hosts: /api/hosts; types: /api/types' list; apps: /api/apps' rows; shown: the rows left after hiding
+// Prioby's and Parca's own containers.
+export function gettingStarted({ hosts, types, apps, shown }) {
+  const up = hosts.collectors.filter((c) => !c.error), warns = up.flatMap((c) => (c.checks ?? []).filter((x) => x.status === "warn").map((x) => `${c.node}: ${x.name}${x.detail ? `: ${x.detail}` : ""}`))
+  const wrote = up.some((c) => c.seriesWritten > 0) || types.some((t) => /^prioby_(net|fsync|ping)$/.test(t.name)), agent = hosts.nodes.some((n) => n.agent > 0)
+  return [
+    { ok: !hosts.parcaError, title: "The page reaches Parca", detail: hosts.parcaError ? `no answer: ${hosts.parcaError}` : "Parca answers", fix: "Check the PARCA address this page uses (docs/install.md)." },
+    { ok: hosts.configured.length ? up.length > 0 : null, title: "A Prioby collector answers", detail: !hosts.configured.length ? "this page has no collector addresses" : up.length ? `${up.length} of ${hosts.collectors.length} answer` : hosts.collectors.map((c) => `${c.address}: ${c.error}`).join("; "),
+      fix: hosts.configured.length ? "Run prioby -check on the host, or see docker compose logs prioby." : "Give this page PRIOBY_STATUS=<host>:9464, the collectors' -metrics addresses (the Compose file and Kubernetes manifest do)." },
+    ...(warns.length ? [{ ok: null, title: "Start-up warnings", detail: warns.join("; "), fix: "Each says what the collector cannot do on that host (docs/troubleshooting.md)." }] : []),
+    { ok: wrote || null, title: "The collector writes to Parca", detail: wrote ? "Prioby's data is in Parca" : "no write yet", fix: up.some((c) => c.pendingWindows) ? "Windows wait to be sent: check the collector's Parca address and PRIOBY_TOKEN." : "It writes when an app makes network calls or disk flushes: send some traffic." },
+    { ok: agent, title: "The Parca agent sends CPU", detail: agent ? "CPU profiles arrive" : "no CPU profiles in the last hour", fix: "The agent is not running or not sending: docker compose ps, docker compose logs parca-agent." },
+    { ok: apps.length ? true : agent ? false : null, title: "Apps are labelled", detail: apps.length ? `${apps.length} container${apps.length === 1 ? "" : "s"}` : "CPU arrives with no container label", fix: "Add the agent's relabel rules that add container, container_id and version (deploy/parca-agent.yaml, docs/existing-parca.md)." },
+    { ok: shown ? true : apps.length ? null : false, title: "Your apps show up", detail: shown ? `${shown} app${shown === 1 ? "" : "s"}` : apps.length ? "only Prioby's and Parca's own containers in this time range" : "none yet", fix: "Start your app, or pick a longer time range." },
+  ]
+}
+
 // ---------- compare ----------
+// Compare's two time windows (epoch ms): from the URL (aFrom, aTo, bFrom, bTo), else B the page's range and A the
+// same length just before it ("previous period")
+export function compareWindows(q, [from, to]) {
+  const n = (k) => Number(q.get(k)) || null, b = [n("bFrom") ?? from, n("bTo") ?? to], len = b[1] - b[0]
+  const a = [n("aFrom") ?? b[0] - len, n("aTo") ?? b[0]]
+  return Object.fromEntries([["aFrom", a[0]], ["aTo", a[1]], ["bFrom", b[0]], ["bTo", b[1]]].map(([k, v]) => [k, Math.round(v)]))
+}
+// The compare.mjs command for a Compare view: each side { version } or { from, to } (epoch ms, as the CLI takes them);
+// since: how far back version sides look
+export function compareCommand({ container, a, b, since, match, top, gate }) {
+  const sq = (x) => `'${String(x).replaceAll("'", "'\\''")}'`, side = (s) => sq(s.from != null ? `${s.from}/${s.to}` : `version=${s.version}`)
+  return `node tools/compare/compare.mjs --parca "$PARCA" --container ${sq(container)} --a ${side(a)} --b ${side(b)}${a.from == null || b.from == null ? ` --since ${since}` : ""}${match ? ` --match ${sq(match)}` : ""} --top ${top} --fail-over ${gate}`
+}
+
 // Compare's rows, one per function and kind: before, after and the change in percent, most slower first. Waits are
 // judged per call; CPU per call when both builds count calls, else by its share of the app's CPU (compare.mjs's gate).
 // sigOf(title, i): [label, color] for a wait kind of out.waits, or nothing to use its title; cpuSig: [label, color];
@@ -198,7 +266,9 @@ export function timeChart(el, { series, format = (v) => fmt(v), from, to, onRang
     <line class="cursor" y1="${T}" y2="${Hh - B}" visibility="hidden"/><rect class="sel" y="${T}" height="${Hh - T - B}" visibility="hidden"/>
     <rect class="hit" x="${L}" y="${T}" width="${W - L - R}" height="${Hh - T - B}" fill="transparent"/></svg>
     ${shown.length > 1 || series.length > 8 ? `<div class="legend small">${shown.map((s) => `<span><i style="background:${s.color}"></i>${H(s.name)}</span>`).join("")}${series.length > 8 ? `<span class="muted">${series.length - 8} more not drawn</span>` : ""}</div>` : ""}
-    <div class="chart-tip small" hidden></div>`
+    <div class="chart-tip small" hidden></div><details class="ctable"><summary class="small muted">Show as table</summary><div class="card"></div></details>`
+  const table = el.querySelector(".ctable") // filled when opened: a chart can have 150 points
+  table.addEventListener("toggle", () => { if (table.open) table.querySelector(".card").innerHTML = chartTable(shown, format, t1 - t0) })
   const svg = el.querySelector("svg"), cursor = svg.querySelector(".cursor"), sel = svg.querySelector(".sel"), hit = svg.querySelector(".hit"), tip = el.querySelector(".chart-tip")
   const tOf = (e) => t0 + ((e.clientX - svg.getBoundingClientRect().left - L) / (W - L - R)) * (t1 - t0)
   let start = null
@@ -221,6 +291,13 @@ export function timeChart(el, { series, format = (v) => fmt(v), from, to, onRang
       if (b - a > (t1 - t0) / 100) onRange(Math.round(Math.max(a, t0)), Math.round(Math.min(b, t1)))
     })
   }
+}
+
+// A chart's values as a table (the chart's "Show as table"): a row per time, a column per line; span: the range's length
+export function chartTable(series, format, span = 0) {
+  const times = [...new Set(series.flatMap((s) => s.points.map((p) => p[0])))].sort((x, y) => x - y), at = series.map((s) => new Map(s.points))
+  const cell = (v) => v == null || !isFinite(v) ? "—" : H(format(v))
+  return `<table><thead><tr><th scope="col">Time (${H(zone())})</th>${series.map((s) => `<th scope="col" class="n">${H(s.name)}</th>`).join("")}</tr></thead><tbody>${times.map((t) => `<tr><td>${timeOf(t, span, true)}</td>${at.map((m) => `<td class="n">${cell(m.get(t))}</td>`).join("")}</tr>`).join("")}</tbody></table>`
 }
 
 // Series of a chart endpoint answer as lines: per second for delta types (time: ms per second), else as is;

@@ -18,10 +18,12 @@ function pprof(values, { root = "main.handler", files = {} } = {}) { // {fn: val
 // shop 1.0 (container id aaa): 10 database calls of 30 ms; shop 2.0 (bbb): 10 of 45 ms. One host process without a container.
 // bun (ccc): a Bun app whose SDK sends JS CPU (prioby_cpu); the agent sees only kernel frames in it. shop 1.0 also
 // runs in Kubernetes namespace team-b (ddd); lonely runs on a host with no collector.
-const ID = { "1.0": "aaa", "2.0": "bbb" }
+const ID = { "1.0": "aaa", "2.0": "bbb" }, T1 = 1.7e12
 function parca(path, q) {
   const query = q.get("query") ?? q.get("merge.query") ?? ""
   const ids = Object.entries(ID).filter(([v, id]) => query.includes(`version="${v}"`) || new RegExp(`container_id=~"[^"]*${id}`).test(query)).map(([v]) => v)
+  // shop by time alone (Compare's time windows): build 1.0 ran before T1, 2.0 after
+  if (!ids.length && query.includes('container=~"^shop$"') && !query.includes("version=")) ids.push(Date.parse(q.get("start") ?? q.get("merge.start")) < T1 ? "1.0" : "2.0")
   const series = (labels, v) => ({ labelset: { labels: Object.entries(labels).map(([name, value]) => ({ name, value })) }, samples: [{ timestamp: new Date(Math.floor(Date.now() / 1e4) * 1e4 - 1e4).toISOString(), value: String(v) }] })
   if (path === "/api/profiles/types") return { types: [
     { name: "prioby_async", sampleType: "async_wait", sampleUnit: "nanoseconds", periodType: "calls", periodUnit: "count", delta: true },
@@ -34,10 +36,12 @@ function parca(path, q) {
     { name: "prioby_in", sampleType: "requests", sampleUnit: "count", periodType: "requests", periodUnit: "count", delta: true },
     { name: "prioby_cpu", sampleType: "samples", sampleUnit: "count", periodType: "cpu", periodUnit: "nanoseconds", delta: true },
     { name: "parca_agent", sampleType: "samples", sampleUnit: "count", periodType: "cpu", periodUnit: "nanoseconds", delta: true },
+    { name: "memory", sampleType: "inuse_space", sampleUnit: "bytes", periodType: "space", periodUnit: "bytes", delta: false }, // Parca's scrape of a Go app's pprof
   ] }
   if (path === "/api/profiles/labels") return { labelNames: ["container", "node", "version"] }
   if (path === "/api/profiles/query_range") {
     const by = q.getAll("sumBy").join(",")
+    if (query.startsWith("memory:inuse_space")) return { series: [series({ container: "lonely" }, 5e6)] } // lonely is a Go app whose heap Parca scrapes
     if (by === "version") return { series: [series({ version: "1.0" }, 5), series({ version: "2.0" }, 9), series({}, 1)] }
     if (query.startsWith("parca_agent") && query.endsWith("{}") && by === "container,version,namespace,node,container_id")
       return { series: [series({ container: "shop", version: "1.0", node: "n1", container_id: "aaa" }, 2e9), series({ container: "shop", version: "2.0", node: "n1", container_id: "bbb" }, 1e9), series({ node: "n1" }, 5e9),
@@ -140,6 +144,7 @@ test("apps: one row per container and version, waits joined, host processes left
   const bun = apps.shift(), lonely = apps.shift()
   assert.equal(bun.sdk, true); assert.equal(bun.runtime, "bun") // a Bun app whose SDK sends only JS CPU: L3 too
   assert.equal(lonely.collector, false); assert.equal(lonely.netNs, null) // no collector on its host: not measured, not 0
+  assert.equal(lonely.memBytes, 5e6); assert.equal(lonely.memKind, "go") // Go's own heap, from Parca's pprof scrape
   assert.equal(apps.splice(1, 1)[0].namespace, "team-b") // the same container name in another namespace is its own app
   assert.equal(apps[0].netCalls, 10); assert.equal(apps[0].netNs, 300e6); assert.deepEqual(apps[0].nodes, ["n1"])
   // activity over the range for the sparklines, the same totals; live memory from the SDK, by container id
@@ -214,6 +219,30 @@ test("compare: the gate names the function that got slower", async () => {
   // main.handler calls main.listProducts, so it got slower too
   assert.deepEqual(out.regressions.sort(), ["main.handler", "main.listProducts"].map((f) => `${f}: waits on the database and other services (network) 30.00 → 45.00 ms per call`))
   assert.equal((await get("/api/compare?container=shop&a=1.0&b=2.0&failOver=60"))[1].regressions.length, 0)
+})
+
+test("compare two time windows of one app (no version label), as compare.mjs --a <from>/<to>", async () => {
+  const [s, out] = await get(`/api/compare?container=shop&aFrom=${1.6e12}&aTo=${1.6e12 + 6e5}&bFrom=${1.8e12}&bTo=${1.8e12 + 6e5}&failOver=20`)
+  assert.equal(s, 200, JSON.stringify(out)); assert.equal(out.note, null)
+  assert.equal(out.sides.a.version, null); assert.deepEqual(out.sides.a.containerIds, ["aaa"]); assert.deepEqual(out.sides.b.containerIds, ["bbb"])
+  assert.ok(out.regressions.some((r) => r.startsWith("main.listProducts:")))
+  const [, near] = await get(`/api/compare?container=shop&aFrom=${1.6e12}&aTo=${1.6e12 + 6e5}&bFrom=${1.6e12 + 6e5 + 5e3}&bTo=${1.6e12 + 9e5}`)
+  assert.match(near.note, /less than 10 s apart/)
+  assert.equal((await get(`/api/compare?container=shop&aFrom=5&aTo=1&b=2.0`))[0], 400)
+  assert.equal((await get(`/api/compare?container=shop&aFrom=1&aTo=${8 * 864e5}&b=2.0`))[0], 400) // a window of 8 days
+})
+
+test("own-code scope for Java (the app's package) and Rust (its crate), past the runtime and common libraries", async () => {
+  const { scopeOf } = await import("./server.mjs")
+  const scope = (container, fns) => scopeOf(new URLSearchParams({ container, match: "auto" }), [{ cpu: { total: 100, fns }, waits: {} }])
+  const java = scope("ob-adservice", { "int java.lang.StackStreamFactory.fetch(int)": 50, "void io.grpc.internal.ServerImpl.run()": 40, "os::javaTimeNanos": 30, "void hipstershop.AdService$AdServiceImpl.getAds(hipstershop.Demo$AdRequest)": 20 })
+  assert.equal(java.own.root, "hipstershop")
+  assert.ok(java.match.test("void hipstershop.AdService$AdServiceImpl.getAds(hipstershop.Demo$AdRequest)")); assert.ok(!java.match.test("int java.lang.StackStreamFactory.fetch(int)"))
+  // Rust with runc's Go helper in the container (a health check): the crate, not runc's main
+  const rust = scope("fw-platform-restate", { "<tokio::runtime::task::Root<T> as core::future::future::Future>::poll": 90, "std::sys::thread::start": 90, "restate_worker::partition::run::{{closure}}": 20, "main.parseSignal": 1, "github.com/opencontainers/runc/libcontainer.Init": 1 })
+  assert.equal(rust.own.root, "restate_worker")
+  assert.ok(rust.match.test("<restate_worker::Pp as core::fmt::Debug>::fmt")); assert.ok(!rust.match.test("std::sys::thread::start"))
+  assert.equal(scope("lib-only", { "std::thread::run": 50, "tokio::task::poll": 40 }).own, null) // only libraries: no scope
 })
 
 test("SDK senders, joined to their container", async () => {
@@ -356,8 +385,12 @@ test("login: off when unset; with UI_USER/UI_PASSWORD or UI_TOKEN every route bu
     assert.equal((await get("/api/types", basic("ops", "s3cret")))[0], 200)
     assert.equal((await get("/api/types", { headers: { Authorization: "Bearer tok" } }))[0], 200)
     assert.equal((await get("/healthz"))[0], 200)
+    process.env.UI_USERS = "ana:pw1, bo:pw:2" // several logins, one per person (a password may hold a colon)
+    assert.equal((await get("/api/types", basic("ana", "pw1")))[0], 200); assert.equal((await get("/api/types", basic("bo", "pw:2")))[0], 200)
+    assert.equal((await get("/api/types", basic("ana", "pw:2")))[0], 401)
+    delete process.env.UI_USERS
     delete process.env.UI_USER
     const r = await fetch(`${base}/api/types`)
     assert.equal(r.status, 401); assert.equal(r.headers.get("www-authenticate"), 'Bearer realm="Prioby"')
-  } finally { for (const k of ["UI_USER", "UI_PASSWORD", "UI_TOKEN"]) delete process.env[k] }
+  } finally { for (const k of ["UI_USER", "UI_PASSWORD", "UI_TOKEN", "UI_USERS"]) delete process.env[k] }
 })

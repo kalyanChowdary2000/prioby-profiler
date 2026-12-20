@@ -10,10 +10,11 @@
 //   PRIOBY_TOKEN   bearer token for Parca                          default none
 //   PORT           port of this page                               default 7171
 //   UI_USER, UI_PASSWORD  a login for the page (HTTP basic auth: the browser asks)  default none
+//   UI_USERS       more logins: user:password pairs, comma-separated (one per person, so one can be removed)  default none
 //   UI_TOKEN       a token for scripts and Prometheus (Authorization: Bearer <token>)  default none
 //   OFF_CPU        the Parca agent's --off-cpu-threshold, to scale its off-CPU samples back to real time  default 0.1
-// Without UI_USER or UI_TOKEN the page has no login, like Parca's: keep it on a private network. The login is one
-// shared credential with no scope per app or namespace; per-person access needs a proxy in front (oauth2-proxy).
+// Without UI_USER, UI_USERS or UI_TOKEN the page has no login, like Parca's: keep it on a private network. Every login
+// sees every app (no scope per app or namespace); SSO needs a proxy in front (oauth2-proxy).
 // Logs: one line per request answered with an error or slower than 5 s.
 import { createServer } from "node:http"
 import { createHash, timingSafeEqual } from "node:crypto"
@@ -37,10 +38,10 @@ const FILES = Object.fromEntries([["index.html", "text/html; charset=utf-8"], ["
   .map(([f, type]) => [f, { type, body: readFileSync(new URL(f, import.meta.url)) }]))
 
 // the Authorization headers that let a request in; none: the page is open. Read per request, so tests can switch it.
+const users = (e = process.env) => (e.UI_USERS ?? "").split(",").map((s) => s.trim()).filter(Boolean)
 const logins = (e = process.env) => [
-  e.UI_USER && e.UI_PASSWORD && `Basic ${Buffer.from(`${e.UI_USER}:${e.UI_PASSWORD}`).toString("base64")}`,
-  e.UI_TOKEN && `Bearer ${e.UI_TOKEN}`,
-].filter(Boolean)
+  e.UI_USER && e.UI_PASSWORD && `${e.UI_USER}:${e.UI_PASSWORD}`, ...users(e),
+].filter(Boolean).map((up) => `Basic ${Buffer.from(up).toString("base64")}`).concat(e.UI_TOKEN ? [`Bearer ${e.UI_TOKEN}`] : [])
 // constant time: both sides hashed to the same length first
 const same = (a, b) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest())
 // a response that is not JSON: a download, or Prometheus text
@@ -101,26 +102,41 @@ function slicesOf([from, to], n) {
 // a query with one more label matcher: prioby_net:...{container_id=~"a"} + dport="5432"
 const withLabel = (query, name, value) => { const m = /^([^{]+)\{(.*)\}$/.exec(query); return `${m[1]}{${[m[2], `${name}="${value}"`].filter(Boolean).join(",")}}` }
 const samplesOf = async (query, r) => { const b = await p.pprof(query, r); return b ? parseProfile(b) : [] }
-// rootOf: a function's namespace. Go: the package path (net/http, main); dotted names: the first part, or the
-// first two for Java-style com.example; none for names without one (kernel, C, Python, JavaScript).
+// rootOf: a function's namespace, with the pattern that matches its functions and its language. Go: the package path
+// (net/http, main); Java as the agent names it ("void com.shop.Cart.add(int)"): the package, the first two parts for
+// com/org/io/net/dev; Rust (and C++): the crate, the first path segment (restate_worker in restate_worker::x::y or
+// <restate_worker::A as core::fmt::Debug>::fmt); other dotted names: the first part; none for names without one
+// (kernel, C, Python, JavaScript).
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+const dotted = (f) => (/^(?:com|org|io|net|dev)\.\w+/.exec(f) ?? /^\w+/.exec(f))[0]
 const rootOf = (f) => {
+  const java = /^[\w.$[\]]+ ([A-Za-z_][\w$]*(?:\.[\w$<>]+)+)\(/.exec(f)
+  if (java) { const root = dotted(java[1]); return { root, lang: "java", pattern: `^(?:\\S+ )?${reEsc(root)}\\.` } }
+  const crate = /^<?(?:&(?:mut )?)?([a-z_][a-z0-9_]*)::/.exec(f)
+  if (crate) return { root: crate[1], lang: "rust", pattern: `^<?(?:&(?:mut )?)?${crate[1]}::` }
   const go = /^(?:[\w.~-]+\/)+[a-z0-9_-]+(?=\.)/.exec(f) // a .NET nested type (A.B/<C>d__1) has no lowercase last part
-  if (go) return go[0]
-  if (!/^[A-Za-z_]\w*\./.test(f) || /\.(constprop|isra|part|cold|llvm)\./.test(f)) return null // kernel, C, Python, JavaScript names (C compiler clones: x.isra.0); [markers], 0x addresses
-  return (/^(?:com|org|io|net|dev)\.\w+/.exec(f) ?? /^\w+/.exec(f))[0]
+  const root = go ? go[0] : /^[A-Za-z_]\w*\./.test(f) && !/\.(constprop|isra|part|cold|llvm)\./.test(f) ? dotted(f) : null // not kernel, C, Python, JavaScript names (C compiler clones: x.isra.0), [markers], 0x addresses
+  return root && { root, lang: go ? "go" : null, pattern: `^${reEsc(root)}[./]` }
 }
+// the runtime and common libraries of Java and Rust: never the app's own code
+const JAVA_LIBS = /^(?:java|javax|jdk|sun|com\.sun|kotlin|kotlinx|scala|org\.springframework|org\.apache|io\.grpc|io\.netty|com\.google|org\.slf4j|ch\.qos|com\.fasterxml|io\.micrometer|io\.opentelemetry|io\.prometheus|reactor|org\.eclipse|org\.hibernate|org\.jboss|io\.undertow|io\.vertx|io\.quarkus|com\.zaxxer|org\.postgresql|com\.mysql|io\.lettuce|redis|okhttp3|okio|org\.junit|org\.glassfish|com\.oracle|jakarta)$/
+const RUST_LIBS = /^(?:std|core|alloc|tokio\w*|hyper\w*|h2|http\w*|tower\w*|tonic\w*|axum\w*|futures\w*|mio|tracing\w*|serde\w*|bytes|rustls\w*|ring|parking_lot\w*|crossbeam\w*|rayon\w*|reqwest|prost\w*|sqlx\w*|backtrace|libc|async_trait|pin_project\w*|regex\w*|hashbrown|indexmap|anyhow|log|opentelemetry\w*|rocksdb|librocksdb_sys|datafusion\w*|arrow\w*|gimli|addr2line|object|miniz_oxide|memchr|aho_corasick|once_cell|dashmap|metrics\w*|quinn\w*|socket2|want|flume|async_\w+|event_listener\w*|smallvec|chrono|uuid|rand\w*|sha2|base64|prometheus\w*|\w*jemalloc\w*|mimalloc|zstd\w*|lz4\w*|snap|crc32fast|tikv_\w+)$/
 function rootsOf(totals) {
   const by = new Map()
-  for (const t of totals) for (const [f, v] of Object.entries(t.fns)) { const r = rootOf(f); if (r) by.set(r, Math.max(by.get(r) ?? 0, t.total ? v / t.total : 0)) }
-  return [...by].sort((x, y) => y[1] - x[1]).map(([root, share]) => ({ root, pattern: `^${root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[./]`, share }))
+  for (const t of totals) for (const [f, v] of Object.entries(t.fns)) {
+    const r = rootOf(f), share = t.total ? v / t.total : 0
+    if (r && !(by.get(r.root)?.share >= share)) by.set(r.root, { ...r, share })
+  }
+  return [...by.values()].sort((x, y) => y.share - x.share)
 }
 // The app's own code by its file, for names with no namespace (JavaScript, Bun, Python, Ruby): a source file of the
 // app, not a package (node_modules, site-packages, gems), the runtime (node:, bun:, [native code]) or the standard
 // library. match=own-files picks it; it is tested on a function's name and file, like compare()'s match.
 // Which functions a page lists: match=auto picks the app's own code (Go's package main, else a namespace named like
-// the container: cartservice in ob-cartservice, else its own source files), else every function; any other match is
+// the container: cartservice in ob-cartservice, else Java's package or Rust's crate with the most time that is not the
+// runtime or a common library, else its own source files), else every function; any other match is
 // a regular expression.
-function scopeOf(q, sides) {
+export function scopeOf(q, sides) {
   const totals = sides.flatMap((A) => [A.cpu, ...Object.values(A.waits).map((w) => w.wait)])
   const auto = q.get("match") === "auto", roots = rootsOf(totals)
   const words = q.get("container").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4)
@@ -128,7 +144,9 @@ function scopeOf(q, sides) {
   const main = roots.find((r) => r.root === "main"), runc = roots.find((r) => r.root.startsWith("github.com/opencontainers/runc"))
   const filesShare = Math.max(0, ...totals.map((t) => Math.max(0, ...Object.entries(t.fns).filter(([f]) => OWN_FILES.test(f, t.files?.[f])).map(([, v]) => t.total ? v / t.total : 0))))
   const files = filesShare >= 0.01 ? { root: "your files", pattern: OWN_FILES.source, share: filesShare } : null
-  const own = auto ? (main && !(runc && runc.share * 2 >= main.share) ? main : null) ?? roots.find((r) => words.includes(r.root.toLowerCase())) ?? files : null
+  // Java and Rust: the package or crate with the most time that is not the runtime or a common library
+  const lib = (lang, libs) => roots.find((r) => r.lang === lang && r.share >= 0.01 && !libs.test(r.root))
+  const own = auto ? (main && !(runc && runc.share * 2 >= main.share) ? main : null) ?? roots.find((r) => words.includes(r.root.toLowerCase())) ?? lib("java", JAVA_LIBS) ?? lib("rust", RUST_LIBS) ?? files : null
   return { own, roots: files ? [files, ...roots] : roots, match: own ? regex(own.pattern) : auto ? null : regex(q.get("match")) }
 }
 // the frames a wait can be charged to: named, and not one of the collector's placeholders
@@ -247,18 +265,21 @@ const api = {
   // Each app also gets its activity over the range in BUCKETS slices (spark: cpu, netNs, netCalls, fsyncNs,
   // fsyncCalls), for the sparklines and the peak times, and its memory when an SDK sends it: memBytes, the latest
   // inuse_space (memKind "live": Node.js, sampled live heap) or window_inuse_space ("window": Python and Ruby with
-  // PRIOBY_MEMORY=1, the objects allocated during 0.2 s of every 10 s still alive; older SDKs sent it as inuse_space), allocBytes (Java, .NET: bytes allocated over the range), runtime (the
+  // PRIOBY_MEMORY=1, the objects allocated during 0.2 s of every 10 s still alive; older SDKs sent it as inuse_space;
+  // "go": a Go app's own heap, inuse_space of Parca's scrape of its net/http/pprof with a container label), allocBytes (Java, .NET: bytes allocated over the range), runtime (the
   // SDK's process name: node, python, bun...). dataFrom: the first CPU data in the range (Parca keeps no more).
   async apps(q) {
     const r = range(q), by = ["container", "version", "namespace"], step = `${stepOf(r)}s`, BUCKETS = 40
     const all = await types(), memTypes = all.filter((t) => t.name === "prioby_memory")
     const asyncType = all.find((t) => t.name === "prioby_async" && t.sampleType === "calls"), jsCpuType = all.find((t) => t.id === JS_CPU)
+    const goHeapType = all.find((t) => t.name === "memory" && t.sampleType === "inuse_space") // Parca's scrape of a Go app's net/http/pprof
     const sdkBy = ["container_id", "comm"]
-    const [cpu, net, netCalls, fs, fsCalls, colNodes, sdkCalls, jsCpu, ...mem] = await Promise.all([
+    const [cpu, net, netCalls, fs, fsCalls, colNodes, sdkCalls, jsCpu, goHeap, ...mem] = await Promise.all([
       p.series(CPU + "{}", r, [...by, "node", "container_id"], step), p.series(NET[1] + NETSEL, r, by, step), p.series(NET[2] + NETSEL, r, by, step),
       p.series(FSYNC[1] + "{}", r, by, step), p.series(FSYNC[2] + "{}", r, by, step), p.series(NET[2] + "{}", r, ["node"], step),
       asyncType ? p.series(asyncType.id + "{}", r, sdkBy, step) : [],
       jsCpuType ? p.series(jsCpuType.id + "{}", r, sdkBy, step) : [],
+      goHeapType ? p.series(goHeapType.id + "{}", r, ["container", "namespace"], step) : [],
       ...memTypes.map((t) => p.series(t.id + "{}", r, sdkBy, step)),
     ])
     const apps = new Map(), key = (l) => `${l.container}\u0000${l.version ?? ""}\u0000${l.namespace ?? ""}`, byId = new Map()
@@ -284,6 +305,12 @@ const api = {
       if (t.delta) a.allocBytes = (a.allocBytes ?? 0) + s.total
       else { a.memBytes = (a.memBytes ?? 0) + lastV; a.memKind = t.sampleType === "inuse_space" && /^node/.test(s.labels.comm ?? "") ? "live" : "window" }
     } })
+    // Go's heap: scraped by container label (deploy/parca.yaml), not container id; the latest snapshot, on the
+    // container's most recent build only, so builds added up do not count it twice
+    for (const s of goHeap) {
+      const lastV = s.points.at(-1)?.[1], a = [...apps.values()].filter((x) => x.container === s.labels.container && (!s.labels.namespace || x.namespace === s.labels.namespace)).sort((x, y) => y.last - x.last)[0]
+      if (a && lastV != null && a.memBytes == null) Object.assign(a, { memBytes: lastV, memKind: "go" })
+    }
     for (const s of [...sdkCalls, ...jsCpu]) { const a = byId.get(s.labels.container_id); if (a && s.total) { a.sdk = true; a.runtime ??= s.labels.comm || null } } // sdk: the app sends SDK data (layer L3)
     const measured = new Set(colNodes.map((s) => s.labels.node))
     for (const a of apps.values()) {
@@ -297,7 +324,7 @@ const api = {
 
   // One app: per function, its waits, CPU, and SDK data, in one time range. roots: the code namespaces seen, most
   // time first, to narrow to with one click. match=auto picks the app's own code: Go's package main, else a
-  // namespace named like the container (cartservice in ob-cartservice), else its own source files; otherwise every
+  // namespace named like the container (cartservice in ob-cartservice), else Java's package or Rust's crate, else its own source files; otherwise every
   // function. offCpu: the Parca agent's off-CPU time per function, scaled by 1/OFF_CPU (it records that share).
   async app(q) {
     if (q.get("match") !== "auto") regex(q.get("match")) // a bad pattern is a 400 before any query
@@ -410,20 +437,30 @@ const api = {
     return { unit: type.unit, from: slices[0][0], width, fns: Object.fromEntries(fns.map((f) => [f, points.map(([v, c]) => [v[f] ?? 0, calls ? c[f] ?? 0 : null])])) }
   },
 
-  // Two versions of one app, with the gate of compare.mjs --fail-over.
+  // One app's two sides, with the gate of compare.mjs --fail-over: two versions (a, b) in the time range, or two time
+  // windows (aFrom/aTo, bFrom/bTo in epoch ms, each at most 7 days; a version too narrows a window to that build), as
+  // compare.mjs --a <from>/<to> --b <from>/<to>.
   async compare(q) {
-    const r = range(q), c = exact(q.get("container")), sides = {}
+    const r = range(q), c = exact(q.get("container")), sides = {}, win = {}
     if (q.get("match") !== "auto") regex(q.get("match"))
     const failOver = q.get("failOver") === "" || q.get("failOver") == null ? null : Number(q.get("failOver"))
     if (failOver != null && !(failOver >= 0)) throw new Bad("failOver: want a percentage")
-    for (const w of ["a", "b"]) if (!q.get(w)) throw new Bad(`${w}: pick a version`)
     for (const w of ["a", "b"]) {
-      sides[w] = await collect(p, c, q.get(w), r, q.get("namespace") || null)
-      if (!sides[w].side.containerIds.length) throw new Bad(`no CPU profiles for ${q.get("container")} version ${q.get(w)} in this time range`, 404)
+      if (q.get(`${w}From`) || q.get(`${w}To`)) {
+        try { win[w] = range(new URLSearchParams({ from: q.get(`${w}From`) ?? "", to: q.get(`${w}To`) ?? "" })) } catch (e) { throw new Bad(`${w}From, ${w}To: ${e.message.replace(/^[^:]*: /, "")}`) }
+      }
+      else if (!q.get(w)) throw new Bad(`${w}: pick a version, or a time window (${w}From, ${w}To)`)
+    }
+    for (const w of ["a", "b"]) {
+      sides[w] = await collect(p, c, q.get(w) || null, win[w] ?? r, q.get("namespace") || null)
+      if (!sides[w].side.containerIds.length) throw new Bad(`no CPU profiles for ${q.get("container")}${q.get(w) ? ` version ${q.get(w)}` : ""} in ${win[w] ? `window ${w.toUpperCase()}` : "this time range"}`, 404)
     }
     const scope = scopeOf(q, [sides.a, sides.b])
     const out = compare(sides.a, sides.b, { match: scope.match, top: Number(q.get("top") || 15), failOver })
-    return { ...out, failOver, queries: { a: sides.a.queries, b: sides.b.queries }, match: scope.own?.pattern ?? null }
+    // as the CLI: windows closer than one 10 s write can share calls
+    const near = win.a && win.b && win.a[1] + 10e3 > win.b[0] && win.b[1] + 10e3 > win.a[0]
+    return { ...out, failOver, queries: { a: sides.a.queries, b: sides.b.queries }, match: scope.own?.pattern ?? null,
+      note: near ? "The two windows are less than 10 s apart: Prioby writes every 10 s, so one window may count the other's calls." : null }
   },
 
   // Apps that send SDK data, joined to their container by the container_id the agent saw. jsCpuNs: the Bun SDK's JS CPU.
@@ -573,7 +610,9 @@ export const server = createServer(async (req, res) => {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const e = process.env
   if (!e.UI_USER !== !e.UI_PASSWORD) { console.error("UI_USER and UI_PASSWORD: set both, or neither"); process.exit(2) }
-  const login = [e.UI_USER && `basic auth for ${e.UI_USER}`, e.UI_TOKEN && "bearer token (UI_TOKEN)"].filter(Boolean).join(" or ")
+  if (users().some((u) => !/^[^:]+:./.test(u))) { console.error("UI_USERS: want user:password pairs, comma-separated"); process.exit(2) }
+  const names = [e.UI_USER, ...users().map((u) => u.split(":")[0])].filter(Boolean)
+  const login = [names.length && `basic auth for ${names.join(", ")}`, e.UI_TOKEN && "bearer token (UI_TOKEN)"].filter(Boolean).join(" or ")
   server.listen(PORT, () => console.log(`prioby ui on :${PORT}, reading ${PARCA}${STATUS.length ? `, collectors ${STATUS.join(", ")}` : ""}; ${login ? `login: ${login}` : "no login (UI_USER/UI_PASSWORD or UI_TOKEN unset): open to anyone who can reach this port"}`))
   metrics().catch((e) => console.log(`metrics: first build failed (tried again at the first scrape): ${e.message}`)) // a cold build takes seconds: not in Prometheus' first scrape
 }

@@ -1,7 +1,7 @@
 // The page's pure logic (ui/views.js), without a browser: node --test ui/views.test.mjs
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { compareRows, dataStart, rangeOf, timeOf, toLocalInput, sortValue } from "./views.js"
+import { compareRows, dataStart, rangeOf, timeOf, toLocalInput, sortValue, groupApps, healthLine, gettingStarted, compareWindows, compareCommand, chartTable } from "./views.js"
 import { WAITS } from "../tools/compare/compare.mjs"
 
 const side = (calls, nsPerCall) => ({ calls, ns: calls * nsPerCall, nsPerCall })
@@ -76,4 +76,44 @@ test("compareRows: idle kinds are shown, not judged; a zero CPU per call in buil
   const idle = rows.find((r) => r.fn === "f"), cpu = rows.find((r) => r.fn === "g")
   assert.equal(idle.change, null); assert.equal(idle.note, "includes idle time, not judged")
   assert.equal(cpu.change, null)
+})
+
+test("groupApps: an app's builds fold into one row, newest version first; null stays not measured", () => {
+  const row = (version, last, cpu, net) => ({ container: "shop", namespace: "", version, last, cpuNs: cpu, netNs: net, netCalls: net && 1, fsyncNs: null, fsyncCalls: null, memBytes: null, memKind: null,
+    allocBytes: null, runtime: null, nodes: ["n1"], collector: net != null, sdk: false, spark: { cpuNs: [cpu, 0] } })
+  const [g, other] = groupApps([row("1.0", 10, 2, 5), row("2.0", 20, 3, 7), { ...row("1.0", 5, 1, null), container: "db" }], 2)
+  assert.deepEqual(g.versions, ["2.0", "1.0"]); assert.equal(g.version, ""); assert.equal(g.cpuNs, 5); assert.equal(g.netNs, 12); assert.equal(g.last, 20)
+  assert.equal(g.fsyncNs, null); assert.deepEqual(g.spark.cpuNs, [5, 0]); assert.equal(g.collector, true)
+  assert.equal(other.version, "1.0"); assert.deepEqual(other.versions, ["1.0"]); assert.equal(other.netNs, null) // one build: the row as it is
+})
+
+test("healthLine: Parca, agents and collectors in one line", () => {
+  const now = 1e7, h = (o) => ({ parcaError: null, collectors: [], nodes: [{ node: "n1", agent: now - 8e3, collector: now - 20e3 }], ...o })
+  assert.deepEqual(healthLine(h(), now), { state: "good", text: "1 host · agent sending on 1 · collector on 1 · last data 8 s ago" })
+  assert.equal(healthLine(h({ parcaError: "ECONNREFUSED" }), now).state, "bad")
+  assert.equal(healthLine(h({ collectors: [{ error: "timeout" }] }), now).state, "warn")
+  assert.equal(healthLine(h({ nodes: [{ node: "n1", agent: now - 6 * 6e4, collector: 0 }] }), now).state, "bad") // the agent stopped
+})
+
+test("gettingStarted: what is missing, from the hosts, types and apps", () => {
+  const hosts = { parcaError: null, configured: [], collectors: [], nodes: [] }
+  const fresh = gettingStarted({ hosts, types: [], apps: [], shown: 0 })
+  assert.deepEqual(fresh.map((s) => s.ok), [true, null, null, false, null, false])
+  const busy = gettingStarted({ hosts: { ...hosts, configured: ["h:9464"], collectors: [{ node: "n1", seriesWritten: 3, checks: [{ name: "BTF", status: "warn", detail: "none" }] }], nodes: [{ node: "n1", agent: 1 }] }, types: [], apps: [{}], shown: 0 })
+  assert.deepEqual(busy.map((s) => [s.title, s.ok]), [["The page reaches Parca", true], ["A Prioby collector answers", true], ["Start-up warnings", null], ["The collector writes to Parca", true], ["The Parca agent sends CPU", true], ["Apps are labelled", true], ["Your apps show up", null]])
+  assert.match(busy[2].detail, /n1: BTF: none/)
+})
+
+test("compare by time: the windows from the URL, else the range and the period before it; the CLI command to match", () => {
+  assert.deepEqual(compareWindows(new URLSearchParams(""), [1000, 1600]), { aFrom: 400, aTo: 1000, bFrom: 1000, bTo: 1600 })
+  assert.deepEqual(compareWindows(new URLSearchParams("aFrom=1&aTo=2&bFrom=5&bTo=9"), [1000, 1600]), { aFrom: 1, aTo: 2, bFrom: 5, bTo: 9 })
+  assert.equal(compareCommand({ container: "bun-shop", a: { from: 1, to: 2 }, b: { from: 5, to: 9 }, since: "1h", match: "own-files", top: 15, gate: 25 }),
+    "node tools/compare/compare.mjs --parca \"$PARCA\" --container 'bun-shop' --a '1/2' --b '5/9' --match 'own-files' --top 15 --fail-over 25")
+  assert.equal(compareCommand({ container: "it's", a: { version: "1.0" }, b: { version: "2.0" }, since: "6h", match: "", top: 10, gate: 25 }),
+    "node tools/compare/compare.mjs --parca \"$PARCA\" --container 'it'\\''s' --a 'version=1.0' --b 'version=2.0' --since 6h --top 10 --fail-over 25")
+})
+
+test("chartTable: a row per time, a column per line, — for a gap", () => {
+  const html = chartTable([{ name: "calls", points: [[0, 1], [10e3, 2]] }, { name: "per <call>", points: [[10e3, null]] }], (v) => `${v}/s`)
+  assert.equal((html.match(/<tr>/g) ?? []).length, 3); assert.match(html, /per &lt;call&gt;/); assert.match(html, /<td class="n">2\/s<\/td><td class="n">—<\/td>/)
 })
