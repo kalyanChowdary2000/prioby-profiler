@@ -54,6 +54,7 @@ Optional settings go in front of the command, like `PARCA` above:
 | `PRIOBY_TOKEN` | none | sent as `Authorization: Bearer <token>` with every write, for a proxy in front of Parca |
 | `UI_PORT` | `7171` | port of the Prioby page (on `PARCA_BIND`) |
 | `UI_USER`, `UI_PASSWORD` | none | a login for the Prioby page (basic auth); without it and `UI_TOKEN` the page is open ([ui.md](ui.md#login)) |
+| `UI_USERS` | none | more logins for the Prioby page, one per person: `user:password` pairs, comma-separated |
 | `UI_TOKEN` | none | a bearer token for the Prioby page, for scripts and Prometheus |
 
 **Check it:** `docker compose -f deploy/compose.yml ps` shows `prioby` as `healthy` within a minute: it has written a test profile to Parca. `docker compose -f deploy/compose.yml exec prioby /prioby -check -server http://${PARCA:-parca:7070}` prints what this host supports (kernel, BTF, capabilities, the Parca server, container labels) with `ok`, `warn` or `FAIL` per line. On the Prioby page, your apps' waits appear 10 s after they do network or disk work, next to the agent's CPU profiles.
@@ -205,7 +206,7 @@ Budget per host: `rate(prioby_series_written_total[5m])` × 1.9 KB for the colle
 
 ## Go's own profiles (pprof)
 
-Go apps can serve their own memory, block, mutex and goroutine profiles with `net/http/pprof`, and Parca scrapes them: no SDK. `deploy/parca.yaml` has a commented `scrape_configs` example; uncomment it, list your apps, and restart Parca. Profiles arrive as `memory` (heap and allocs: `inuse_space`, `alloc_space`, ...), `block`, `mutex` and `goroutine`, labeled `job`, `instance` and any labels you add (add `container` to filter them with the app's CPU and waits).
+Go apps can serve their own memory, block, mutex and goroutine profiles with `net/http/pprof`, and Parca scrapes them: no SDK. `deploy/parca.yaml` has a commented `scrape_configs` example; uncomment it, list your apps, and restart Parca. Profiles arrive as `memory` (heap and allocs: `inuse_space`, `alloc_space`, ...), `block`, `mutex` and `goroutine`, labeled `job`, `instance` and any labels you add (add `container` to filter them with the app's CPU and waits). With the `container` label, the Prioby page also shows the app's live heap (the latest `inuse_space`) as **Go heap** in the Apps list's Memory column and on the app page ([ui.md](ui.md#apps)).
 
 In the app, serve pprof on a port of its own, and turn on block and mutex profiles (they are off by default):
 

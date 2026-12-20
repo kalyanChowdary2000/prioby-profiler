@@ -77,23 +77,25 @@ export function gettingStarted({ hosts, types, apps, shown }) {
       fix: hosts.configured.length ? "Run prioby -check on the host, or see docker compose logs prioby." : "Give this page PRIOBY_STATUS=<host>:9464, the collectors' -metrics addresses (the Compose file and Kubernetes manifest do)." },
     ...(warns.length ? [{ ok: null, title: "Start-up warnings", detail: warns.join("; "), fix: "Each says what the collector cannot do on that host (docs/troubleshooting.md)." }] : []),
     { ok: wrote || null, title: "The collector writes to Parca", detail: wrote ? "Prioby's data is in Parca" : "no write yet", fix: up.some((c) => c.pendingWindows) ? "Windows wait to be sent: check the collector's Parca address and PRIOBY_TOKEN." : "It writes when an app makes network calls or disk flushes: send some traffic." },
-    { ok: agent, title: "The Parca agent sends CPU", detail: agent ? "CPU profiles arrive" : "no CPU profiles in the last hour", fix: "The agent is not running or not sending: docker compose ps, docker compose logs parca-agent." },
+    { ok: agent || (hosts.parcaError ? null : false), title: "The Parca agent sends CPU", detail: agent ? "CPU profiles arrive" : hosts.parcaError ? "unknown until Parca answers" : "no CPU profiles in the last hour", fix: "The agent is not running or not sending: docker compose ps, docker compose logs parca-agent." },
     { ok: apps.length ? true : agent ? false : null, title: "Apps are labelled", detail: apps.length ? `${apps.length} container${apps.length === 1 ? "" : "s"}` : "CPU arrives with no container label", fix: "Add the agent's relabel rules that add container, container_id and version (deploy/parca-agent.yaml, docs/existing-parca.md)." },
-    { ok: shown ? true : apps.length ? null : false, title: "Your apps show up", detail: shown ? `${shown} app${shown === 1 ? "" : "s"}` : apps.length ? "only Prioby's and Parca's own containers in this time range" : "none yet", fix: "Start your app, or pick a longer time range." },
+    { ok: shown ? true : apps.length || hosts.parcaError ? null : false, title: "Your apps show up", detail: shown ? `${shown} app${shown === 1 ? "" : "s"}` : apps.length ? "only Prioby's and Parca's own containers in this time range" : "none yet", fix: "Start your app, or pick a longer time range." },
   ]
 }
 
 // ---------- compare ----------
 // Compare's two time windows (epoch ms): from the URL (aFrom, aTo, bFrom, bTo), else B the page's range and A the
-// same length just before it ("previous period")
+// same length just before it ("previous period"), ending one 10 s write earlier so no window counts the other's calls
+export const GAP = 10e3
 export function compareWindows(q, [from, to]) {
   const n = (k) => Number(q.get(k)) || null, b = [n("bFrom") ?? from, n("bTo") ?? to], len = b[1] - b[0]
-  const a = [n("aFrom") ?? b[0] - len, n("aTo") ?? b[0]]
+  const a = [n("aFrom") ?? b[0] - GAP - len, n("aTo") ?? b[0] - GAP]
   return Object.fromEntries([["aFrom", a[0]], ["aTo", a[1]], ["bFrom", b[0]], ["bTo", b[1]]].map(([k, v]) => [k, Math.round(v)]))
 }
 // The compare.mjs command for a Compare view: each side { version } or { from, to } (epoch ms, as the CLI takes them);
-// since: how far back version sides look
+// since: how far back version sides look. The CLI's --container is a regular expression: anchored, as the page's app
 export function compareCommand({ container, a, b, since, match, top, gate }) {
+  container = `^${container.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`
   const sq = (x) => `'${String(x).replaceAll("'", "'\\''")}'`, side = (s) => sq(s.from != null ? `${s.from}/${s.to}` : `version=${s.version}`)
   return `node tools/compare/compare.mjs --parca "$PARCA" --container ${sq(container)} --a ${side(a)} --b ${side(b)}${a.from == null || b.from == null ? ` --since ${since}` : ""}${match ? ` --match ${sq(match)}` : ""} --top ${top} --fail-over ${gate}`
 }

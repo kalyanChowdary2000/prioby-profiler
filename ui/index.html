@@ -32,6 +32,10 @@
   nav a[aria-current="page"] { color: var(--ink); background: var(--soft); }
   .spacer { flex: 1; }
   .hctl { display: flex; align-items: center; gap: 8px; }
+  .health { font-size: 12.5px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 42ch; } .health:hover { color: var(--ink); }
+  .health.good .dot { background: var(--good); } .health.warn .dot { background: var(--warn); } .health.bad .dot { background: var(--bad); } .health.bad { color: var(--bad); }
+  main.stale { opacity: .55; transition: opacity .2s .3s; }
+  details.ctable summary { cursor: pointer; margin-top: 2px; } details.ctable .card { max-height: 320px; overflow: auto; }
   #since { padding: 6px 10px; }
   .iconbtn { background: var(--card); color: var(--ink2); border: 1px solid var(--line); padding: 6px 10px; font-weight: 600; border-radius: 8px; }
   .iconbtn:hover { background: var(--soft); }
@@ -233,6 +237,7 @@
     <a href="#/compare" data-page="compare">Compare builds</a>
     <a href="#/hosts" data-page="hosts">Health</a>
   </nav>
+  <a id="health" class="health" href="#/hosts" title="Health over the last 5 minutes" hidden><span class="dot"></span><span class="t"></span></a>
   <div class="spacer"></div>
   <div class="hctl">
     <div id="custom" hidden><span></span><button type="button" title="Back to the time range menu" aria-label="Clear the picked range">×</button></div>

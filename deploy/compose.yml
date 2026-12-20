@@ -25,6 +25,7 @@
 #   PARCA_INSECURE  false makes the agent use TLS too                          default true (plain gRPC)
 #   UI_PORT         host port of the Prioby page                default 7171 (on PARCA_BIND, like Parca's)
 #   UI_USER, UI_PASSWORD  a login for the Prioby page (basic auth)  default none: no login
+#   UI_USERS        more logins for the page: user:password pairs, comma-separated  default none
 #   UI_TOKEN        a bearer token for the Prioby page's API and /metrics  default none
 # Needs Linux >= 5.10 with BTF (/sys/kernel/btf/vmlinux). Without a copy of the repository: put this file, parca-agent.yaml and
 # parca.yaml in one folder and run the commands there without -f (docs/install.md). Build from source: compose.build.yml.
@@ -89,6 +90,7 @@ services:
       PRIOBY_TOKEN: ${PRIOBY_TOKEN:-}
       UI_USER: ${UI_USER:-} # a login for the page (basic auth); without it and UI_TOKEN the page is open
       UI_PASSWORD: ${UI_PASSWORD:-}
+      UI_USERS: ${UI_USERS:-} # more logins, one per person: user:password,user2:password2
       UI_TOKEN: ${UI_TOKEN:-} # Authorization: Bearer <token>, for scripts and Prometheus (/metrics)
     ports: ["${PARCA_BIND:-127.0.0.1}:${UI_PORT:-7171}:7171"] # keep it on this machine or a private network unless UI_USER is set
     restart: unless-stopped

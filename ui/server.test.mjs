@@ -62,7 +62,8 @@ function parca(path, q) {
     if (query.startsWith("prioby_async") && by === "operation") return { series: [series({ operation: 'SELECT "orders"' }, 8e6)] }
     if (query.startsWith("prioby_net") && by === "node") return { series: [series({ node: "n1" }, 10)] }
     if (query.startsWith("prioby_async")) return { series: [series({ container_id: "aaa", service: "shop", sdk_version: "0.1.0", comm: "node", kind: "db" }, query.includes(":calls:") ? 4 : 8e6)] }
-    if (query.startsWith("prioby_cpu")) return { series: [series({ container_id: "ccc", service: "bun", sdk_version: "0.1.0", comm: "bun" }, 9e8)] } // a Bun SDK that sends only JS CPU
+    if (query.startsWith("prioby_cpu")) return { series: [series({ container_id: "ccc", service: "bun", sdk_version: "0.1.0", comm: "bun" }, 9e8), // a Bun SDK that sends only JS CPU
+      series({ container_id: "eee", prioby_version: "1.1.0", comm: "ruby" }, 5e8)] } // the collector's -ruby-cpu: not an SDK
     if (query.startsWith("prioby_memory")) return { series: [series({ container_id: "aaa", service: "shop", sdk_version: "0.1.0", comm: "node" }, 1024)] }
     return { series: [] }
   }
@@ -144,6 +145,7 @@ test("apps: one row per container and version, waits joined, host processes left
   const bun = apps.shift(), lonely = apps.shift()
   assert.equal(bun.sdk, true); assert.equal(bun.runtime, "bun") // a Bun app whose SDK sends only JS CPU: L3 too
   assert.equal(lonely.collector, false); assert.equal(lonely.netNs, null) // no collector on its host: not measured, not 0
+  assert.equal(lonely.sdk, false) // its prioby_cpu comes from the collector's -ruby-cpu, not an SDK
   assert.equal(lonely.memBytes, 5e6); assert.equal(lonely.memKind, "go") // Go's own heap, from Parca's pprof scrape
   assert.equal(apps.splice(1, 1)[0].namespace, "team-b") // the same container name in another namespace is its own app
   assert.equal(apps[0].netCalls, 10); assert.equal(apps[0].netNs, 300e6); assert.deepEqual(apps[0].nodes, ["n1"])

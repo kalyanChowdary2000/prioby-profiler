@@ -105,12 +105,12 @@ test("gettingStarted: what is missing, from the hosts, types and apps", () => {
 })
 
 test("compare by time: the windows from the URL, else the range and the period before it; the CLI command to match", () => {
-  assert.deepEqual(compareWindows(new URLSearchParams(""), [1000, 1600]), { aFrom: 400, aTo: 1000, bFrom: 1000, bTo: 1600 })
+  assert.deepEqual(compareWindows(new URLSearchParams(""), [1000, 1600]), { aFrom: 400 - 10e3, aTo: 1000 - 10e3, bFrom: 1000, bTo: 1600 })
   assert.deepEqual(compareWindows(new URLSearchParams("aFrom=1&aTo=2&bFrom=5&bTo=9"), [1000, 1600]), { aFrom: 1, aTo: 2, bFrom: 5, bTo: 9 })
   assert.equal(compareCommand({ container: "bun-shop", a: { from: 1, to: 2 }, b: { from: 5, to: 9 }, since: "1h", match: "own-files", top: 15, gate: 25 }),
-    "node tools/compare/compare.mjs --parca \"$PARCA\" --container 'bun-shop' --a '1/2' --b '5/9' --match 'own-files' --top 15 --fail-over 25")
+    "node tools/compare/compare.mjs --parca \"$PARCA\" --container '^bun-shop$' --a '1/2' --b '5/9' --match 'own-files' --top 15 --fail-over 25")
   assert.equal(compareCommand({ container: "it's", a: { version: "1.0" }, b: { version: "2.0" }, since: "6h", match: "", top: 10, gate: 25 }),
-    "node tools/compare/compare.mjs --parca \"$PARCA\" --container 'it'\\''s' --a 'version=1.0' --b 'version=2.0' --since 6h --top 10 --fail-over 25")
+    "node tools/compare/compare.mjs --parca \"$PARCA\" --container '^it'\\''s$' --a 'version=1.0' --b 'version=2.0' --since 6h --top 10 --fail-over 25")
 })
 
 test("chartTable: a row per time, a column per line, — for a gap", () => {

@@ -83,13 +83,14 @@ test("collect: a Bun app's JS CPU from the SDK replaces the agent's per function
     at(1, 1, 9), at(2, 2, 5), at(3, 3, 4), at(4, 4, 6),
     ...st.map((s) => field(6, str(s))),
   ))
-  const fake = (types, sdk) => ({
-    labelValues: async () => ({ container_id: ["ccc"], version: [], container: ["app"] }),
+  const fake = (types, sdk, ruby = false) => ({
+    labelValues: async () => ({ container_id: ["ccc"], version: [], container: ["app"], sdk_version: ruby ? [] : ["0.1.0"] }), // -ruby-cpu series carry no sdk_version
     get: async () => ({ types: types.map((name) => ({ name })) }),
     profile: async (q) => q.startsWith(JS_CPU) && sdk ? fnTotals(bun) : q.startsWith(CPU) ? { total: 100, fns: { el0_svc: 100 } } : { total: 0, fns: {} },
   })
   const A = await collect(fake(["parca_agent", "prioby_cpu"], true), "^app$", null, [0, 1])
-  assert.equal(A.side.jsCpu, true); assert.equal(A.queries.cpu, `${JS_CPU}{container_id=~"ccc"}`)
+  assert.equal(A.side.jsCpu, true); assert.equal(A.side.cpuFrom, "bun-sdk"); assert.equal(A.queries.cpu, `${JS_CPU}{container_id=~"ccc"}`)
+  assert.equal((await collect(fake(["parca_agent", "prioby_cpu"], true, true), "^app$", null, [0, 1])).side.cpuFrom, "ruby-collector")
   assert.equal(A.cpu.total, 40); assert.deepEqual(A.cpu.fns, { handleOrder: 40, priceOrder: 30, tax: 30, fib: 10 }); assert.equal(A.cpu.files.tax, "/w/app.ts")
   const tax = neighbours(parseProfile(bun), "tax")
   assert.equal(tax.file, "/w/app.ts"); assert.deepEqual(tax.lines, [[4, 30]]); assert.deepEqual(tax.callers, [["priceOrder", 30]])

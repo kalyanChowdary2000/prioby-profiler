@@ -274,6 +274,8 @@ export async function collect(p, container, version, range, namespace = null) {
   for (const t of types) queries["memory " + t.sampleType] = typeQuery(t) + idSel()
   const got = Object.fromEntries(await Promise.all(Object.entries(queries).map(async ([k, q]) => [k, await p.profile(q, range, { skipKernel: /^prioby_(net|fsync|lock|fileio|runq|chan|gc|in):/.test(q) })])))
   side.jsCpu = got.jsCpu?.total > 0
+  // prioby_cpu's sender: the Bun SDK (its series carry sdk_version) or the collector's -ruby-cpu (prioby_version only)
+  if (side.jsCpu) side.cpuFrom = (await p.labelValues(queries.jsCpu, range, ["sdk_version"])).sdk_version?.length ? "bun-sdk" : "ruby-collector"
   const agent = { cpu: got.cpu, query: queries.cpu } // for compare() when only one side has JS CPU
   if (side.jsCpu) queries.cpu = queries.jsCpu
   delete queries.jsCpu
@@ -376,8 +378,8 @@ async function main() {
   }
   const counted = out.cpu.some((r) => r.a.calls || r.b.calls)
   const perCall = (v) => (v == null ? "—" : (v / 1e3).toFixed(1))
-  const js = out.sides.a.jsCpu // compare() puts both sides on the same CPU
-  md.push("", `## ${js ? "JS CPU per function (Bun SDK" : "CPU per function (stock agent"}${counted ? "; calls from prioby -calls" : ""}). App ${js ? "JS " : ""}CPU: ${arrow(out.cpuTotalNs.a, out.cpuTotalNs.b, ms)} ms`, "",
+  const js = out.sides.a.jsCpu, ruby = out.sides.a.cpuFrom === "ruby-collector" // compare() puts both sides on the same CPU
+  md.push("", `## ${js ? (ruby ? "Ruby CPU per function (Prioby collector -ruby-cpu" : "JS CPU per function (Bun SDK") : "CPU per function (stock agent"}${counted ? "; calls from prioby -calls" : ""}). App ${js ? (ruby ? "Ruby " : "JS ") : ""}CPU: ${arrow(out.cpuTotalNs.a, out.cpuTotalNs.b, ms)} ms`, "",
     `| function | CPU ms (A → B) | share of app CPU (A → B) | change, points |${counted ? " calls (A → B) | CPU µs per call (A → B) |" : ""}`, `|---|---|---|---|${counted ? "---|---|" : ""}`,
     ...out.cpu.map((r) => `| ${r.fn} | ${arrow(r.a.ns, r.b.ns, ms)} | ${arrow(r.a.share, r.b.share, pct)} | ${r.deltaPoints >= 0 ? "+" : ""}${r.deltaPoints.toFixed(1)} |` +
       (counted ? ` ${r.a.calls} → ${r.b.calls} | ${arrow(r.a.nsPerCall, r.b.nsPerCall, perCall)} |` : "")))

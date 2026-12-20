@@ -6,7 +6,7 @@ Reviewed at commit 531621e6 on 2026-12-19. Six reviewers each covered one area; 
 
 ## Status after the fixes (2026-12-20, branch `gaps`)
 
-79 fixed, 28 partly fixed, 6 documented (not buildable as a probe), 3 owner steps, 1 open. Partial and open items say what is left.
+84 fixed, 23 partly fixed, 6 documented (not buildable as a probe), 3 owner steps, 1 open. Partial and open items say what is left.
 
 | ID | Now | What was done / what is left |
 |---|---|---|
@@ -19,7 +19,7 @@ Reviewed at commit 531621e6 on 2026-12-19. Six reviewers each covered one area; 
 | [TRK-7](#trk-7) | partial | browser test added; e2e scenario S16 written, not run (needs its own host) |
 | [TRK-8](#trk-8) | fixed | SECURITY.md lists everything that leaves the host |
 | [TRK-9](#trk-9) | fixed | apps keyed by namespace; "—" when no collector |
-| [TRK-10](#trk-10) | partial | small items built; Getting started, health strip, Phase 2 still open |
+| [TRK-10](#trk-10) | partial | Phase 1 mostly built: Getting started (Apps empty state), health strip, Group versions, 100-row cap, charts' Show as table, the old page stays dimmed while the next loads, Compare time-range mode. Left: more y ticks, Compare running on change, Health merged with SDK, "—" vs "0" in the server, Phase 2 (ui-plan.md status) |
 | [TRK-11](#trk-11) | fixed | own-files scope |
 | [TRK-12](#trk-12) | fixed | per-process own walks |
 | [TRK-13](#trk-13) | partial | Bun memory: heap total only (Bun has no sampling heap profiler) |
@@ -32,7 +32,7 @@ Reviewed at commit 531621e6 on 2026-12-19. Six reviewers each covered one area; 
 | [TRK-20](#trk-20) | fixed | call-count deltas tested; lab scoring and summary math in lab/tool-matrix/lib.mjs, tested by lib.test.mjs (scripts/check.sh config) |
 | [TRK-21](#trk-21) | fixed | GPL-SOURCE lists all 8 programs |
 | [TRK-22](#trk-22) | fixed | trackers updated |
-| [TRK-23](#trk-23) | partial | binary + systemd done; Go/Rust SDKs, compare time-range mode not started |
+| [TRK-23](#trk-23) | partial | binary + systemd done; compare time-range mode built (page and /api/compare). Go/Rust SDKs not started (D23) |
 | [COL-1](#col-1) | fixed | as TRK-1 |
 | [COL-2](#col-2) | fixed | per-process own walks |
 | [COL-3](#col-3) | fixed | unjoined time kept as [not unwound]; ring-drop counter |
@@ -53,13 +53,13 @@ Reviewed at commit 531621e6 on 2026-12-19. Six reviewers each covered one area; 
 | [UI-4](#ui-4) | fixed | markers not ranked; note per kind |
 | [UI-5](#ui-5) | fixed | incoming/idle kinds out of hot and /metrics |
 | [UI-6](#ui-6) | fixed | generic names carry their file |
-| [UI-7](#ui-7) | partial | kernel frames skipped; libc rows remain when nothing else is named |
+| [UI-7](#ui-7) | fixed | kernel frames skipped; libc frames (no line info: getaddrinfo, epoll_wait, pthread_*, __libc_*) are never rows, their stacks counted as `runtime` in the note under the table |
 | [UI-8](#ui-8) | fixed | collapsed |
 | [UI-9](#ui-9) | fixed | range in URL, From/To, Copy link |
 | [UI-10](#ui-10) | fixed | a flame graph per kind |
 | [UI-11](#ui-11) | fixed | ui.md matches the page |
 | [UI-12](#ui-12) | fixed | memory labelled per SDK |
-| [UI-13](#ui-13) | partial | idle kinds not gated; no time-window mode |
+| [UI-13](#ui-13) | fixed | idle kinds not gated; Compare has a Two time ranges mode (aFrom/aTo/bFrom/bTo) with the matching CLI command |
 | [UI-14](#ui-14) | fixed | gRPC and JS CPU columns |
 | [UI-15](#ui-15) | fixed | api.md, compare.md |
 | [UI-16](#ui-16) | fixed | ui/views.test.mjs |
@@ -101,10 +101,10 @@ Reviewed at commit 531621e6 on 2026-12-19. Six reviewers each covered one area; 
 | [COV-1](#cov-1) | open | accuracy tables need a lab judge re-run; marked with date and caveat |
 | [COV-2](#cov-2) | partial | README/troubleshooting corrected; old language-table cells carry a caveat |
 | [COV-3](#cov-3) | fixed | as COL-2 |
-| [COV-4](#cov-4) | partial | JS/Python/Ruby scoped; Java and Rust still have no own-code scope |
-| [COV-5](#cov-5) | partial | upstream patch file; -ruby-cpu (off by default) sends Ruby CPU as prioby_cpu from the patched unwinder. Not run in the lab; the page labels it "JS CPU (Bun SDK)" |
+| [COV-4](#cov-4) | fixed | JS/Python/Ruby scoped by file; Java by its package and Rust by its crate (most time, not the runtime or a common library). A JVM app whose own code barely runs stays unscoped |
+| [COV-5](#cov-5) | partial | upstream patch file; -ruby-cpu (off by default) sends Ruby CPU as prioby_cpu from the patched unwinder; the page labels it "Ruby CPU (Prioby collector)" by its labels (no sdk_version) and does not count it as SDK data. Not run in the lab |
 | [COV-6](#cov-6) | partial | off-CPU section added; Java stacks there unwind only to addresses |
-| [COV-7](#cov-7) | partial | labelled per SDK; Go memory not on the page |
+| [COV-7](#cov-7) | fixed | labelled per SDK; a Go app's live heap from Parca's pprof scrape (with a container label) shows in the Apps Memory column and tile. The scrape stays opt-in (deploy/parca.yaml) |
 | [COV-8](#cov-8) | fixed | as TRK-16 |
 | [COV-9](#cov-9) | partial | Workers and heap total; Bun disk waits still unnamed |
 | [COV-10](#cov-10) | fixed | glossary + measured 98-99.9% of thread CPU |
@@ -126,7 +126,7 @@ Reviewed at commit 531621e6 on 2026-12-19. Six reviewers each covered one area; 
 | [CRT-9](#crt-9) | fixed | Prometheus alert rules + tests |
 | [CRT-10](#crt-10) | fixed | prioby_version label |
 | [CRT-11](#crt-11) | fixed | date and zone shown |
-| [CRT-12](#crt-12) | partial | request/error logging; one shared login (use an SSO proxy) |
+| [CRT-12](#crt-12) | fixed | request/error logging; UI_USERS gives one login per person. Per-namespace access and SSO need a proxy (documented) |
 
 ## All gaps
 

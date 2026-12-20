@@ -278,7 +278,7 @@ const api = {
       p.series(CPU + "{}", r, [...by, "node", "container_id"], step), p.series(NET[1] + NETSEL, r, by, step), p.series(NET[2] + NETSEL, r, by, step),
       p.series(FSYNC[1] + "{}", r, by, step), p.series(FSYNC[2] + "{}", r, by, step), p.series(NET[2] + "{}", r, ["node"], step),
       asyncType ? p.series(asyncType.id + "{}", r, sdkBy, step) : [],
-      jsCpuType ? p.series(jsCpuType.id + "{}", r, sdkBy, step) : [],
+      jsCpuType ? p.series(jsCpuType.id + "{}", r, [...sdkBy, "sdk_version"], step) : [],
       goHeapType ? p.series(goHeapType.id + "{}", r, ["container", "namespace"], step) : [],
       ...memTypes.map((t) => p.series(t.id + "{}", r, sdkBy, step)),
     ])
@@ -311,7 +311,8 @@ const api = {
       const lastV = s.points.at(-1)?.[1], a = [...apps.values()].filter((x) => x.container === s.labels.container && (!s.labels.namespace || x.namespace === s.labels.namespace)).sort((x, y) => y.last - x.last)[0]
       if (a && lastV != null && a.memBytes == null) Object.assign(a, { memBytes: lastV, memKind: "go" })
     }
-    for (const s of [...sdkCalls, ...jsCpu]) { const a = byId.get(s.labels.container_id); if (a && s.total) { a.sdk = true; a.runtime ??= s.labels.comm || null } } // sdk: the app sends SDK data (layer L3)
+    // prioby_cpu from the collector's -ruby-cpu (no sdk_version) is not SDK data
+    for (const s of [...sdkCalls, ...jsCpu.filter((x) => x.labels.sdk_version)]) { const a = byId.get(s.labels.container_id); if (a && s.total) { a.sdk = true; a.runtime ??= s.labels.comm || null } } // sdk: the app sends SDK data (layer L3)
     const measured = new Set(colNodes.map((s) => s.labels.node))
     for (const a of apps.values()) {
       a.collector = a.netCalls + a.fsyncCalls > 0 || a.nodes.some((n) => measured.has(n))
@@ -479,6 +480,7 @@ const api = {
     want.forEach(([what], i) => {
       for (const s of got[i]) {
         const l = s.labels, k = by.map((n) => l[n] ?? "").join("\u0000")
+        if (what === "cpu" && !l.sdk_version) continue // the collector's -ruby-cpu, not an SDK
         const row = rows.get(k) ?? { ...Object.fromEntries(by.map((n) => [n, l[n] ?? ""])), container: container.get(l.container_id) ?? "", db: { calls: 0, ns: 0 }, http: { calls: 0, ns: 0 }, grpc: { calls: 0, ns: 0 }, jsCpuNs: 0, memory: [], last: 0 }
         if (what === "calls" || what === "wait") { const kind = row[l.kind] ?? (row[l.kind] = { calls: 0, ns: 0 }); kind[what === "calls" ? "calls" : "ns"] += s.total }
         else if (what === "cpu") row.jsCpuNs += s.total
