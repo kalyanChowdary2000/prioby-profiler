@@ -4,6 +4,130 @@ Reviewed at commit 531621e6 on 2026-12-19. Six reviewers each covered one area; 
 
 **117 gaps:** 9 blockers, 72 important, 36 nice. Effort: S = under half a day, M = 1–3 days, L = more.
 
+## Status after the fixes (2026-12-20, branch `gaps`)
+
+77 fixed, 30 partly fixed, 6 documented (not buildable as a probe), 3 owner steps, 1 open. Partial and open items say what is left.
+
+| ID | Now | What was done / what is left |
+|---|---|---|
+| [TRK-1](#trk-1) | fixed | v1.1.0 prepared: pins, versions, changelog; CI runs compose flags against the built image. Tag is your step |
+| [TRK-2](#trk-2) | partial | CI bpf job on Ubuntu 22.04/24.04 x86_64 and arm64 written; runs once pushed. 5.15/6.1 hosts still open |
+| [TRK-3](#trk-3) | partial | Helm chart added and validated; no real cluster yet |
+| [TRK-4](#trk-4) | owner step | repo side done; registry accounts and trusted publishers are yours (release-readiness.md#owner-steps) |
+| [TRK-5](#trk-5) | owner step | decisions listed for you in release-readiness.md |
+| [TRK-6](#trk-6) | fixed | Compare crash fixed; gate 25% |
+| [TRK-7](#trk-7) | partial | browser test added; e2e scenario S16 written, not run (needs its own host) |
+| [TRK-8](#trk-8) | fixed | SECURITY.md lists everything that leaves the host |
+| [TRK-9](#trk-9) | fixed | apps keyed by namespace; "—" when no collector |
+| [TRK-10](#trk-10) | partial | small items built; Getting started, health strip, Phase 2 still open |
+| [TRK-11](#trk-11) | fixed | own-files scope |
+| [TRK-12](#trk-12) | fixed | per-process own walks |
+| [TRK-13](#trk-13) | partial | Bun memory: heap total only (Bun has no sampling heap profiler) |
+| [TRK-14](#trk-14) | fixed | duplicate frames collapsed |
+| [TRK-15](#trk-15) | partial | added undici, redis.asyncio, mysql2, trilogy, redis-client, sendAsync; Prisma, grpc.aio, reactive Java still missing |
+| [TRK-16](#trk-16) | fixed | PRIOBY_MEMORY, off by default in Python/Ruby |
+| [TRK-17](#trk-17) | partial | Unix-socket DBs done (-unix); pipelined Redis, inbound TLS/HTTP2 not |
+| [TRK-18](#trk-18) | documented | support.md: what is and is not tested |
+| [TRK-19](#trk-19) | fixed | step from the range everywhere |
+| [TRK-20](#trk-20) | partial | call-count deltas tested; lab scripts not |
+| [TRK-21](#trk-21) | fixed | GPL-SOURCE lists all 8 programs |
+| [TRK-22](#trk-22) | fixed | trackers updated |
+| [TRK-23](#trk-23) | partial | binary + systemd done; Go/Rust SDKs, compare time-range mode not started |
+| [COL-1](#col-1) | fixed | as TRK-1 |
+| [COL-2](#col-2) | fixed | per-process own walks |
+| [COL-3](#col-3) | fixed | unjoined time kept as [not unwound]; ring-drop counter |
+| [COL-4](#col-4) | fixed | probe skipped, shown on Health; -check kernel lines |
+| [COL-5](#col-5) | partial | as TRK-2 |
+| [COL-6](#col-6) | fixed | 4,096 room, with fallback where tracefs is read-only |
+| [COL-7](#col-7) | partial | not ours as far as found; documented with the workaround |
+| [COL-8](#col-8) | fixed | final flush on SIGTERM |
+| [COL-9](#col-9) | fixed | pod labels, region, zone |
+| [COL-10](#col-10) | partial | 5 new counters; idle Go futex drops only in the log |
+| [COL-11](#col-11) | fixed | 4xx dropped (401/403 kept), mTLS, https |
+| [COL-12](#col-12) | partial | e2e S16 written, not run |
+| [COL-13](#col-13) | fixed | -check warns on node label mismatch |
+| [COL-14](#col-14) | fixed | label cache until after exit |
+| [UI-1](#ui-1) | fixed | compareRows, tested |
+| [UI-2](#ui-2) | fixed | own-files by path |
+| [UI-3](#ui-3) | fixed | sort restored |
+| [UI-4](#ui-4) | fixed | markers not ranked; note per kind |
+| [UI-5](#ui-5) | fixed | incoming/idle kinds out of hot and /metrics |
+| [UI-6](#ui-6) | fixed | generic names carry their file |
+| [UI-7](#ui-7) | partial | kernel frames skipped; libc rows remain when nothing else is named |
+| [UI-8](#ui-8) | fixed | collapsed |
+| [UI-9](#ui-9) | fixed | range in URL, From/To, Copy link |
+| [UI-10](#ui-10) | fixed | a flame graph per kind |
+| [UI-11](#ui-11) | fixed | ui.md matches the page |
+| [UI-12](#ui-12) | fixed | memory labelled per SDK |
+| [UI-13](#ui-13) | partial | idle kinds not gated; no time-window mode |
+| [UI-14](#ui-14) | fixed | gRPC and JS CPU columns |
+| [UI-15](#ui-15) | fixed | api.md, compare.md |
+| [UI-16](#ui-16) | fixed | ui/views.test.mjs |
+| [UI-17](#ui-17) | fixed | keyboard + live region; not tested with a screen reader by a person |
+| [UI-18](#ui-18) | fixed | quantified groups rejected |
+| [SDK-1](#sdk-1) | fixed | validated in all 5 SDKs |
+| [SDK-2](#sdk-2) | fixed | SDKs at 1.1.0 |
+| [SDK-3](#sdk-3) | fixed | PRIOBY_MEMORY everywhere but Node |
+| [SDK-4](#sdk-4) | fixed | (native)-only traces dropped |
+| [SDK-5](#sdk-5) | fixed | collapsed in SDK and UI |
+| [SDK-6](#sdk-6) | fixed | runtime frames dropped; own-files scope |
+| [SDK-7](#sdk-7) | fixed | exit upload in every SDK; Node/Bun on SIGTERM only when the app handles it |
+| [SDK-8](#sdk-8) | fixed | Bun self-check in CI and release |
+| [SDK-9](#sdk-9) | fixed | window_inuse_space |
+| [SDK-10](#sdk-10) | fixed | opt-in; cost documented |
+| [SDK-11](#sdk-11) | partial | sendAsync on Java 25+; Java 17-24 and reactive clients open |
+| [SDK-12](#sdk-12) | partial | as TRK-15 |
+| [SDK-13](#sdk-13) | partial | Workers + heap total; PRIOBY_COUNT not possible under Bun |
+| [SDK-14](#sdk-14) | fixed | self-checks drive every hook |
+| [SDK-15](#sdk-15) | fixed | aiohttp single count; fetch semantics documented |
+| [SDK-16](#sdk-16) | fixed | true startup line |
+| [SDK-17](#sdk-17) | fixed | Ruby operation label |
+| [SDK-18](#sdk-18) | fixed | SDK docs match code |
+| [OPS-1](#ops-1) | fixed | as TRK-1 |
+| [OPS-2](#ops-2) | fixed | as TRK-1; tag v1.1.0 is your step |
+| [OPS-3](#ops-3) | fixed | release fails on an already-published version |
+| [OPS-4](#ops-4) | partial | as TRK-2 |
+| [OPS-5](#ops-5) | partial | as COL-12 |
+| [OPS-6](#ops-6) | partial | tracefs writability checked; AppArmor case runs in CI once pushed |
+| [OPS-7](#ops-7) | fixed | CI covers manifests, chart, demo-lab, alerts, pins, compare Action |
+| [OPS-8](#ops-8) | fixed | liveness on /status |
+| [OPS-9](#ops-9) | partial | as TRK-3 |
+| [OPS-10](#ops-10) | fixed | TLS + token proxy + storage overlay, tested locally |
+| [OPS-11](#ops-11) | owner step | enable private vulnerability reporting in GitHub settings |
+| [OPS-12](#ops-12) | fixed | VERSION file + scripts/bump-version.sh; pre-releases do not move :latest |
+| [OPS-13](#ops-13) | fixed | docs corrected |
+| [OPS-14](#ops-14) | fixed | Dependabot covers UI image and SDK manifests |
+| [OPS-15](#ops-15) | fixed | static binary + systemd unit |
+| [COV-1](#cov-1) | open | accuracy tables need a lab judge re-run; marked with date and caveat |
+| [COV-2](#cov-2) | partial | README/troubleshooting corrected; old language-table cells carry a caveat |
+| [COV-3](#cov-3) | fixed | as COL-2 |
+| [COV-4](#cov-4) | partial | JS/Python/Ruby scoped; Java and Rust still have no own-code scope |
+| [COV-5](#cov-5) | partial | upstream patch file; collector-side Ruby CPU not built |
+| [COV-6](#cov-6) | partial | off-CPU section added; Java stacks there unwind only to addresses |
+| [COV-7](#cov-7) | partial | labelled per SDK; Go memory not on the page |
+| [COV-8](#cov-8) | fixed | as TRK-16 |
+| [COV-9](#cov-9) | partial | Workers and heap total; Bun disk waits still unnamed |
+| [COV-10](#cov-10) | fixed | glossary + measured 98-99.9% of thread CPU |
+| [COV-11](#cov-11) | documented | kernel cannot see the caller; documented with what to use |
+| [COV-12](#cov-12) | documented | HPACK/TLS make it infeasible in a probe; documented |
+| [COV-13](#cov-13) | documented | idle pools listed per runtime |
+| [COV-14](#cov-14) | documented | musl and untested runtimes documented |
+| [COV-15](#cov-15) | fixed | GIL/GVL caveat in README |
+| [COV-16](#cov-16) | partial | documented; root cause in the stock agent unknown |
+| [COV-17](#cov-17) | documented | listed in support.md "Not covered" |
+| [CRT-1](#crt-1) | fixed | server dataFrom + note |
+| [CRT-2](#crt-2) | fixed | -slow N, default 1 |
+| [CRT-3](#crt-3) | fixed | unnamed share per kind |
+| [CRT-4](#crt-4) | fixed | limit, cache, cancel, 7-day cap |
+| [CRT-5](#crt-5) | fixed | Worker samplers drained |
+| [CRT-6](#crt-6) | fixed | emails, JWTs, tokens redacted |
+| [CRT-7](#crt-7) | fixed | uploads to -server not timed |
+| [CRT-8](#crt-8) | fixed | versions stated |
+| [CRT-9](#crt-9) | fixed | Prometheus alert rules + tests |
+| [CRT-10](#crt-10) | fixed | prioby_version label |
+| [CRT-11](#crt-11) | fixed | date and zone shown |
+| [CRT-12](#crt-12) | partial | request/error logging; one shared login (use an SSO proxy) |
+
 ## All gaps
 
 | # | ID | Severity | Status | Effort | Area | Gap |
