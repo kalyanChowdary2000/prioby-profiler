@@ -1,6 +1,6 @@
 # The Prioby UI: one Node file and one page, no packages. Build context is the repo root:
 #   docker build -f ui/Dockerfile -t prioby-ui .
-FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+FROM node:25-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370
 ARG VERSION=dev
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="prioby-ui" \
