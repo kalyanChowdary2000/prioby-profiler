@@ -95,11 +95,13 @@ func TestSenderRetriesAndDrops(t *testing.T) {
 
 func TestMetricsText(t *testing.T) {
 	n := func(v uint64) func() uint64 { return func() uint64 { return v } }
-	m := &metrics{traces: n(12), unjoined: n(3), inUnjoined: n(5), missed: n(6)}
+	m := &metrics{traces: n(12), unjoined: n(3), inUnjoined: n(5), missed: n(6), lock: &waitProbe{}}
 	m.writeErrors.Add(2)
+	m.lock.idleN.Add(7)
+	m.lock.idleNs.Add(2_500_000_000)
 	var b strings.Builder
 	m.write(&b)
-	for _, want := range []string{"prioby_traces_total 12\n", "prioby_net_unjoined_total 3\n", "prioby_in_unjoined_total 5\n", "prioby_handoff_missed_total 6\n", "prioby_ring_lost_total 0\n", "prioby_write_errors_total 2\n", `prioby_build_info{version="dev"} 1` + "\n", "# TYPE prioby_pending_windows gauge\n"} {
+	for _, want := range []string{"prioby_traces_total 12\n", "prioby_net_unjoined_total 3\n", "prioby_in_unjoined_total 5\n", "prioby_handoff_missed_total 6\n", "prioby_lock_idle_dropped_total 7\n", "prioby_lock_idle_dropped_seconds_total 2.5\n", "prioby_ring_lost_total 0\n", "prioby_write_errors_total 2\n", `prioby_build_info{version="dev"} 1` + "\n", "# TYPE prioby_pending_windows gauge\n"} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, b.String())
 		}

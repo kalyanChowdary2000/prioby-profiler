@@ -16,6 +16,7 @@ import { writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
+import { change as pct, median } from "./lib.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url)), root = join(here, "..", "..")
 const exec = promisify(execFile), sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -65,9 +66,6 @@ async function load(container) {
   return { rps: calls / ((r.endedAt - r.startedAt) / 1000), errors, ...r.latencyMs }
 }
 
-const median = (v) => { const s = v.filter((x) => x != null).sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : null }
-console.assert(median([3, 1, 2]) === 2 && median([null, 5]) === 5, "median self-check")
-
 const runs = []
 try {
   for (const t of SELECTED) await docker("update", "--cpus", CPUS, TARGETS[t])
@@ -88,7 +86,6 @@ try {
 }
 
 // --- summary: medians over rounds, change against no profiler ---
-const pct = (x, base) => (base ? `${x >= base ? "+" : ""}${(100 * (x - base) / base).toFixed(1)}%` : "")
 const out = ["| App | Mode | req/s | p50 ms | p99 ms |", "|---|---|---|---|---|"]
 for (const t of SELECTED) {
   const of = (m) => runs.filter((x) => x.target === t && x.mode === m), base = { rps: median(of("off").map((x) => x.rps)), p50: median(of("off").map((x) => x.p50)), p99: median(of("off").map((x) => x.p99)) }

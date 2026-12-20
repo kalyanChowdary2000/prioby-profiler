@@ -47,7 +47,7 @@ Optional settings go in front of the command, like `PARCA` above:
 | `OFF_CPU` | `0.1` | share of off-CPU events the agent records (below) |
 | `CPU_HZ` | `19` | agent CPU samples per second (below) |
 | `PRIOBY_CALLS` | none | native functions to count (`-calls`, below) |
-| `PRIOBY_LOCK`, `PRIOBY_FILEIO`, `PRIOBY_RUNQ`, `PRIOBY_IN`, `PRIOBY_CHAN`, `PRIOBY_GC` | `false` | `true` turns on `-lock`, `-fileio`, `-runq`, `-in`, `-chan`, `-gc` (below) |
+| `PRIOBY_LOCK`, `PRIOBY_FILEIO`, `PRIOBY_RUNQ`, `PRIOBY_IN`, `PRIOBY_CHAN`, `PRIOBY_GC`, `PRIOBY_RUBY_CPU` | `false` | `true` turns on `-lock`, `-fileio`, `-runq`, `-in`, `-chan`, `-gc`, `-ruby-cpu` (below) |
 | `PARCA_PORT` | `7070` | web page port of the `--profile parca` server |
 | `PARCA_MEMORY` | `536870912` (512 MiB) | memory the `--profile parca` server keeps profiles in; past it the oldest are dropped ([below](#parcas-memory-and-retention)) |
 | `PARCA_BIND` | `127.0.0.1` | address that port listens on; `0.0.0.0` opens it to the network (it has no login) |
@@ -104,6 +104,7 @@ Check: `docker exec prioby /prioby -check -server http://<parca-host>:7070`, the
 | `-runq` | off | CPU run-queue delay, from a wakeup or a preemption to running, per stack (the kernel's `schedstat` `run_delay`) → `prioby_runq` |
 | `-in` | off | incoming HTTP/1.x requests per route, status class and listening port → `prioby_in` ([numbers](numbers.md#what-a-call-is)) |
 | `-unix` | off | with `-net`: also times rounds to servers on a Unix socket path (Postgres, MySQL, Redis sockets) → `prioby_net` with `proto="unix"` ([support](support.md#what-you-get-per-language)) |
+| `-ruby-cpu` | off | experimental: CPU of Ruby threads at 19 Hz, unwound with prioby's patched Ruby unwinder → `prioby_cpu` (the Bun SDK's types: the app page uses it instead of the agent's CPU). The stock agent names no Ruby frame ([support](support.md#not-covered)). It samples every process on the host like the agent's CPU profiling and keeps only stacks with a Ruby frame, so it costs about what the agent's CPU profiling costs; not yet measured in the lab |
 | `-calls` | off | count calls of these native functions → `prioby_calls` (see below) |
 | `-flush` | `10s` | how often profiles are written (1s to 10m) |
 | `-slow` | `1` | slowest network calls kept per process and window, each its own `prioby_slow` series ([limits](#limits)); `0` turns them off |
@@ -117,13 +118,13 @@ Check: `docker exec prioby /prioby -check -server http://<parca-host>:7070`, the
 
 Environment: `PRIOBY_TOKEN` is sent as a bearer token with every write. `SSL_CERT_FILE` points at your own CA for an `https://` server (the image carries the public CAs).
 
-At start prioby runs the same checks as `-check` and logs each line that is not `ok`. A probe that cannot load (an older kernel for `-lock` or `-runq`, tracefs not writable, a missing kernel function) is logged as `skipped`, shown as a warning on the **Hosts** page (`/status`), and the others keep running. Exit codes: 1 = this host cannot run it (a `FAIL` line says why), or the tracer stopped (so `restart: on-failure` and Kubernetes restart it); 2 = a bad flag, or none of `-fsync`, `-net`, `-lock`, `-chan`, `-gc`, `-fileio`, `-runq`, `-in`, `-calls`. On SIGTERM (`docker stop`, a rolling update) it writes the current window and any unsent ones, for up to 5 s, then exits 0.
+At start prioby runs the same checks as `-check` and logs each line that is not `ok`. A probe that cannot load (an older kernel for `-lock` or `-runq`, tracefs not writable, a missing kernel function) is logged as `skipped`, shown as a warning on the **Hosts** page (`/status`), and the others keep running. Exit codes: 1 = this host cannot run it (a `FAIL` line says why), or the tracer stopped (so `restart: on-failure` and Kubernetes restart it); 2 = a bad flag, or none of `-fsync`, `-net`, `-lock`, `-chan`, `-gc`, `-fileio`, `-runq`, `-in`, `-ruby-cpu`, `-calls`. On SIGTERM (`docker stop`, a rolling update) it writes the current window and any unsent ones, for up to 5 s, then exits 0.
 
 `-check` also asks Parca which `node` label the stock agent writes, and warns when it differs from the collector's: give both the same `NODE_NAME`, or one host shows as two half-empty nodes.
 
 When Parca cannot be reached, prioby keeps up to 30 unsent windows (5 minutes at `-flush 10s`) and sends them, oldest first, once it can; older windows are dropped and counted. A window Parca or a proxy rejects with a 4xx other than 401, 403, 408 and 429 (bad request, too large) is dropped at once and counted, so it does not hold back the newer ones; a 401 or 403 (a token being fixed or rotated) is kept and sent again like an outage. In the lab, a 46 s outage lost nothing: 199 of 200 fsync calls made during it arrived (the first call of a new process can be missed).
 
-Operator metrics (`-metrics`): `prioby_traces_total`, `prioby_net_unjoined_total`, `prioby_in_unjoined_total`, `prioby_ring_lost_total`, `prioby_go_calls_dropped_total`, `prioby_handoff_missed_total`, `prioby_sampling_shift`, `prioby_series_written_total`, `prioby_write_errors_total`, `prioby_windows_dropped_total`, `prioby_pending_windows`, `prioby_last_write_timestamp_seconds`, `prioby_build_info`.
+Operator metrics (`-metrics`): `prioby_traces_total`, `prioby_net_unjoined_total`, `prioby_in_unjoined_total`, `prioby_ring_lost_total`, `prioby_go_calls_dropped_total`, `prioby_handoff_missed_total`, `prioby_lock_idle_dropped_total` and `prioby_lock_idle_dropped_seconds_total` (`-lock`: futex waits of Go's idle runtime threads left out), `prioby_sampling_shift`, `prioby_series_written_total`, `prioby_write_errors_total`, `prioby_windows_dropped_total`, `prioby_pending_windows`, `prioby_last_write_timestamp_seconds`, `prioby_build_info`.
 
 `-calls main.scoreOrders,score_orders` counts every call of the named functions, in every process on the host that runs a binary holding them. Name each function the way the Prioby page shows it: the exact symbol for C and Go (`main.scoreOrders`), the function's own name for Rust (`score_orders`; plain functions, not generic ones). It works only for compiled code (C, C++, Go, Rust) and needs:
 

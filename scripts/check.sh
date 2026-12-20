@@ -68,6 +68,7 @@ config() {
   step "compare.mjs pprof decoder test" node --test tools/compare/compare.test.mjs
   step "Prioby UI server test (fake Parca)" node --test ui/server.test.mjs
   step "Prioby page logic test (views.js)" node --test ui/views.test.mjs
+  step "lab tool-matrix scoring math test (lib.mjs)" node --test lab/tool-matrix/lib.test.mjs
   step "UI image" docker build -q -f ui/Dockerfile -t prioby-ui:check .
   step "relative links in the docs" node scripts/check-links.mjs
 }

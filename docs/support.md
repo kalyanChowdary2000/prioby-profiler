@@ -56,7 +56,7 @@ What other profilers have and Prioby does not (yet), and what to use instead:
 
 | Missing | Use instead |
 |---|---|
-| Ruby CPU by method: the stock agent ships an unpatched Ruby unwinder (0% in the lab); only Prioby's own waits are named | rbspy or Pyroscope's Ruby SDK for CPU |
+| Ruby CPU by method: the stock agent ships an unpatched Ruby unwinder (0% in the lab); only Prioby's own waits are named. The collector's experimental `-ruby-cpu` ([flags](install.md#flags)) sends it as `prioby_cpu` from its patched unwinder, at about the agent's CPU-profiling cost; not yet measured | rbspy or Pyroscope's Ruby SDK for CPU |
 | Network waits per function for Node.js, Bun (without the SDK), Java (beyond the agent's off-CPU data), async Rust, and clients with a writer thread other than StackExchange.Redis (Lettuce, Netty) | the Node SDK and the Java SDK's HttpClient/JDBC hooks; async-profiler's wall-clock mode for the JVM |
 | Incoming requests on HTTPS, HTTP/2 and gRPC servers (`-in` sees HTTP/1.x cleartext only) | the server's own metrics or OpenTelemetry traces |
 | Lock, file and run-queue accuracy for Java, .NET, Rust, C and Node.js; their idle thread pools count as lock waits | async-profiler's lock mode (JVM), `dotnet-trace` contention events |

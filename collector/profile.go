@@ -352,6 +352,24 @@ func (a *agg) flush(start time.Time, dur time.Duration) []series {
 	return out
 }
 
+// cpuHz is the tracer's perf sampling rate (-ruby-cpu), the stock agent's default.
+const cpuHz = 19
+
+// cpuSeries gives flushed CPU samples (one per sample, agg value and count 1 each) the Bun SDK's prioby_cpu types:
+// samples/count and cpu/nanoseconds, period cpu/nanoseconds, so the UI and compare read both alike.
+func cpuSeries(ss []series) []series {
+	const period = int64(1e9) / cpuHz // the tracer's own period (tracer/systemconfig.go)
+	for _, s := range ss {
+		p := s.prof
+		p.SampleType = []*profile.ValueType{{Type: "samples", Unit: "count"}, {Type: "cpu", Unit: "nanoseconds"}}
+		p.PeriodType, p.Period = &profile.ValueType{Type: "cpu", Unit: "nanoseconds"}, period
+		for _, x := range p.Sample {
+			x.Value[1] = x.Value[0] * period
+		}
+	}
+	return ss
+}
+
 // slowest keeps the n slowest network calls of each process in the window (-slow, default 1), each written as its
 // own prioby_slow series (labels start, duration, dport, phase, proto, reply) with its stack: n new Parca series
 // per process and window, so n stays small. 0: none.

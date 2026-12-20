@@ -18,11 +18,21 @@ type metrics struct {
 	unjoined                                   func() uint64 // network rounds whose two halves never met
 	inUnjoined                                 func() uint64 // the same for incoming requests
 	missed                                     func() uint64 // hand-off rounds whose waker's stack did not arrive
+	lock                                       *waitProbe    // -lock: its idle Go futex waits dropped; nil without -lock (set before serve, never changed)
 	node                                       string
 	checks                                     []check // the start-up host report (prioby -check)
 }
 
+// idleWaits is the idle Go runtime futex waits that -lock dropped: count and seconds.
+func (m *metrics) idleWaits() (uint64, float64) {
+	if m.lock == nil {
+		return 0, 0
+	}
+	return m.lock.idleN.Load(), float64(m.lock.idleNs.Load()) / 1e9
+}
+
 func (m *metrics) write(w io.Writer) {
+	idleN, idleS := m.idleWaits()
 	for _, l := range []struct {
 		name, typ, help string
 		v               any
@@ -34,6 +44,8 @@ func (m *metrics) write(w io.Writer) {
 		{"prioby_ring_lost_total", "counter", "Network rounds, incoming requests and Go calls lost because a probe's ring buffer was full.", ringLost()},
 		{"prioby_go_calls_dropped_total", "counter", "Go calls and waits dropped because their process could not be read (exited, executable not found).", grpcDropped.Load()},
 		{"prioby_handoff_missed_total", "counter", "Hand-off rounds charged to the hand-off thread because the waking thread's stack did not arrive.", m.missed()},
+		{"prioby_lock_idle_dropped_total", "counter", "Futex waits of idle Go runtime threads that -lock left out.", idleN},
+		{"prioby_lock_idle_dropped_seconds_total", "counter", "Seconds of the futex waits of idle Go runtime threads that -lock left out.", idleS},
 		{"prioby_series_written_total", "counter", "Series written to Parca.", m.seriesWritten.Load()},
 		{"prioby_write_errors_total", "counter", "Failed writes to Parca (the window is retried).", m.writeErrors.Load()},
 		{"prioby_windows_dropped_total", "counter", "Flush windows dropped because Parca stayed unreachable or rejected them (HTTP 4xx).", m.windowsDropped.Load()},
@@ -60,6 +72,7 @@ func (m *metrics) status(w io.Writer) error {
 		Status string `json:"status"` // ok, warn or fail, as prioby -check prints it
 		Detail string `json:"detail,omitempty"`
 	}
+	idleN, idleS := m.idleWaits()
 	cs := []checkJSON{}
 	for _, c := range m.checks {
 		j := checkJSON{Name: c.name, Status: "ok"}
@@ -72,21 +85,23 @@ func (m *metrics) status(w io.Writer) error {
 		cs = append(cs, j)
 	}
 	return json.NewEncoder(w).Encode(map[string]any{
-		"version":        version,
-		"node":           m.node,
-		"checks":         cs,
-		"traces":         m.traces(),
-		"netUnjoined":    m.unjoined(),
-		"inUnjoined":     m.inUnjoined(),
-		"ringLost":       ringLost(),
-		"goCallsDropped": grpcDropped.Load(),
-		"handoffMissed":  m.missed(),
-		"shifts":         shifts(),
-		"seriesWritten":  m.seriesWritten.Load(),
-		"writeErrors":    m.writeErrors.Load(),
-		"windowsDropped": m.windowsDropped.Load(),
-		"pendingWindows": m.pendingWindows.Load(),
-		"lastWrite":      m.lastWrite.Load(), // Unix seconds, 0 = none yet
+		"version":                version,
+		"node":                   m.node,
+		"checks":                 cs,
+		"traces":                 m.traces(),
+		"netUnjoined":            m.unjoined(),
+		"inUnjoined":             m.inUnjoined(),
+		"ringLost":               ringLost(),
+		"goCallsDropped":         grpcDropped.Load(),
+		"handoffMissed":          m.missed(),
+		"lockIdleDropped":        idleN,
+		"lockIdleDroppedSeconds": idleS,
+		"shifts":                 shifts(),
+		"seriesWritten":          m.seriesWritten.Load(),
+		"writeErrors":            m.writeErrors.Load(),
+		"windowsDropped":         m.windowsDropped.Load(),
+		"pendingWindows":         m.pendingWindows.Load(),
+		"lastWrite":              m.lastWrite.Load(), // Unix seconds, 0 = none yet
 	})
 }
 

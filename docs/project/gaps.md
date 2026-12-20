@@ -6,7 +6,7 @@ Reviewed at commit 531621e6 on 2026-12-19. Six reviewers each covered one area; 
 
 ## Status after the fixes (2026-12-20, branch `gaps`)
 
-77 fixed, 30 partly fixed, 6 documented (not buildable as a probe), 3 owner steps, 1 open. Partial and open items say what is left.
+79 fixed, 28 partly fixed, 6 documented (not buildable as a probe), 3 owner steps, 1 open. Partial and open items say what is left.
 
 | ID | Now | What was done / what is left |
 |---|---|---|
@@ -29,7 +29,7 @@ Reviewed at commit 531621e6 on 2026-12-19. Six reviewers each covered one area; 
 | [TRK-17](#trk-17) | partial | Unix-socket DBs done (-unix); pipelined Redis, inbound TLS/HTTP2 not |
 | [TRK-18](#trk-18) | documented | support.md: what is and is not tested |
 | [TRK-19](#trk-19) | fixed | step from the range everywhere |
-| [TRK-20](#trk-20) | partial | call-count deltas tested; lab scripts not |
+| [TRK-20](#trk-20) | fixed | call-count deltas tested; lab scoring and summary math in lab/tool-matrix/lib.mjs, tested by lib.test.mjs (scripts/check.sh config) |
 | [TRK-21](#trk-21) | fixed | GPL-SOURCE lists all 8 programs |
 | [TRK-22](#trk-22) | fixed | trackers updated |
 | [TRK-23](#trk-23) | partial | binary + systemd done; Go/Rust SDKs, compare time-range mode not started |
@@ -39,10 +39,10 @@ Reviewed at commit 531621e6 on 2026-12-19. Six reviewers each covered one area; 
 | [COL-4](#col-4) | fixed | probe skipped, shown on Health; -check kernel lines |
 | [COL-5](#col-5) | partial | as TRK-2 |
 | [COL-6](#col-6) | fixed | 4,096 room, with fallback where tracefs is read-only |
-| [COL-7](#col-7) | partial | not ours as far as found; documented with the workaround |
+| [COL-7](#col-7) | partial | code read again: maps, tracefs cleanup, perf events and Go uprobes ruled out (troubleshooting.md); suspect the agent's debuginfo upload of the new build. Needs a reproduction |
 | [COL-8](#col-8) | fixed | final flush on SIGTERM |
 | [COL-9](#col-9) | fixed | pod labels, region, zone |
-| [COL-10](#col-10) | partial | 5 new counters; idle Go futex drops only in the log |
+| [COL-10](#col-10) | fixed | 5 new counters; idle Go futex drops in /metrics (prioby_lock_idle_dropped_total, _seconds_total) and /status |
 | [COL-11](#col-11) | fixed | 4xx dropped (401/403 kept), mTLS, https |
 | [COL-12](#col-12) | partial | e2e S16 written, not run |
 | [COL-13](#col-13) | fixed | -check warns on node label mismatch |
@@ -102,7 +102,7 @@ Reviewed at commit 531621e6 on 2026-12-19. Six reviewers each covered one area; 
 | [COV-2](#cov-2) | partial | README/troubleshooting corrected; old language-table cells carry a caveat |
 | [COV-3](#cov-3) | fixed | as COL-2 |
 | [COV-4](#cov-4) | partial | JS/Python/Ruby scoped; Java and Rust still have no own-code scope |
-| [COV-5](#cov-5) | partial | upstream patch file; collector-side Ruby CPU not built |
+| [COV-5](#cov-5) | partial | upstream patch file; -ruby-cpu (off by default) sends Ruby CPU as prioby_cpu from the patched unwinder. Not run in the lab; the page labels it "JS CPU (Bun SDK)" |
 | [COV-6](#cov-6) | partial | off-CPU section added; Java stacks there unwind only to addresses |
 | [COV-7](#cov-7) | partial | labelled per SDK; Go memory not on the page |
 | [COV-8](#cov-8) | fixed | as TRK-16 |
