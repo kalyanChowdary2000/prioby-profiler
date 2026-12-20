@@ -9,13 +9,14 @@ import (
 )
 
 func TestFindSymbol(t *testing.T) {
-	const kallsyms = `ffff8000800a9c60 t finish_task_switch_prep
+	const kallsyms = `ffff800080001c60 t finish_task_switch.isra.0.cold
+ffff8000800a9c60 t finish_task_switch_prep
 ffff8000800a9c68 t finish_task_switch.isra.0
 ffff80008014e368 T do_futex
 ffff800080001000 t vfs_read_helper [somemod]
 `
 	for _, c := range []struct{ name, want string }{
-		{"finish_task_switch", "finish_task_switch.isra.0"}, // the compiler's copy, not a longer name
+		{"finish_task_switch", "finish_task_switch.isra.0"}, // the compiler's copy, not a longer name or its .cold piece
 		{"do_futex", "do_futex"},
 		{"vfs_read", ""},
 	} {

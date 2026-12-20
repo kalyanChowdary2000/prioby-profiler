@@ -308,7 +308,8 @@ func runqProbe() (*waitProbe, error) {
 }
 
 // kernelSymbol finds name in /proc/kallsyms, or a copy the compiler made of it (name.isra.0,
-// name.constprop.0): finish_task_switch is one on some kernels (Docker Desktop's 7.0).
+// name.constprop.0, never a name.cold piece): finish_task_switch is one on some kernels (Docker Desktop's 7.0, Ubuntu's
+// 7.0 azure x86_64, which lists finish_task_switch.isra.0.cold first).
 func kernelSymbol(name string) (string, error) {
 	f, err := os.Open("/proc/kallsyms")
 	if err != nil {
@@ -332,7 +333,8 @@ func findSymbol(r io.Reader, name string) string {
 		if f[2] == name {
 			return name
 		}
-		if copyOf == "" && strings.HasPrefix(f[2], name+".") {
+		// name.cold is the compiler's split-off unlikely tail, not an entry point: a kprobe cannot attach there
+		if copyOf == "" && strings.HasPrefix(f[2], name+".") && !strings.Contains(f[2], ".cold") {
 			copyOf = f[2]
 		}
 	}

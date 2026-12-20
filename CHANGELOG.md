@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.1.0 — not released yet (dated when tagged)
+## v1.1.0 — 2026-12-20
 
 - **Install fixes and new install paths.** `deploy/compose.yml`, the Kubernetes manifests, the page and every SDK move to v1.1.0 together (`VERSION`, `scripts/bump-version.sh`); on main, compose.yml ran the v1.0.0 image with flags it does not have. CI now runs the built image with compose.yml's exact command line. New: a Helm chart (`deploy/helm/prioby`, [kubernetes.md](docs/kubernetes.md#helm)), the static collector binaries and a systemd unit in the release assets ([systemd.md](docs/systemd.md)), Prometheus alert rules for the collector (`deploy/prometheus/prioby-alerts.yaml`), and a tested override that puts Parca behind TLS and a bearer token with storage on a volume (`deploy/compose.parca-secure.yml`; new settings `PARCA_SCHEME`, `PARCA_INSECURE`; the agent now sends `PRIOBY_TOKEN` too).
 - **Kubernetes:** the collector's liveness probe asks its own `/status` instead of writing to Parca, so a Parca outage no longer restarts every collector (and loses the windows they keep to resend); `system-node-critical` is one line to turn on (not on by default: GKE refuses it outside kube-system without a quota). The Helm role can read nodes (region and zone).
@@ -66,6 +66,7 @@
   - **Page, your code and memory:** Java apps are scoped to their own package and Rust apps to their crate (the one with the most time that is not the runtime or a common library). libc frames (`getaddrinfo`, `epoll_wait`, `pthread_*`) are no longer function rows; their time is in the note under the table. A Go app's live heap, from Parca's scrape of its `net/http/pprof`, shows in the Memory column and tile. The collector's `-ruby-cpu` data reads "Ruby CPU (Prioby collector)", not the Bun SDK's JS CPU, and does not count as SDK data.
   - **Page login:** `UI_USERS` adds several logins (`user:password` pairs), one per person.
   - **Docs:** a security and privacy list of every label that leaves the host (SECURITY.md); what is not covered and what to use instead (docs/support.md); an upstream patch for the Ruby 3.3 arm64 offset that hides Ruby CPU in the stock agent (docs/project/patches); troubleshooting entries for Java names lost after an agent restart and for the agent stalling after a collector restart.
+  - **Collector, `-runq` and `-lock` on x86_64 Ubuntu kernels:** the kernel symbol lookup took the compiler's split-off `finish_task_switch.isra.0.cold` piece, which cannot be probed, so `-runq` was skipped on Ubuntu 24.04 x86_64 (found by the CI `bpf` job); `.cold` pieces are now skipped.
   - **Docs, overhead and Bun:** the overhead re-measured with v1.1.0 (2026-12-20: within noise of the Parca agent with the defaults; Python with every probe about 3% more than the agent), with how it is measured and why, in docs/numbers.md and a new README section; the README also explains how Bun is profiled (the SDK, not the kernel, names its functions).
 
 ## v1.0.0 — 2026-12-17

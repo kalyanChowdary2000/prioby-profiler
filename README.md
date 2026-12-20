@@ -2,7 +2,7 @@
 
 **Prioby names the function behind database, network and disk waits that stock Parca leaves unnamed.** It is an eBPF collector that runs alongside an unmodified [Parca](https://www.parca.dev/) server and the stock `parca-agent`. No Parca patch, no app code change.
 
-> Status: v1.0.0 is the published release (images on ghcr.io); v1.1.0 is prepared on main and not tagged yet, so a checkout of main names images that are not published until then. x86_64: the probes load in CI on Ubuntu 22.04 and 24.04 runners; accuracy and overhead were measured on arm64 only ([CHANGELOG](CHANGELOG.md), [what is still open](docs/project/release-readiness.md)). **How to use it** (Docker, Kubernetes, SDKs, CI): [docs/how-to-use.md](docs/how-to-use.md). All documentation: [docs/](docs/README.md). Evidence: [docs/project/NOTES.md](docs/project/NOTES.md).
+> Status: v1.1.0 is the published release (images on ghcr.io, binaries and install files on the GitHub release; the SDKs are not on their package registries yet, install them from this repository). x86_64: the probes load in CI on Ubuntu 22.04 and 24.04 runners; accuracy and overhead were measured on arm64 only ([CHANGELOG](CHANGELOG.md), [what is still open](docs/project/release-readiness.md)). **How to use it** (Docker, Kubernetes, SDKs, CI): [docs/how-to-use.md](docs/how-to-use.md). All documentation: [docs/](docs/README.md). Evidence: [docs/project/NOTES.md](docs/project/NOTES.md).
 
 ## How it works
 

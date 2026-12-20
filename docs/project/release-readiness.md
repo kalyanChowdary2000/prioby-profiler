@@ -337,7 +337,7 @@ What changed since section 12, and what is still open. Ratings as before: ✅ do
 
 Things only the owner's accounts can do. Everything on the repository side is ready for them.
 
-1. **Tag v1.1.0.** Rename `## v1.1.0 — not released yet (dated when tagged)` in CHANGELOG.md to `## v1.1.0 — <date>`, commit, then `git tag v1.1.0 && git push origin v1.1.0`. The `versions` job checks the pins and the date first. Until the tag, a checkout of main names images that do not exist yet (quickstart and install.md say so).
+1. **Tag v1.1.0.** Done 2026-12-20. Rename `## v1.1.0 — not released yet (dated when tagged)` in CHANGELOG.md to `## v1.1.0 — <date>`, commit, then `git tag v1.1.0 && git push origin v1.1.0`. The `versions` job checks the pins and the date first. Until the tag, a checkout of main names images that do not exist yet (quickstart and install.md say so).
 2. **Check the release run:** images signed, GitHub release with the assets; the CI `bpf` job's results on Ubuntu 22.04/24.04 (record them in NOTES.md and support.md).
 3. **npm:** first publish of `prioby` needs a granular token in secret `NPM_TOKEN`; then add the trusted publisher on npmjs.com (repository `kalyanChowdary2000/prioby-profiler`, workflow `release.yml`) and delete the secret.
 4. **PyPI:** a pending publisher for project `prioby` (pypi.org → Account settings → Publishing; workflow `release.yml`).
