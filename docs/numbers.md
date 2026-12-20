@@ -105,31 +105,60 @@ A network wait is charged to the stack that sent the request: the function at th
 
 ## Overhead
 
+### How it is measured
+
+`lab/tool-matrix/overhead.mjs` measures what running Prioby takes from the apps it watches, next to the stock Parca agent alone:
+
+1. **Four test apps:** the same small shop app in Go, Node.js, Python and Java (`tm-*-plain`, from `lab/tool-matrix/`), each capped at **1 CPU** (`--cpus=1`). With a cap, any CPU a profiler takes from the app shows up as fewer requests a second and slower requests, instead of being hidden by idle cores.
+2. **The same load on each:** 8 workers for 30 s, after a 20 s warm-up, sending a fixed mix of requests: CPU work (15%), memory (15%), disk writes with `fsync` (15%), database queries (25%) and HTTP calls to another service (25%). Every probe Prioby has gets events to time.
+3. **Four modes:**
+   - **off:** no profiler at all
+   - **agent:** the stock Parca agent alone, as shipped (19 Hz CPU sampling, off-CPU threshold 0.1)
+   - **prioby:** the agent and the Prioby collector with its defaults (`-fsync -net`)
+   - **prioby-all:** the agent and the collector with every optional probe on as well (`-lock -fileio -runq -in -chan -gc`)
+4. **Three rounds,** each starting at a different mode, so slow drift on the host falls on every mode alike. The tables give the median of the three rounds.
+5. **What the profilers use:** `docker stats` on the collector, the agent and the Parca server every 5 s during the load: CPU in % of one core, memory in MiB.
+
+**How big the noise is:** with no profiler at all, the same app varied between rounds by up to 3.4% (Go), 5% (Node.js, Java) and 1.6% (Python) in requests a second. A change smaller than that is not a result.
+
+Run it yourself (needs the tool-matrix apps and the Prioby Compose stack; it stops and starts the collector and the agent, and leaves the collector on with its defaults at the end):
+
+```sh
+node lab/tool-matrix/overhead.mjs --rounds 3 --seconds 30 --compose "-p prioby-ob -f deploy/compose.yml"
+```
+
 ### What it costs your app, next to stock Parca
 
-Measured 2026-12-19 with `lab/tool-matrix/overhead.mjs` on Docker Desktop (Linux 7.0, arm64, 15 CPUs), with the Online Boutique and the demo store running beside it. Four apps, each capped at 1 CPU so that time taken from them shows, under the same mixed load (CPU, memory, disk, database and HTTP endpoints, 8 workers, 30 s), in four modes: no profiler; the Parca agent alone (19 Hz CPU, off-CPU 0.1, as shipped); the agent and Prioby with its defaults (`-fsync -net`); and every optional probe on as well (`-lock -fileio -runq -in -chan -gc`). Three rounds, each starting at a different mode; medians. Without a profiler the same app varied by up to 4% between rounds, so changes under about 3% are noise.
+Measured 2026-12-20 with the collector of v1.1.0 (`main`), on Docker Desktop (Linux 7.0, arm64, 15 CPUs), with the Online Boutique, the demo store and about 30 other containers running on the same host. In brackets: the same test on 2026-12-19.
 
-Requests a second against no profiler (before: the collector of 2026-12-18, which walked a stack for every event):
+Requests a second, against no profiler:
 
-| App | Parca agent alone | Agent + Prioby (defaults) | Agent + Prioby (every probe) | Every probe, before |
-|---|---|---|---|---|
-| Go | +1.0% | −0.8% | +0.9% | +0.3% |
-| Node.js | −1.1% | −3.0% | +0.2% | −6.0% |
-| Python | −3.4% | −0.6% | −1.8% | −6.9% |
-| Java | −0.3% | +0.2% | +0.5% | +0.7% |
+| App | Parca agent alone | Agent + Prioby (defaults) | Agent + Prioby (every probe) |
+|---|---|---|---|
+| Go | −0.1% (+1.0) | −3.2% (−0.8) | −1.6% (+0.9) |
+| Node.js | +2.3% (−1.1) | −2.6% (−3.0) | −0.9% (+0.2) |
+| Python | −1.8% (−3.4) | −3.4% (−0.6) | −4.8% (−1.8) |
+| Java | +0.5% (−0.3) | −1.0% (+0.2) | −0.8% (+0.5) |
 
-Median latency moved by 2.7% or less in every mode, the agent alone included. Python's p99 with every probe: +3.0% (was +11%). Node's p99 varies between rounds by more than any mode's effect (+8.7% with the agent alone).
+Most of these changes are smaller than the noise. Two are lower in all three rounds:
 
-What the profilers used, in % of one core (docker stats every 5 s during the load):
+- **Python with every probe:** 234–236 requests a second in every round, below every round of the agent alone (238–244): about 3% more than the agent costs.
+- **Go with the defaults:** about 3% below the agent alone in every round. Go with every probe on, which runs the same probes and more, was only 1.6% below no profiler, so part of this is drift.
+
+Median latency moved by 3.3% or less in every mode, except Java. Java's median jumps between about 56, 63 and 71 ms by itself, with no profiler too (70.7 ms in one round), so its +12% is not the profiler. Node.js's slowest 1% of requests (p99) varies between rounds by more than any mode's effect.
+
+What the profilers used, in % of one core (`docker stats` every 5 s during the load):
 
 | | CPU, median | CPU, highest | Memory |
 |---|---|---|---|
-| Parca agent | 5% | 38 to 48% | 340 to 365 MiB |
-| Prioby collector, defaults | 1.1% (was 6%) | 27% | 211 MiB |
-| Prioby collector, every probe | 2.3% (was 17%) | 55% | 291 MiB |
-| Parca server | about 1% | 14 to 105% | about 2 GiB |
+| Parca agent | 7 to 11% (was 5%) | 38 to 91% | 518 to 551 MiB (was 340 to 365) |
+| Prioby collector, defaults | 1.5% (was 1.1%) | 117% | 232 MiB (was 211) |
+| Prioby collector, every probe | 4.1% (was 2.3%) | 96% | 384 MiB (was 291) |
+| Parca server | about 1% | 70 to 126% | about 1.7 GiB |
 
-The eBPF programs' own run time across the host (`kernel.bpf_stats_enabled`, the same load, 20 s):
+The collector's highest values are in the first 5-second sample after each start (it reads every process's binaries and maps once). Under the steady load it stays at a few percent.
+
+The eBPF programs' own run time across the host (`kernel.bpf_stats_enabled`, the same load, 20 s; measured 2026-12-19, not repeated on 2026-12-20):
 
 | | Python app under load | Go app | Node.js app | Java app |
 |---|---|---|---|---|
@@ -137,11 +166,19 @@ The eBPF programs' own run time across the host (`kernel.bpf_stats_enabled`, the
 | Prioby, defaults | 14 ms/s (was 41) | 9 (was 21) | | |
 | Prioby, every probe | 48 ms/s (was 160) | 31 (was 103) | 33 (was 96) | 26 (was 80) |
 
-In both modes Prioby now costs the apps about what the Parca agent does, within noise, and its collector uses less CPU and memory than the agent. Raw results: `lab/tool-matrix/results/overhead-2026-12-19T01-28-13-453Z.json`.
+Raw results: `lab/tool-matrix/results/overhead-2026-12-20T04-30-58-848Z.json` (and `…2026-12-19T01-28-13-453Z.json`).
 
-**What made it cheaper:** stacks are walked to a budget (about 2 per second per CPU per kind of event, like the agent's 19 Hz sampling; [exact totals, sampled stacks](#exact-totals-sampled-stacks)), Go's idle futex waits are told apart in the kernel instead of after a stack walk, futex probes sit on the wait functions only (not on every wake), the run-queue probe reads the kernel's own `run_delay` at each switch instead of hooking every wakeup and switch, and the collector reads its ring buffers in batches.
+### Why the numbers are what they are
 
-**What is left** with every probe on is the cost of timing every event, which sampling cannot remove: a probe on every context switch (`-runq`), on every Go channel and mutex park (`-chan`, `-lock`), on every futex wait and every `read`/`write` (`-lock`, `-fileio`). The kernel's own trap cost of these probes is not in the run times above; the app throughput is the measure of it.
+**Why it is cheap.** The collector times every event in the kernel, which costs well under a microsecond each, but it does not walk a stack for every event. Stacks are walked to a budget: about 2 per second per CPU per kind of event, like the agent's 19 Hz sampling ([exact totals, sampled stacks](#exact-totals-sampled-stacks)). Before 2026-12-19 every event walked its stack, and the cost with every probe on was up to 7% of an app's requests. The rest of that cut: Go's idle futex waits are told apart in the kernel instead of after a stack walk, futex probes sit on the wait functions only (not on every wake), the run-queue probe reads the kernel's own `run_delay` at each switch instead of hooking every wakeup, and the collector reads its ring buffers in batches.
+
+**Why every probe costs more than the defaults.** The defaults time network rounds and `fsync` calls: tens to thousands a second. The optional probes fire on far more frequent events: every context switch (`-runq`), every futex wait (`-lock`), every `read` and `write` on any file descriptor (`-fileio`), every Go channel and mutex park (`-chan`, `-lock`). Each costs about 0.1 to 0.35 µs ([per call, per probe](#per-call-per-probe)), and sampling cannot remove that part: the event has to be timed to be counted. This is why none of them is on by default.
+
+**Why Python is the one app that shows it.** The Python test app is a threaded server (`ThreadingHTTPServer`, one thread per request); under load its threads hand the interpreter lock (GIL) to each other all the time. Each hand-off is a futex wait and wake, and each request also reads and writes its sockets. So `-lock` and `-fileio` fire many more times per request in Python than in the other three apps. The eBPF run time agrees: 48 ms/s for the Python app with every probe, against 26 to 33 for the others.
+
+**Why the collector and the agent use more than on 2026-12-19.** Both keep maps, symbols and stacks per process on the host, so both grow with what else runs there; about 40 containers ran during this test, and the page listed 77 to 80 apps. The agent, which Prioby did not change, grew by more (memory +50%) than the collector (+10% with the defaults), so most of the growth is most likely the host, not the collector. The collector's v1.1.0 additions (pod labels, more counters, a per-process walk budget) are in this measurement.
+
+**What to expect on your host.** With the defaults, Prioby costs your apps about what the Parca agent already costs: around 1 to 3% of throughput on an app pinned to one CPU, within the noise of this test. With every probe on, expect a few percent more on apps with many lock hand-offs or small reads and writes (Python above all). Turn an optional probe on while you look for a problem, then off.
 
 ### Per call, per probe
 

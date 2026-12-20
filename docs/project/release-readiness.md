@@ -61,7 +61,7 @@ How this list was made: seven reviewers read the repository (collector and insta
 | Agent gets all of `/run` (Docker socket = root) | 🟠 | `deploy/compose.yml:39`; SECURITY.md describes only the collector. Narrow the mount, document the agent, note containerd/Podman hosts |
 | Platforms where it cannot run | 🟠 | Fargate, GKE Autopilot, Cloud Run; managed node OSes (COS, Bottlerocket, Talos, Flatcar) untested |
 | Docker Desktop and WSL2 | 🟠 | Docker Desktop on a Mac is the only tested platform but is not documented as a way to try it; WSL2 untested |
-| Overhead on real servers, resource limits | 🟠 | Measured only on 2 apps in a VM; compose sets no CPU/memory limits |
+| Overhead on real servers, resource limits | 🟠 | Measured on 4 apps (Go, Node.js, Python, Java) in one VM, 2026-12-20 ([numbers](../numbers.md#overhead)); not on real servers; compose sets no CPU/memory limits |
 | Data lost when Parca is down | 🟠 | Each 10 s window is dropped on a failed write, no retry or counter; a stopped tracer exits 0, so `on-failure` restarts miss it (`collector/main.go:179-186,203-205`) |
 | Operator metrics | 🟠 | No `/metrics` or health endpoint; drops (ring buffer full, map evictions) only appear folded into log lines |
 | Flag validation | 🟠 | Unknown `-calls` names, a bad `-server` or odd `-flush` are accepted silently |

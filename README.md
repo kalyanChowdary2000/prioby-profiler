@@ -142,6 +142,48 @@ What "Prioby" means in these tables: a full Prioby install. The Prioby collector
 
 </details>
 
+## Overhead
+
+**With its defaults, Prioby costs your apps about what the stock Parca agent already costs.** Measured 2026-12-20 with v1.1.0 on `main`:
+
+| App (pinned to 1 CPU) | Parca agent alone | Agent + Prioby (defaults) | Agent + Prioby (every probe) |
+|---|---|---|---|
+| Go | −0.1% | −3.2% | −1.6% |
+| Node.js | +2.3% | −2.6% | −0.9% |
+| Python | −1.8% | −3.4% | −4.8% |
+| Java | +0.5% | −1.0% | −0.8% |
+
+Requests a second against no profiler at all. With no profiler, the same app already varied by 2 to 5% between rounds, so most of these are noise. The Prioby collector itself used 1.5% of one core and 232 MiB with its defaults (4.1% and 384 MiB with every probe); the Parca agent next to it used 7 to 11% and about 530 MiB.
+
+**How it is measured.** `lab/tool-matrix/overhead.mjs` runs the same shop app in Go, Node.js, Python and Java, each capped at one CPU so that any CPU a profiler takes shows as fewer requests. Each gets the same mixed load (CPU, memory, disk writes with `fsync`, database queries, HTTP calls; 8 workers, 30 s) in four modes: no profiler, the Parca agent alone, the agent with Prioby's defaults, and the agent with every optional Prioby probe. Three rounds, each starting at a different mode; medians. `docker stats` samples the profilers every 5 s.
+
+**Why it is this low.** The collector times every event in the kernel (well under a microsecond each) but walks a stack for only about 2 events per second per CPU per kind, like the agent's 19 Hz sampling, and shares the rest out; the totals and counts stay exact. The optional probes (`-lock`, `-fileio`, `-runq`, `-chan`) fire on every context switch, futex wait or read and write, which sampling cannot avoid, so they are off by default. They show most on Python, whose threads hand the interpreter lock to each other on every request (−4.8%, about 3% more than the agent alone). Details, raw results and per-probe costs: [docs/numbers.md](docs/numbers.md#overhead).
+
+## How Bun is profiled
+
+Bun runs JavaScript on JavaScriptCore, and its `bun` binary has no unwind tables. So from the kernel, neither the Parca agent nor the Prioby collector can name a Bun app's JavaScript functions: the agent's CPU stacks stop at addresses, and the collector counts a Bun app's network and disk waits but cannot say which function made them. Bun is therefore profiled from inside the app, by the Node SDK file, which also runs under Bun:
+
+| What | Where it comes from | Profile |
+|---|---|---|
+| CPU per JavaScript function, with file and line | JavaScriptCore's own sampler (`bun:jsc`), read by the SDK 19 times a second (Parca's rate), in the main thread and in Workers | `prioby_cpu` |
+| Which function waits on the database, Redis, HTTP or a file sync | the SDK wraps `fetch`, `node:http`/`https`, `Bun.sql`, `postgres`, `pg`, `Bun.redis`, `ioredis`, `redis`, Prisma and `fs` syncs, and times each call with the stack of the function that made it | `prioby_async` |
+| Memory | JavaScriptCore's live heap total (Bun has no sampling heap profiler, so no allocation stacks) | `prioby_memory` |
+| Bun's native time (its HTTP server, JSON, garbage collection) and the whole process's CPU | the stock Parca agent, unnamed | `parca_agent` CPU |
+
+Turn it on without changing the app's code or start command: mount `sdk/node/index.cjs` and set four variables.
+
+```yaml
+environment:
+  PRIOBY_SDK_ENABLED: "1"
+  PRIOBY_SERVER: http://parca:7070
+  BUN_OPTIONS: --preload=/opt/prioby/index.cjs   # loads the SDK into every bun the app starts
+  BUN_JSC_useSamplingProfiler: "1"               # keeps the names of functions JavaScriptCore inlines
+volumes:
+  - ./sdk/node/index.cjs:/opt/prioby/index.cjs:ro
+```
+
+The Prioby page then lists a Bun app's functions from `prioby_cpu`, labelled **JS CPU (Bun SDK)**, next to their waits. Measured against the main thread's own CPU time, the SDK accounted for 98 to 100% of it, and each function's share was within 4 points of its timed share. Cost, the whole SDK on against off: +2.0% server CPU per request (within the rounds' spread of about 4%) and +14 MB memory. Not named under Bun: native time with no JavaScript on the stack, `return f()` tail calls, `bun:sqlite`, timers and raw sockets. Tested with Bun 1.3.14 on Linux arm64; `bun:jsc` is an internal Bun module, so a later Bun can break it. Details: [docs/sdk/node.md](docs/sdk/node.md#bun).
+
 ## Support
 
 Measured in this repository's lab ([compared with other tools](#compared-with-other-tools)):
