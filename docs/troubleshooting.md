@@ -69,7 +69,7 @@ The log says `calls: no running program has a function "…" yet` when no execut
 
 ## The SDK sends nothing
 
-Each SDK prints one line on start, for example `prioby: sdk 1.1.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https; memory: on`.
+Each SDK prints one line on start, for example `prioby: sdk 1.1.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on`.
 
 - No line: `PRIOBY_SDK_ENABLED=1` is not set for that process, or the activation line is not in its start command ([docs/sdk/](sdk/README.md)).
 - `prioby: not started: …` or `prioby: <library> not hooked: …`: the SDK skipped itself or a library and the app kept running; the message says why.

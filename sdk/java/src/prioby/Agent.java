@@ -28,16 +28,17 @@ import jdk.jfr.consumer.RecordingStream;
  * PRIOBY_SDK_ENABLED=1. Everything is read from JFR, in-process (RecordingStream, JDK 14+).
  * Never stops the app: any failure (no jdk.jfr module, unreachable server) is caught and logged.
  * - prioby_async kind=http: java.net.http.HttpClient.send parks the calling thread until the reply; jdk.ThreadPark
- *   events whose stack holds HttpClientImpl.send give the waiting method and the wait. Java 25+: sendAsync too, timed
- *   from the call until its CompletableFuture completes, under the calling method (Http, java.lang.classfile).
+ *   events whose stack holds HttpClientImpl.send give the waiting method and the wait. sendAsync too, timed from the
+ *   call until its CompletableFuture completes, under the calling method (Http with java.lang.classfile on Java 25+,
+ *   HttpAsm with the JDK's internal ASM on 17-24).
  * - prioby_async kind=db: JDBC. Java 25+: every execute* call, timed by a wrapper put around it as the class loads
  *   (Jdbc, the JDK's own java.lang.classfile), with an operation label ("SELECT orders"). Java 17-24: jdk.SocketRead
  *   events (reads over 1 ms) whose stack holds an execute* method of a java.sql.Statement, no operation label.
  * - prioby_memory: jdk.ObjectAllocationSample (throttled allocation samples with stacks, JDK 16+), alloc_space.
  *   PRIOBY_MEMORY=0 leaves it off.
  * - prioby_calls (PRIOBY_COUNT=fn1,fn2, Java 25+): JFR's jdk.MethodTrace event (JEP 520) for the methods named.
- * At exit, one last upload (2 s limits). shortcut: JDK HttpClient and JDBC only (reactive and other async clients, and
- * sendAsync before Java 25, are not covered); before Java 25, JDBC calls are reads that waited 1 ms or more, so a
+ * At exit, one last upload (2 s limits). shortcut: JDK HttpClient and JDBC only (reactive and other async clients are
+ * not covered); before Java 25, JDBC calls are reads that waited 1 ms or more, so a
  * query answered faster is not seen.
  */
 public final class Agent {
@@ -72,8 +73,11 @@ public final class Agent {
         if (java25 && sql) {
             try { Class.forName("prioby.Jdbc").getMethod("install", Instrumentation.class).invoke(null, inst); exact = true; } catch (Throwable x) { warn("jdbc: " + x); }
         }
-        if (java25 && http) {
-            try { Class.forName("prioby.Http").getMethod("install", Instrumentation.class).invoke(null, inst); async = true; } catch (Throwable x) { warn("http: " + x); }
+        if (http) { // Java 17-24: the same change made with the JDK's internal ASM (HttpAsm)
+            try {
+                if (!java25) // HttpAsm extends ASM's classes: their package is opened to the agent before it loads
+                    inst.redefineModule(Object.class.getModule(), java.util.Set.of(), Map.of("jdk.internal.org.objectweb.asm", java.util.Set.of(Agent.class.getModule())), Map.of(), java.util.Set.of(), Map.of());
+                Class.forName(java25 ? "prioby.Http" : "prioby.HttpAsm").getMethod("install", Instrumentation.class).invoke(null, inst); async = true; } catch (Throwable x) { warn("http: " + x); }
         }
         if (!count.isEmpty() && !java25) { System.err.println("prioby: PRIOBY_COUNT needs Java 25 or newer"); count.clear(); }
         Jfr.start(exact, count, memory);
@@ -193,6 +197,20 @@ public final class Agent {
             }
             record(mem, kind, fs, v, calls);
         }
+    }
+
+    /** HttpClient.sendAsync (Http on Java 25+, HttpAsm on 17-24): HttpClientImpl.sendAsync hands the CompletableFuture
+     *  it returns here, found by reflection (the JDK class cannot see the agent's). The caller's stack is taken now;
+     *  the time runs until the future completes. Never throws into the app, always returns the future it was given. */
+    public static Object httpAsync(Object f) {
+        try {
+            if (!(f instanceof java.util.concurrent.CompletableFuture<?> cf)) return f;
+            List<String[]> fs = StackWalker.getInstance().walk(s -> s.dropWhile(x -> x.getClassName().equals("prioby.Agent") || x.getClassName().startsWith("jdk.internal.net.http."))
+                    .limit(64).map(x -> new String[]{x.getClassName() + "." + x.getMethodName(), x.getClassName(), String.valueOf(Math.max(0, x.getLineNumber()))}).toList());
+            long t0 = System.nanoTime();
+            cf.whenComplete((r, x) -> record(false, "http\0\0", fs, System.nanoTime() - t0, 1));
+        } catch (Throwable t) { warn("http: " + t); }
+        return f;
     }
 
     /** Adds v (and calls) to the stack fs ({name, class, line}, leaf first) of this kind. */
@@ -462,7 +480,7 @@ public final class Agent {
         return keep;
     }
 
-    /** A local HTTP server that answers after 30 ms: sendAsync x3 in fetchQuotes, joined later in run (Java 25+: 3 calls
+    /** A local HTTP server that answers after 30 ms: sendAsync x3 in fetchQuotes, joined later in run (3 calls
      *  under fetchQuotes, at least 90 ms in all), and send in fetchOne (the park of the calling thread, 25 ms or more). */
     static final class HttpCheck {
         static void run() {
@@ -481,7 +499,7 @@ public final class Agent {
                 for (java.util.concurrent.CompletableFuture<?> f : fetchQuotes(c, u)) f.join();
                 fetchOne(c, u);
                 Map<String, long[]> async = recorded("prioby.Agent$HttpCheck.fetchQuotes"), sync = recorded("prioby.Agent$HttpCheck.fetchOne");
-                if (Runtime.version().feature() >= 25 && (async.get("http") == null || async.get("http")[1] != 3 || async.get("http")[0] < 90_000_000L))
+                if ((async.get("http") == null || async.get("http")[1] != 3 || async.get("http")[0] < 90_000_000L))
                     throw new AssertionError("http: sendAsync: " + (async.get("http") == null ? "none" : async.get("http")[1] + " calls, " + async.get("http")[0] + " ns"));
                 if (sync.get("http") == null || sync.get("http")[0] < 25_000_000L) throw new AssertionError("http: send: " + sync.keySet());
                 System.out.println("http ok");

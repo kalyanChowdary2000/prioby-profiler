@@ -405,7 +405,7 @@ async function apps() {
 // load line over the range. Live mode refreshes all of it.
 const SIGNALS = [ // key in out.waits order, label, color, source
   ["net", "Network", "var(--net)", "Prioby"], ["disk", "Disk", "var(--disk)", "Prioby"], ["db", "DB call", "var(--wait)", "SDK"],
-  ["http", "HTTP call", "#f2a600", "SDK"], ["grpc", "gRPC call", "#6a4ce2", "SDK"],
+  ["http", "HTTP call", "#f2a600", "SDK"], ["grpc", "gRPC call", "#6a4ce2", "SDK"], ["fs", "File sync", "#8b5e34", "SDK"],
   ["connect", "Connecting", "#008a17", "Prioby"], ["dns", "DNS", "#ee7fac", "Prioby"], ["fail", "Failed calls", "#ec4647", "Prioby"],
   ["stream", "gRPC streams", "#6a4ce2", "Prioby"],
   ["lock", "Lock waits", "#d97706", "Prioby"], ["fileio", "File I/O", "#0e7490", "Prioby"], ["runq", "CPU queue", "#64748b", "Prioby"],
@@ -572,8 +572,8 @@ const sliceTime = (i, from, to, n) => { const t = (x) => timeOf(x, to - from); r
 // thread), or Ruby CPU from the collector's -ruby-cpu; by its sender (cpuFrom: the series' labels)
 const sdkCpu = (out) => out.sides.a.jsCpu && out.sides.a.cpuFrom !== "ruby-collector"
 const cpuLabel = (out) => !out.sides.a.jsCpu ? "CPU" : sdkCpu(out) ? "JS CPU (Bun SDK)" : "Ruby CPU (Prioby collector)"
-const KIND_LABEL = { cpu: "CPU", net: "Network", disk: "Disk flushes", db: "DB call", http: "HTTP call", grpc: "gRPC call", connect: "Connecting", dns: "DNS", fail: "Failed calls", stream: "gRPC streams", lock: "Lock waits", fileio: "File I/O", runq: "CPU queue", chan: "Channel waits" }
-const VERBS = { net: ["waiting on databases and services", "calls"], disk: ["waiting on disk flushes", "flushes"], db: ["in async database calls (SDK)", "calls"], http: ["in async HTTP calls (SDK)", "calls"], grpc: ["in gRPC calls (SDK)", "calls"],
+const KIND_LABEL = { cpu: "CPU", net: "Network", disk: "Disk flushes", db: "DB call", http: "HTTP call", grpc: "gRPC call", fs: "File sync", connect: "Connecting", dns: "DNS", fail: "Failed calls", stream: "gRPC streams", lock: "Lock waits", fileio: "File I/O", runq: "CPU queue", chan: "Channel waits" }
+const VERBS = { net: ["waiting on databases and services", "calls"], disk: ["waiting on disk flushes", "flushes"], db: ["in async database calls (SDK)", "calls"], http: ["in async HTTP calls (SDK)", "calls"], grpc: ["in gRPC calls (SDK)", "calls"], fs: ["in file syncs (SDK)", "syncs"],
   connect: ["connecting to databases and services", "connects"], dns: ["waiting on DNS lookups", "lookups"], fail: ["in calls that failed (no reply, reset, refused)", "failed calls"], stream: ["waiting for gRPC stream messages (idle time included)", "messages"],
   lock: ["waiting on locks", "waits"], fileio: ["reading and writing files", "reads and writes"], runq: ["ready to run, waiting for a CPU", "waits"], chan: ["waiting on Go channels (idle workers included)", "waits"] }
 const REPLY = { none: "no reply (it gave up)", closed: "closed by the other side", reset: "connection reset", refused: "connection refused", timeout: "connect timed out", error: "network error" }

@@ -150,7 +150,7 @@ Measured in this repository's lab ([compared with other tools](#compared-with-ot
 |---|---|---|
 | Database wait | Java, .NET (blocking + async), Go, Python (+ asyncio), Rust (blocking + async), Ruby | Node, Bun |
 | Network wait | .NET, Python, Rust (blocking), Ruby; Go gRPC and `net/http` client calls (kernel 6.6+, not yet re-judged) | Java (the stock agent's off-CPU data, sampled, in the app page's Off-CPU section), Go's other TCP, Node, Bun, real async Rust |
-| Disk (fsync) | Java, .NET, Go, Python, Node, Rust, Ruby; exact call counts in all 8 | Bun (counts only) |
+| Disk (fsync) | Java, .NET, Go, Python, Node, Rust, Ruby; exact call counts in all 8 | Bun (counts only; the Node SDK names its `fsync` calls, kind `fs`, not yet judged) |
 
 - Kernel: Linux ≥ 5.10 with BTF; measured on 7.0 arm64; the probes load in CI on Ubuntu 22.04 and 24.04 kernels, x86_64 and arm64 ([where](docs/support.md#where-it-is-tested)). `prioby -check` reports what a host supports ([support](docs/support.md)).
 - Docker tested. Kubernetes: manifests in `deploy/kubernetes/` (tested in kind) and a Helm chart, not yet run on a real node ([kubernetes](docs/kubernetes.md)). Without Docker: a static binary and a systemd unit ([systemd](docs/systemd.md)).

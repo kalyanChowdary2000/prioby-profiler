@@ -3,18 +3,19 @@
 Load with `python -m prioby app.py` (or `python -m prioby -m uvicorn ...`), or `import prioby` in sitecustomize.
 Does nothing unless PRIOBY_SDK_ENABLED=1. Never stops the app: every failure of the SDK is caught and logged.
 Reports to Parca's WriteRaw, like the collector:
-- prioby_async: for each asyncpg, psycopg (async) query, redis.asyncio command or aiohttp, httpx (async) request, the
-  stack of the coroutine that STARTED it and the time until it completed; for each unary gRPC call (grpcio), the stack
-  of the caller and the time until the reply (the gRPC library sends from its own thread, so the collector cannot name
-  the caller). DB calls carry a bounded `operation` label: "SELECT orders" (the statement's first word and table), "GET".
+- prioby_async: for each asyncpg, psycopg (async), aiomysql query, motor (MongoDB) operation, redis.asyncio command or
+  aiohttp, httpx (async) request, the stack of the coroutine that STARTED it and the time until it completed; for each
+  unary gRPC call (grpcio, grpc.aio), the stack of the caller and the time until the reply (the gRPC library sends from
+  its own thread, so the collector cannot name the caller). DB calls carry a bounded `operation` label: "SELECT orders" (the statement's first word and table), "GET".
 - prioby_memory (only with PRIOBY_MEMORY=1: it cost up to 28% of requests in the lab), sample type window_inuse_space:
   bytes by allocation stack, from tracemalloc (standard library), traced for TRACE_S of every flush interval:
   tracemalloc records every allocation (10-17x slower allocation-heavy code, NOTES "P14"), so it runs duty-cycled.
   Value: bytes of objects allocated in that window and still alive at its end, not the process's memory in use.
 - prioby_calls (PRIOBY_COUNT=fn1,fn2, Python 3.12+): calls and time of the functions with these names.
 At exit, one last upload of what was collected since the previous one (EXIT_TIMEOUT_S at most).
-shortcut: hooks asyncpg, psycopg async, redis.asyncio (not cluster), aiohttp, httpx async and grpcio unary calls on
-channels made after start (not grpc.aio, not streams); sync clients: the collector names those.
+shortcut: hooks asyncpg, psycopg async, aiomysql, motor, redis.asyncio (not cluster), aiohttp, httpx async, grpcio unary
+calls on channels made after start and grpc.aio unary calls (not streams); not asyncmy (compiled classes cannot be
+changed); sync clients: the collector names those.
 """
 import atexit
 import base64
@@ -128,6 +129,33 @@ def _wrap(kind, fn, op=None, calls=1):
     return prioby
 
 
+def _wrap_future(kind, fn, op=None):
+    """A call that returns a future at once (motor) or a call object (grpc.aio): the caller's stack now, the time until
+    it is done. Stays a plain function, so a future kept without an await still runs."""
+    def prioby(*args, **kwargs):
+        try:
+            frames = None if _inside.get() else _stack(sys._getframe(1))
+        except Exception as e:
+            frames = None
+            _warn(f"stack: {e}")
+        if frames is None:
+            return fn(*args, **kwargs)
+        o = op and _operation(op, args)
+        t0 = time.perf_counter_ns()
+        token = _inside.set(True)  # also for the callbacks it registers: their inner calls are this one's
+        try:
+            f = fn(*args, **kwargs)
+        finally:
+            _inside.reset(token)
+        try:
+            f.add_done_callback(lambda _: _add(kind, frames, t0, o))
+        except Exception as e:
+            _warn(f"{kind}: {e!r}")
+        return f
+    prioby.__wrapped__ = fn
+    return prioby
+
+
 def _hook_asyncpg():
     from asyncpg.connection import Connection
     import asyncpg
@@ -143,6 +171,28 @@ def _hook_psycopg():
     AsyncConnection.execute = _wrap("db", AsyncConnection.execute, _sql_op)  # calls AsyncCursor.execute: counted once
     for m in ("execute", "executemany"):
         setattr(AsyncCursor, m, _wrap("db", getattr(AsyncCursor, m), _sql_op))
+
+
+def _hook_aiomysql():
+    from aiomysql.cursors import Cursor  # DictCursor, SSCursor and the others inherit these
+    for m in ("execute", "executemany"):  # executemany of a non-INSERT calls execute: counted once
+        setattr(Cursor, m, _wrap("db", getattr(Cursor, m), _sql_op))
+
+
+_MOTOR = ("bulk_write", "count_documents", "create_index", "create_indexes", "delete_many", "delete_one", "distinct", "drop",
+          "drop_index", "drop_indexes", "estimated_document_count", "find_one", "find_one_and_delete", "find_one_and_replace",
+          "find_one_and_update", "index_information", "insert_many", "insert_one", "rename", "replace_one", "update_many", "update_one")
+
+
+def _hook_motor():
+    """Each call runs pymongo in a thread pool and returns a Future, so the collector sees the wait in a pool thread."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from motor.core import AgnosticBaseCursor
+    for m in _MOTOR:
+        if m in AsyncIOMotorCollection.__dict__:
+            setattr(AsyncIOMotorCollection, m, _wrap_future("db", AsyncIOMotorCollection.__dict__[m], lambda a, m=m: f"{a[0].name}.{m}"))
+    for m in ("to_list", "_get_more"):  # find() and aggregate() cursors: to_list, and each batch of `async for`
+        setattr(AgnosticBaseCursor, m, _wrap_future("db", getattr(AgnosticBaseCursor, m)))
 
 
 def _hook_aiohttp():
@@ -186,6 +236,12 @@ def _hook_grpc():
         setattr(grpc, name, channel)
 
 
+def _hook_grpc_aio():
+    """grpc.aio: interceptors run in another task, where the caller's stack is gone, so the call itself is wrapped."""
+    from grpc.aio._channel import UnaryUnaryMultiCallable
+    UnaryUnaryMultiCallable.__call__ = _wrap_future("grpc", UnaryUnaryMultiCallable.__call__)
+
+
 def _hook_count(names):
     """PRIOBY_COUNT=fn1,fn2: calls and time of the functions with these names (qualified, Repo.save, or plain, save),
     wherever they are defined, __main__ included. sys.monitoring (3.12+) reports the start of every function once and
@@ -220,8 +276,8 @@ def _hook_count(names):
 
 def _hook():
     hooked = []
-    for name, fn in (("asyncpg", _hook_asyncpg), ("psycopg", _hook_psycopg), ("aiohttp", _hook_aiohttp), ("httpx", _hook_httpx),
-                     ("redis", _hook_redis), ("grpc", _hook_grpc)):
+    for name, fn in (("asyncpg", _hook_asyncpg), ("psycopg", _hook_psycopg), ("aiomysql", _hook_aiomysql), ("motor", _hook_motor),
+                     ("aiohttp", _hook_aiohttp), ("httpx", _hook_httpx), ("redis", _hook_redis), ("grpc", _hook_grpc), ("grpc.aio", _hook_grpc_aio)):
         try:
             fn()
             hooked.append(name)
