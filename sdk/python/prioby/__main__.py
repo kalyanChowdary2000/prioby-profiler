@@ -126,8 +126,8 @@ def _self_check():
         assert child in {lab["pid"] for _, lab in got}, f"forked child {child} sent nothing: {[lab['pid'] for _, lab in got]}"
         assert any(lab["__name__"] == "prioby_memory" and b"window_inuse_space" in prof for lab, prof in raw), "no prioby_memory"
 
-        # each hook's recording path, with fake libraries: asyncpg (operation labels), psycopg, redis.asyncio, aiohttp
-        # (the body read is the same call), httpx, grpcio; PRIOBY_COUNT: functions of __main__, a method, one that
+        # each hook's recording path, with fake libraries: asyncpg (operation labels), psycopg, aiomysql, motor (futures,
+        # cursors), redis.asyncio, aiohttp (the body read is the same call), httpx, grpcio, grpc.aio; PRIOBY_COUNT: functions of __main__, a method, one that
         # raises. PRIOBY_FLUSH=60: everything is sent by the last upload at exit. Memory is off by default.
         with tempfile.TemporaryDirectory() as libs:
             fakes = {
@@ -146,6 +146,26 @@ def _self_check():
                 "aiohttp/__init__.py": "import asyncio\nclass ClientResponse:\n    async def read(self): await asyncio.sleep(0.002)\n"
                                        "class ClientSession:\n    async def _request(self, method, url): await asyncio.sleep(0.002); return ClientResponse()\n",
                 "httpx/__init__.py": "import asyncio\nclass AsyncClient:\n    async def send(self, request): await asyncio.sleep(0.002)\n",
+                "aiomysql/__init__.py": "",
+                "aiomysql/cursors.py": "import asyncio\nclass Cursor:\n    async def execute(self, query, args=None): await asyncio.sleep(0.002)\n"
+                                       "    async def executemany(self, query, args):\n        for a in args: await self.execute(query, a)\n",
+                "motor/__init__.py": "",
+                "motor/core.py": "import asyncio\ndef later():\n    f = asyncio.get_running_loop().create_future()\n"
+                                 "    asyncio.get_running_loop().call_later(0.002, f.set_result, True)\n    return f\n"
+                                 "class AgnosticBaseCursor:\n    n = 2\n    def _get_more(self): return later()\n"
+                                 "    def to_list(self, length=None):\n        f = asyncio.get_running_loop().create_future()\n"
+                                 "        self._get_more().add_done_callback(lambda _: f.set_result([]))\n        return f\n"
+                                 "    def __aiter__(self): return self\n    async def __anext__(self):\n"
+                                 "        if not self.n: raise StopAsyncIteration\n        self.n -= 1\n        return await self._get_more()\n",
+                "motor/motor_asyncio.py": "from .core import AgnosticBaseCursor, later\nclass AsyncIOMotorCursor(AgnosticBaseCursor): pass\n"
+                                          "class AsyncIOMotorCollection:\n    def __init__(self, name): self.name = name\n"
+                                          "    def find_one(self, *a): return later()\n    insert_one = find_one\n"
+                                          "    def find(self, *a): return AsyncIOMotorCursor()\n",
+                "grpc/aio/__init__.py": "from ._channel import UnaryUnaryMultiCallable\n",
+                "grpc/aio/_channel.py": "import asyncio\nclass Call:\n    def __init__(self): self.t = asyncio.get_running_loop().create_task(asyncio.sleep(0.002))\n"
+                                        "    def add_done_callback(self, cb): self.t.add_done_callback(lambda _: cb(self))\n"
+                                        "    def __await__(self): return self.t.__await__()\n"
+                                        "class UnaryUnaryMultiCallable:\n    def __call__(self, request): return Call()\n",
                 "grpc/__init__.py": "class UnaryUnaryClientInterceptor: pass\nclass Call:\n    def add_done_callback(self, cb): cb(self)\n"
                                     "class Channel:\n    def __init__(self, i): self.i = i\n"
                                     "    def call(self, req): return self.i.intercept_unary_unary(lambda d, r: Call(), '/shop.Recs/List', req)\n"
@@ -156,7 +176,8 @@ def _self_check():
                 os.makedirs(os.path.join(libs, os.path.dirname(name)), exist_ok=True)
                 with open(os.path.join(libs, name), "w") as fh:
                     fh.write(text)
-            app = ("import asyncio, prioby, asyncpg, psycopg, aiohttp, httpx, grpc\nfrom redis.asyncio import Redis\n"
+            app = ("import asyncio, prioby, asyncpg, psycopg, aiohttp, httpx, grpc, grpc.aio, aiomysql.cursors, motor.motor_asyncio\n"
+                   "from redis.asyncio import Redis\n"
                    "def priced(n): return n * 2\n"
                    "async def slow_total(): await asyncio.sleep(0.02)\n"
                    "def fails(): raise ValueError()\n"
@@ -167,10 +188,17 @@ def _self_check():
                    "async def shipping_quote(s): resp = await s._request('GET', 'http://x'); await resp.read()\n"
                    "async def currency(c): await c.send(None)\n"
                    "def recommendations(): grpc.insecure_channel('x').call('req')\n"
+                   "async def recs_aio(): await grpc.aio.UnaryUnaryMultiCallable()('req')\n"
+                   "async def mysql_orders():\n    c = aiomysql.cursors.Cursor()\n"
+                   "    await c.execute('SELECT * FROM mysql_orders'); await c.executemany('UPDATE stock SET n = %s', [(1,), (2,)])\n"
+                   "async def mongo_orders():\n    col = motor.motor_asyncio.AsyncIOMotorCollection('orders')\n"
+                   "    await col.find_one({}); await col.insert_one({}); await col.find().to_list(None)\n"
+                   "    async for _ in col.find(): pass\n"
                    "async def main():\n"
                    "    c = await asyncpg.connect()\n    await list_orders(c)\n    await c.execute(b'UPDATE carts SET n = 1')\n"
                    "    await drop_sessions(); await cached_cart(Redis()); await shipping_quote(aiohttp.ClientSession())\n"
-                   "    await currency(httpx.AsyncClient()); recommendations()\n"
+                   "    await currency(httpx.AsyncClient()); recommendations(); await recs_aio()\n"
+                   "    await mysql_orders(); await mongo_orders()\n"
                    "    priced(1); priced(2); await slow_total(); Repo().save()\n"
                    "    try: fails()\n    except ValueError: pass\n"
                    "    for i in range(60): await c.fetch(f'select * from t{i}')\n"
@@ -182,7 +210,7 @@ def _self_check():
             r = run(app, libs, PRIOBY_SERVER=f"http://127.0.0.1:{srv.server_port}", PRIOBY_FLUSH="60", PRIOBY_COUNT="priced, slow_total,Repo.save,fails,nothere")
             srv.shutdown()
             assert r.returncode == 0, r.stderr
-            assert "hooks: asyncpg, psycopg, aiohttp, httpx, redis, grpc" in r.stderr and "; memory: off\n" in r.stderr, r.stderr
+            assert "hooks: asyncpg, psycopg, aiomysql, motor, aiohttp, httpx, redis, grpc, grpc.aio" in r.stderr and "; memory: off\n" in r.stderr, r.stderr
             assert not any(lab["__name__"] == "prioby_memory" for lab, _ in raw), "memory sent while off"
             sums = {}  # "name kind operation" -> [value, calls, strings]
             for lab, prof in raw:
@@ -196,16 +224,19 @@ def _self_check():
                         e[0] += v
                         e[1] += sum(n)
             if sys.version_info >= (3, 12):
-                assert "grpc, count Repo.save fails nothere priced slow_total;" in r.stderr, r.stderr
+                assert "grpc.aio, count Repo.save fails nothere priced slow_total;" in r.stderr, r.stderr
                 c = sums["prioby_calls"]
                 assert c[1] == 5 and c[0] >= 20_000_000 and {"priced", "slow_total", "Repo.save", "fails", "main"} <= c[2], c
             assert sums["prioby_async db SELECT orders"][1] == 1 and "list_orders" in sums["prioby_async db SELECT orders"][2], sums.keys()
             assert sums["prioby_async db UPDATE carts"][1] == 1 and "prioby_async db" in sums  # connect: no operation
             for k, fn, calls in (("db DELETE sessions", "drop_sessions", 1), ("db GET", "cached_cart", 1), ("http", "shipping_quote", 2),
-                                 ("http", "currency", 2), ("grpc", "recommendations", 1)):
+                                 ("http", "currency", 2), ("grpc", "recommendations", 2), ("grpc", "recs_aio", 2),
+                                 ("db SELECT mysql_orders", "mysql_orders", 1), ("db UPDATE stock", "mysql_orders", 1),
+                                 ("db orders.find_one", "mongo_orders", 1), ("db orders.insert_one", "mongo_orders", 1)):
                 e = sums.get("prioby_async " + k)
                 assert e and e[1] == calls and fn in e[2], (k, e)
             assert "cached_cart" in sums["prioby_async db"][2]  # the pipeline's execute
+            assert "mongo_orders" in sums["prioby_async db"][2]  # to_list (its own batch fetch is not counted again) and 2 batches
             ops = [k for k in sums if k.startswith("prioby_async db ")]
             assert len(ops) == OPS_MAX + 1 and "prioby_async db other" in sums, ops
     print("self-check ok")

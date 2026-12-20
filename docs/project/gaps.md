@@ -22,9 +22,9 @@ Reviewed at commit 531621e6 on 2026-12-19. Six reviewers each covered one area; 
 | [TRK-10](#trk-10) | partial | small items built; Getting started, health strip, Phase 2 still open |
 | [TRK-11](#trk-11) | fixed | own-files scope |
 | [TRK-12](#trk-12) | fixed | per-process own walks |
-| [TRK-13](#trk-13) | partial | Bun memory: heap total only (Bun has no sampling heap profiler) |
+| [TRK-13](#trk-13) | partial | Bun memory: heap total only (Bun has no sampling heap profiler, so no stacks); Bun disk waits now named (COV-9) |
 | [TRK-14](#trk-14) | fixed | duplicate frames collapsed |
-| [TRK-15](#trk-15) | partial | added undici, redis.asyncio, mysql2, trilogy, redis-client, sendAsync; Prisma, grpc.aio, reactive Java still missing |
+| [TRK-15](#trk-15) | partial | added undici, node-redis 4, Prisma, redis.asyncio, aiomysql, motor, grpc.aio, mysql2, trilogy, redis-client, sendAsync (Java 17+); left: reactive Java, asyncmy (Cython classes, cannot be wrapped), Prisma 7's `prisma-client` generator and Prisma transactions |
 | [TRK-16](#trk-16) | fixed | PRIOBY_MEMORY, off by default in Python/Ruby |
 | [TRK-17](#trk-17) | partial | Unix-socket DBs done (-unix); pipelined Redis, inbound TLS/HTTP2 not |
 | [TRK-18](#trk-18) | documented | support.md: what is and is not tested |
@@ -75,9 +75,9 @@ Reviewed at commit 531621e6 on 2026-12-19. Six reviewers each covered one area; 
 | [SDK-8](#sdk-8) | fixed | Bun self-check in CI and release |
 | [SDK-9](#sdk-9) | fixed | window_inuse_space |
 | [SDK-10](#sdk-10) | fixed | opt-in; cost documented |
-| [SDK-11](#sdk-11) | partial | sendAsync on Java 25+; Java 17-24 and reactive clients open |
+| [SDK-11](#sdk-11) | partial | sendAsync on Java 17+ (25+: java.lang.classfile; 17-24: the JDK's internal ASM, tested 17/21/24/25); reactive clients (WebClient, Lettuce, gRPC-java, R2DBC) and other CompletableFuture APIs open |
 | [SDK-12](#sdk-12) | partial | as TRK-15 |
-| [SDK-13](#sdk-13) | partial | Workers + heap total; PRIOBY_COUNT not possible under Bun |
+| [SDK-13](#sdk-13) | partial | Workers, heap total, file syncs named (kind fs); PRIOBY_COUNT not possible under Bun |
 | [SDK-14](#sdk-14) | fixed | self-checks drive every hook |
 | [SDK-15](#sdk-15) | fixed | aiohttp single count; fetch semantics documented |
 | [SDK-16](#sdk-16) | fixed | true startup line |
@@ -106,7 +106,7 @@ Reviewed at commit 531621e6 on 2026-12-19. Six reviewers each covered one area; 
 | [COV-6](#cov-6) | partial | off-CPU section added; Java stacks there unwind only to addresses |
 | [COV-7](#cov-7) | partial | labelled per SDK; Go memory not on the page |
 | [COV-8](#cov-8) | fixed | as TRK-16 |
-| [COV-9](#cov-9) | partial | Workers and heap total; Bun disk waits still unnamed |
+| [COV-9](#cov-9) | partial | Workers, heap total, and disk waits named by the SDK (`fs` fsync/fdatasync, kind fs; page: File sync); Bun native time and memory stacks stay unnamed |
 | [COV-10](#cov-10) | fixed | glossary + measured 98-99.9% of thread CPU |
 | [COV-11](#cov-11) | documented | kernel cannot see the caller; documented with what to use |
 | [COV-12](#cov-12) | documented | HPACK/TLS make it infeasible in a probe; documented |

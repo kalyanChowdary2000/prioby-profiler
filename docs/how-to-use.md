@@ -273,7 +273,7 @@ Forking servers (gunicorn, Puma, Unicorn, PM2 cluster mode), `sitecustomize` for
 **3. Check the app's log** for the start-up line:
 
 ```
-prioby: sdk 1.1.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https; memory: on
+prioby: sdk 1.1.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on
 ```
 
 `hooks` lists the libraries it attached to in this process. After its first upload (every 10 seconds) the app is on the page's **SDK data** list.

@@ -4,11 +4,11 @@ The collector names waits from the kernel. Two things are not visible from the k
 
 | Language | Page | Async DB / HTTP named | Memory |
 |---|---|---|---|
-| Node.js | [node.md](node.md) | `pg`, `mysql2`, `ioredis`, `mongodb`, `fetch`, `http`/`https` (axios, node-fetch, ...), `@grpc/grpc-js` unary calls | live bytes |
-| Bun | [node.md](node.md#bun) | the same as Node, plus `Bun.sql`, postgres.js, `Bun.redis`, node-redis 5; also CPU per JavaScript function, which the agent cannot name under Bun | heap total only (`[JS heap]`): Bun has no sampling heap profiler, so no stacks |
-| Python | [python.md](python.md) | `asyncpg`, `psycopg` (async), `redis.asyncio`, `aiohttp`, `httpx` (async), `grpcio` unary calls | with `PRIOBY_MEMORY=1`: bytes allocated in 0.2 s of every 10 s and still alive |
+| Node.js | [node.md](node.md) | `pg`, `mysql2`, `ioredis`, `mongodb`, node-redis 4 and 5, Prisma, `fetch`, `undici`, `http`/`https` (axios, node-fetch, ...), `@grpc/grpc-js` unary calls; file syncs (`fs` `fsync`, `fdatasync`) | live bytes |
+| Bun | [node.md](node.md#bun) | the same as Node, plus `Bun.sql`, postgres.js, `Bun.redis`; file syncs are how Bun's disk waits get a function; also CPU per JavaScript function, which the agent cannot name under Bun | heap total only (`[JS heap]`): Bun has no sampling heap profiler, so no stacks |
+| Python | [python.md](python.md) | `asyncpg`, `psycopg` (async), `aiomysql`, `motor`, `redis.asyncio`, `aiohttp`, `httpx` (async), `grpcio` and `grpc.aio` unary calls | with `PRIOBY_MEMORY=1`: bytes allocated in 0.2 s of every 10 s and still alive |
 | Ruby | [ruby.md](ruby.md) | `pg`, `mysql2`, `trilogy`, `redis-client` (redis 5+), `Net::HTTP` | with `PRIOBY_MEMORY=1`: bytes allocated in 0.2 s of every 10 s and still alive |
-| Java | [java.md](java.md) | `HttpClient.send`, `HttpClient.sendAsync` (Java 25+), JDBC (`Statement.execute*`) | allocated bytes |
+| Java | [java.md](java.md) | `HttpClient.send`, `HttpClient.sendAsync`, JDBC (`Statement.execute*`) | allocated bytes |
 | .NET | [dotnet.md](dotnet.md) | not needed: the collector names .NET async waits | allocated bytes |
 
 Go and Rust have no SDK: their memory comes from their own pprof endpoints, which Parca scrapes.
@@ -20,7 +20,7 @@ Go and Rust have no SDK: their memory comes from their own pprof endpoints, whic
 Each SDK prints one line to the app's error output (stderr) when it starts:
 
 ```
-prioby: sdk 1.1.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https; memory: on
+prioby: sdk 1.1.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on
 ```
 
 `hooks` lists the libraries the SDK actually attached to in this process; a library the app does not have is not listed. No line means the SDK was not loaded or `PRIOBY_SDK_ENABLED` is not `1`. `prioby: not started: …` means the SDK hit an error at start and switched itself off; the app runs on unchanged.
@@ -103,4 +103,4 @@ Requests served in 45 s by the same app with the SDK off and on, under the same 
 The Prioby page's **SDK data** lists every app that sends SDK data; open one for its async waits and memory per function, with the call paths ([ui.md](../ui.md)). In **Explore**, pick the profile and filter by label.
 
 
-Profile types: `prioby_async` (`async_wait` nanoseconds and `calls`, per `kind` = `db`, `http` or `grpc`; `db` series from Node, Python, Ruby and Java 25+ also carry `operation`, e.g. `SELECT orders`, `GET`, `orders.find`, at most 50 values per process and then `other`), `prioby_memory` (see the table above) and, with `PRIOBY_COUNT`, `prioby_calls` (`calls` count and `call_time` nanoseconds). Each series has the labels `comm`, `pid`, `container_id`, `sdk_version`, and `service` and `version` when set, like the collector's, so you can select one app or one container, for example `prioby_async:async_wait:nanoseconds:calls:count:delta{service="shop",kind="http"}`. New data shows up a few seconds after each upload.
+Profile types: `prioby_async` (`async_wait` nanoseconds and `calls`, per `kind` = `db`, `http`, `grpc` or `fs` (Node/Bun file syncs); `db` series from Node, Python, Ruby and Java 25+ also carry `operation`, e.g. `SELECT orders`, `GET`, `orders.find`, at most 50 values per process and then `other`), `prioby_memory` (see the table above) and, with `PRIOBY_COUNT`, `prioby_calls` (`calls` count and `call_time` nanoseconds). Each series has the labels `comm`, `pid`, `container_id`, `sdk_version`, and `service` and `version` when set, like the collector's, so you can select one app or one container, for example `prioby_async:async_wait:nanoseconds:calls:count:delta{service="shop",kind="http"}`. New data shows up a few seconds after each upload.

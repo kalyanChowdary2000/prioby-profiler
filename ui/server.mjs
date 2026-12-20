@@ -496,7 +496,7 @@ const api = {
 // code (the app page's top 5, `hot`) its waits, all over the last 5 minutes. Built at most once a minute, in the
 // background after the first scrape: each app costs about 15 Parca queries (20 apps took 12 s in the lab, more than
 // Prometheus' 10 s scrape timeout). Built outside the scrape's request, so a scrape that times out does not cancel it. Numbers older than 5 minutes are not served: the scrape waits, or fails with Parca.
-const KINDS = ["network", "fsync", "db", "http", "grpc", "connect", "dns", "failed", "stream", "lock", "fileio", "runq", "chan", "gc", "in"] // WAITS in order
+const KINDS = ["network", "fsync", "db", "http", "grpc", "fs", "connect", "dns", "failed", "stream", "lock", "fileio", "runq", "chan", "gc", "in"] // WAITS in order
 const metricsCache = { at: 0, text: null, running: null }
 async function metrics() {
   if (Date.now() - metricsCache.at > 60e3)
