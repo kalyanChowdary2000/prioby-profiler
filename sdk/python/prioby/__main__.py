@@ -109,7 +109,8 @@ def _self_check():
                "while time.time() - t < 3: n += 1; on += tracemalloc.is_tracing(); time.sleep(0.005)\nprint(on / n)")
         r = run(app, fake, PRIOBY_SERVER=f"http://127.0.0.1:{hang.getsockname()[1]}", PRIOBY_MEMORY="1")
         hang.close()
-        assert r.returncode == 0 and float(r.stdout) < 0.3, f"tracemalloc on during the upload: {r.stdout} {r.stderr}"
+        # on 0.2 s of each 0.5 s round is 0.4 at most; on for the whole stalled upload (the bug) was about 0.9
+        assert r.returncode == 0 and float(r.stdout) < 0.6, f"tracemalloc on during the upload: {r.stdout} {r.stderr}"
 
         # fork: the child starts its own flush thread and sends; token header and labels on every series
         got, raw = [], []
