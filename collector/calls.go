@@ -31,6 +31,7 @@ type callKey struct{ PID, Fn uint32 }
 // prioby_calls profiles: one frame, named as in -calls (so a stack filter joins them with the
 // agent's CPU profile), labels comm, pid, container_id.
 type callCounter struct {
+	mu    sync.Mutex // scan (its own goroutine) and Close
 	names []string
 	objs  callsObjects
 	links map[string]link.Link // by fileID: one link per real file
@@ -43,13 +44,20 @@ type callCounter struct {
 
 func newCallCounter(names []string) (*callCounter, error) {
 	c := &callCounter{names: names, links: map[string]link.Link{}, seen: map[string]bool{}, last: map[callKey]uint64{}, agg: newAgg("prioby_calls", "calls", "count"), found: make([]bool, len(names))}
-	if err := loadCallsObjects(&c.objs, nil); err != nil {
+	spec, err := loadCalls()
+	if err != nil {
+		return nil, fmt.Errorf("load calls: %w", err)
+	}
+	sizeMaps(spec)
+	if err := spec.LoadAndAssign(&c.objs, nil); err != nil {
 		return nil, fmt.Errorf("load calls: %w", err)
 	}
 	return c, nil
 }
 
 func (c *callCounter) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	var errs []error
 	for _, l := range c.links {
 		errs = append(errs, l.Close())
@@ -73,6 +81,8 @@ func fileID(pid string) string {
 // scan attaches to files not searched yet and detaches from files no process runs any more.
 // Uprobes sit on the file, so one link counts every process that runs it, now and later.
 func (c *callCounter) scan() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	self := strconv.Itoa(os.Getpid())
 	live := map[string]bool{}
 	dirs, _ := filepath.Glob("/proc/[0-9]*")

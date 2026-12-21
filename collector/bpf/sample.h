@@ -50,7 +50,7 @@ static __always_inline __u64 coin_bits(__u32 i)
 }
 
 // Records the ring buffer of net.bpf.c, in.bpf.c or grpc.bpf.c had no room for: the collector sums
-// them per CPU (prioby_ring_lost_total).
+// them per CPU (prioby_ring_lost_total). In the wait probes: waits whose start was gone (waits.h start_gone).
 struct {
   __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
   __uint(max_entries, 1);

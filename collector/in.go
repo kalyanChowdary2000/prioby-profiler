@@ -45,12 +45,13 @@ func newInProbe(onReq func(id uint64, e netEvent)) *inProbe {
 		if err := spec.Variables["own_gap"].Set(ownGap()); err != nil {
 			return nil, err
 		}
+		sizeMaps(spec)
 		var o inObjects
 		if err := spec.LoadAndAssign(&o, loadOpts(ref)); err != nil {
 			return nil, fmt.Errorf("load in: %w", err)
 		}
 		cl := []io.Closer{&o}
-		addLost(o.Lost)
+		ringLost.add(o.Lost)
 		if err := inStream.bind(o.Cfg); err != nil {
 			return cl, fmt.Errorf("in sampling: %w", err)
 		}
@@ -90,13 +91,27 @@ func newInProbe(onReq func(id uint64, e netEvent)) *inProbe {
 		p.reqs = o.Reqs
 		go readRing(rd, 50*time.Millisecond, "in ringbuf", func(b []byte) {
 			var e inHttpReq
-			if binary.Read(bytes.NewReader(b), binary.LittleEndian, &e) == nil {
+			if decodeReq(b, &e) {
 				p.onReq(e.Id, reqEvent(e))
 			}
 		})
 		return cl, nil
 	}
 	return p
+}
+
+// decodeReq reads a record of struct http_req (in.bpf.c) by hand: binary.Read's reflection cost 1.6 µs
+// a request. false: too short.
+func decodeReq(b []byte, r *inHttpReq) bool {
+	const lineAt = 32 // start@0 last@8 id@16 pid@24 port@28 status@30 line@32
+	if len(b) < lineAt+len(r.Line) {
+		return false
+	}
+	le := binary.LittleEndian
+	r.Start, r.Last, r.Id = le.Uint64(b), le.Uint64(b[8:]), le.Uint64(b[16:])
+	r.Pid, r.Port, r.Status = le.Uint32(b[24:]), le.Uint16(b[28:]), le.Uint16(b[30:])
+	copy(r.Line[:], b[lineAt:])
+	return true
 }
 
 // reqEvent: an ended request (in.bpf.c struct http_req) as the duration half of its join.

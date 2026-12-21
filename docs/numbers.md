@@ -9,7 +9,7 @@
 | `prioby_fsync` | collector (`-fsync`) | one `fsync`, `fdatasync` or `msync` | `fsync_wait` (nanoseconds), `calls` (count) |
 | `prioby_lock` | collector (`-lock`) | one futex wait: a thread blocked on a lock, condition variable or semaphore until it is woken (label `lock="futex"`); or one Go `sync.Mutex`/`RWMutex` wait of a goroutine (`lock="go-mutex"`, kernel 6.6+) | `lock_wait` (nanoseconds), `calls` (count) |
 | `prioby_chan` | collector (`-chan`, kernel 6.6+) | one Go channel wait: a goroutine blocked in a send, a receive or a `select` until it can go on | `chan_wait` (nanoseconds), `calls` (count) |
-| `prioby_gc` | collector (`-gc`, kernel 6.6+, Go 1.21+) | one Go GC stop-the-world pause of a process, under the single frame `[GC stop-the-world]` | `gc_pause` (nanoseconds), `pauses` (count) |
+| `prioby_gc` | collector (`-gc`, kernel 6.6+, Go 1.21+) | one Go GC stop-the-world pause of a process, under the single frame `[GC stop-the-world]`. Container runtimes and node agents (containerd and its shims, `dockerd`, `docker-proxy`, `kubelet`, `k3s`, `runc`) are not probed for this or any other Go call or wait | `gc_pause` (nanoseconds), `pauses` (count) |
 | `prioby_fileio` | collector (`-fileio`) | one read or write call on a regular file; label `op` = `read` or `write` | `fileio_wait` (nanoseconds), `calls` (count) |
 | `prioby_in` | collector (`-in`) | one incoming HTTP/1.x request on a server socket, from the read that brought its first bytes to the last write of its response; labels `route`, `status`, `port`, `le` ([below](#what-a-call-is)) | `request_time` (nanoseconds), `requests` (count) |
 | `prioby_runq` | collector (`-runq`) | one wait for a CPU: from when a thread could run until it runs | `runq_wait` (nanoseconds), `calls` (count) |
@@ -28,10 +28,11 @@ Since 2026-12-19. The accuracy tables in the [README](../README.md#compared-with
 
 Prioby times every network round, every `fsync`, every incoming request, every Go call and wait and, with their flags, every lock wait, file read and write and run-queue wait. Every count and every summed time per process, port, kind, route and latency bucket is exact. Its numbers are totals: 1,000 database queries of 30 ms each show as about 30 s, and the `calls` value shows 1,000. Divide the two for the time per call (the compare script does this).
 
-The stacks are sampled, like the Parca agent's CPU samples, so the cost stays bounded however busy the apps are. Each kind of event (network rounds, connects, DNS, incoming requests, lock waits, file I/O, run-queue waits, and each kind of Go call and wait) may walk about 2 stacks per second per CPU; the collector adjusts each kind's rate every second to stay near that. On a quiet host every event still gets its stack.
+The stacks are sampled, like the Parca agent's CPU samples, so the cost stays bounded however busy the apps are. Each kind of event (network rounds, connects, DNS, incoming requests, `fsync` calls, lock waits, file I/O, run-queue waits, and each kind of Go call and wait) may walk about 2 stacks per second per CPU; the collector adjusts each kind's rate every second to stay near that. On a quiet host every event still gets its stack.
 - **Waits and Go calls** are picked in proportion to their length: a wait of at least the current threshold (it moves between about 130 µs and a few seconds; the log line `sampling (shift per stream)` gives it as a power of two in ns) is always walked and is exact under its stack, and a shorter one is walked with a chance of its length over the threshold.
 - **Network rounds and incoming requests** are picked at their start, before their length is known: each process first gets one walk of its own per kind per second (host-wide at most half the kind's budget), so a quiet app keeps its stacks however busy its neighbours are; the others by a coin (one in 2^s; s is in the same log line and in `prioby_sampling_shift`).
 - The time and count of the events not walked are shared out at each flush over the walked events of the same series (process, labels, latency bucket), each in proportion to what it stands for. So a function's share is an estimate on a busy host, with the same totals. A series that had no walked event in that 10-second window keeps its time under one frame, `[not unwound]`.
+- A walked `fsync`, lock, file or run-queue wait whose stack never arrives (the profiler's stack buffer was full in a burst) is counted like one not walked, a window later: the totals stay exact, and `prioby_traces_lost_total` counts them. A network round or request whose stack never arrives is kept the same way (`prioby_net_unjoined_total`, `prioby_in_unjoined_total`).
 
 The stock agent's CPU profile is sampled (19 times a second by default), so small numbers are rough. Its off-CPU profile, if you look at it, records a share of the waits only: at the install's `--off-cpu-threshold=0.1`, Parca's own wait values are about 10% of the real time. Prioby's are the real time.
 
@@ -170,9 +171,9 @@ Raw results: `lab/tool-matrix/results/overhead-2026-12-20T04-30-58-848Z.json` (a
 
 ### Why the numbers are what they are
 
-**Why it is cheap.** The collector times every event in the kernel, which costs well under a microsecond each, but it does not walk a stack for every event. Stacks are walked to a budget: about 2 per second per CPU per kind of event, like the agent's 19 Hz sampling ([exact totals, sampled stacks](#exact-totals-sampled-stacks)). Before 2026-12-19 every event walked its stack, and the cost with every probe on was up to 7% of an app's requests. The rest of that cut: Go's idle futex waits are told apart in the kernel instead of after a stack walk, futex probes sit on the wait functions only (not on every wake), the run-queue probe reads the kernel's own `run_delay` at each switch instead of hooking every wakeup, and the collector reads its ring buffers in batches.
+**Why it is cheap.** The collector times every event in the kernel, which costs well under a microsecond each, but it does not walk a stack for every event. Stacks are walked to a budget: about 2 per second per CPU per kind of event, like the agent's 19 Hz sampling ([exact totals, sampled stacks](#exact-totals-sampled-stacks)). Before 2026-12-19 every event walked its stack, and the cost with every probe on was up to 7% of an app's requests. `fsync` calls kept walking every stack until after v1.1.0 (about 12 µs in the app's thread after each call returned: on a database host doing thousands of commits a second, a real share of each commit); they follow the budget now. The rest of that cut: Go's idle futex waits are told apart in the kernel instead of after a stack walk, futex probes sit on the wait functions only (not on every wake), the run-queue probe reads the kernel's own `run_delay` at each switch instead of hooking every wakeup, and the collector reads its ring buffers in batches.
 
-**Why every probe costs more than the defaults.** The defaults time network rounds and `fsync` calls: tens to thousands a second. The optional probes fire on far more frequent events: every context switch (`-runq`), every futex wait (`-lock`), every `read` and `write` on any file descriptor (`-fileio`), every Go channel and mutex park (`-chan`, `-lock`). Each costs about 0.1 to 0.35 µs ([per call, per probe](#per-call-per-probe)), and sampling cannot remove that part: the event has to be timed to be counted. This is why none of them is on by default.
+**Why every probe costs more than the defaults.** The defaults time network rounds and `fsync` calls: tens to thousands a second on the test apps. Their probes still run on every socket send and receive and every futex wake on the host, which is cheap but not free ([below](#what-the-default-probes-cost-per-event)). The optional probes fire on far more frequent events: every context switch (`-runq`), every futex wait (`-lock`), every `read` and `write` on any file descriptor (`-fileio`), every Go channel and mutex park (`-chan`, `-lock`). Each costs about 0.1 to 0.35 µs ([per call, per probe](#per-call-per-probe)), and sampling cannot remove that part: the event has to be timed to be counted. This is why none of them is on by default.
 
 **Why Python is the one app that shows it.** The Python test app is a threaded server (`ThreadingHTTPServer`, one thread per request); under load its threads hand the interpreter lock (GIL) to each other all the time. Each hand-off is a futex wait and wake, and each request also reads and writes its sockets. So `-lock` and `-fileio` fire many more times per request in Python than in the other three apps. The eBPF run time agrees: 48 ms/s for the Python app with every probe, against 26 to 33 for the others.
 
@@ -184,13 +185,42 @@ Raw results: `lab/tool-matrix/results/overhead-2026-12-20T04-30-58-848Z.json` (a
 
 Measured on Docker Desktop (Linux 7.0, arm64, 15 CPUs) with the live demo running, collector built from this repository. Per call: a benchmark pinned to one CPU, minimum of 5 runs, without and with each flag. Per host: the eBPF programs' own run time (`kernel.bpf_stats_enabled`, which adds clock reads of its own, so these are upper bounds) over 60 s, at two levels of the demo's load.
 
-| Flag | Cost on each call | Stacks walked | On this host |
+The stacks walked and the last column were measured on 2026-12-18, before the walk budget: each of the three now walks about 2 stacks per second per CPU at most ([exact totals, sampled stacks](#exact-totals-sampled-stacks)), and Go's idle futex waits are told apart without a walk. The cost on each call is the probes' own and has not changed.
+
+| Flag | Cost on each call | Stacks walked (2026-12-18) | On this host (2026-12-18) |
 |---|---|---|---|
 | `-lock` | about +0.35 µs per futex wait (a wait and wake round trip between two threads: 1.0 → 1.35 µs) | every wait of 100 µs or longer, about 12 µs each, in the waiting thread as it wakes; 3,100 to 6,700 per second here, almost all idle threads (Go's idle threads above all: walked, then dropped) | 4 to 10% of one CPU |
 | `-fileio` | about +0.27 µs per `read`/`write` call on **any** file descriptor, sockets and pipes included (the return probe fires for all of them): a cached 4 KiB `pread` 0.31 → 0.59 µs, `pwrite` 0.38 → 0.66 µs | reads and writes of 100 µs or longer: 15 to 200 per second here | 0.4 to 1.6% of one CPU |
 | `-runq` | about +0.1 µs per pipe round trip between two threads (two wakeups, two switches: 2.0 → 2.1 µs) | waits of 1 ms or longer: 57 to 550 per second here | about 2% of one CPU at 13,000 wakeups a second |
 
 The collector process itself used 3 to 6% of one CPU with all three on. None of the three is on by default: each costs more than `-fsync` and `-net` on a busy host. Turn one on while you look for a problem.
+
+### What the default probes cost per event
+
+Estimated from the code and from the closest measured probes above; **not measured yet**. `-net` hooks the kernel's TCP and UDP send and receive functions and `futex_wake_mark`, so its programs run on every socket send and receive and every futex wake on the host, by any process, not only on the apps' calls to databases and services. Each program first checks what it already knows (the collector itself, a socket with no round open, a server's socket, a UDP port other than 53, a thread with no round) and leaves after at most one or two map lookups. What remains is the probe's own cost, which sampling cannot remove:
+
+| Event | Probes on it | Cost per event (estimate) |
+|---|---|---|
+| TCP send (`tcp_sendmsg`) | entry | 0.1 to 0.15 µs |
+| TCP receive (`tcp_recvmsg`) | entry and return | 0.25 to 0.3 µs, like `-fileio`'s return probe (+0.27 µs, measured) |
+| UDP send, UDP receive | entry; entry and return | 0.1 µs; 0.25 to 0.3 µs |
+| Futex wake (`futex_wake_mark`, kernel 5.16+) | entry | about 0.1 µs |
+| With `-in`: TCP receive and send again | a second entry and return probe | +0.25 to 0.3 µs a receive, +0.1 µs a send |
+| `-fsync`: one `fsync` | entry and return | under 0.5 µs, plus about 12 µs for the few walked (the budget) |
+
+A request and its reply over TCP cost about 0.4 µs. An app making a few thousand calls a second loses well under 0.1% of a core. A single-threaded server answering 100,000 small requests a second (Redis, memcached) could lose 3 to 6% of its throughput, about twice that with `-in`. The test apps above make a few hundred calls a second and cannot show this; a socket ping-pong pinned to one CPU, with and without `-net`, would measure it.
+
+### Memory of the collector
+
+The collector keeps maps and symbols for every process on the host, like the agent, so its memory grows with what runs there: 232 MiB with the defaults just after a start on the 15-CPU test host; 470 to 540 MiB after 11 hours there with `-fsync -net -in -gc`, before the changes below. These parts grow with the CPU count, all charged to the collector's memory limit (sizes from the code, not re-measured):
+
+- the profiler's stack buffer: 8 stacks a second per CPU at the largest stack size (26 KiB), rounded up to a power of two: 4 MiB at 15 CPUs, 64 MiB at 192 (with `-ruby-cpu`, 19 a second: twice that);
+- the tables of calls in flight (threads inside an `fsync`, a lock wait or a read, open network rounds and requests): 256 entries per CPU each, never fewer than before (16,384; 65,536 for rounds), so a busy big host does not lose calls from them;
+- the per-CPU sums of the waits not walked (`-fsync`, `-lock`, `-fileio`, `-runq`) and of `-calls`: about 4 MiB each at most (16,384 processes up to 16 CPUs, fewer above, never under 4,096).
+
+So each CPU beyond 16 adds about 0.5 MiB. Under a container memory limit (cgroup v2) the collector also holds its Go heap to 3/4 of the limit (unless `GOMEMLIMIT` is set), so it collects garbage harder near the limit instead of being killed.
+
+**Kubernetes API.** The pod list it reads for container labels comes from the API server's cache (`resourceVersion=0`); a container no pod lists (Docker in Docker, a CI job) is asked for again after 15 s, then twice as long each time, up to every 10 minutes, instead of every 15 s.
 
 Measured against the apps' own timers (the demo store's buttons and two small test programs, each run for 30 s with all three flags on):
 

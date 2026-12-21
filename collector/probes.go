@@ -72,38 +72,38 @@ func loadOpts(ref *tracer.CollectTrampolineRef) *ebpf.CollectionOptions {
 	return &ebpf.CollectionOptions{MapReplacements: map[string]*ebpf.Map{"ext_probe_value": ref.CtxMap}}
 }
 
-// fsyncProbe: the stack and duration of every fsync-family call (vfs_fsync_range
-// serves fsync, fdatasync and msync).
-func fsyncProbe() *extProbe {
-	p := &extProbe{meta: typeMeta("fsync_wait")}
-	p.attach = func(ref *tracer.CollectTrampolineRef) ([]io.Closer, error) {
-		spec, err := loadFsync()
-		if err != nil {
-			return nil, err
-		}
-		if err := spec.Variables["self_pid"].Set(uint32(os.Getpid())); err != nil {
-			return nil, err
-		}
-		var o fsyncObjects
-		if err := spec.LoadAndAssign(&o, loadOpts(ref)); err != nil {
-			return nil, fmt.Errorf("load fsync: %w", err)
-		}
-		cl := []io.Closer{&o}
-		if err := ref.InsertInto(o.Progs, 0); err != nil {
-			return cl, err
-		}
-		enter, err := link.Kprobe("vfs_fsync_range", o.FsyncEnter, nil)
-		if err != nil {
-			return cl, err
-		}
-		cl = append(cl, enter)
-		exit, err := kretprobe("vfs_fsync_range", o.FsyncExit)
-		if err != nil {
-			return cl, err
-		}
-		return append(cl, exit), nil
+// inflightMaps: the tables with one entry per thread or socket inside a call (LRU hash maps).
+var inflightMaps = map[string]bool{"fs_start": true, "lk_start": true, "handed": true, "io_start": true, "rsk": true,
+	"rounds": true, "conns": true, "wakes": true, "reqs": true, "firsts": true, "calls": true}
+
+// sizeMaps fits a probe's maps to this host before it loads (every loader calls it, so maps shared
+// between collections stay the same size). In-flight tables grow with the CPUs: before kernel 6.16 an
+// LRU map keeps up to 128 free entries aside per CPU, so a fixed size evicts live entries on a big
+// host long before it is full. Per-CPU maps shrink with the CPUs: their memory is entries x CPUs.
+func sizeMaps(spec *ebpf.CollectionSpec) {
+	cpus, err := ebpf.PossibleCPU()
+	if err != nil {
+		return
 	}
-	return p
+	for name, m := range spec.Maps {
+		switch {
+		case m.Type == ebpf.LRUHash && inflightMaps[name]:
+			m.MaxEntries = inflightEntries(m.MaxEntries, cpus)
+		case m.Type == ebpf.LRUCPUHash:
+			m.MaxEntries = perCPUEntries(m.MaxEntries, m.ValueSize, cpus)
+		}
+	}
+}
+
+// inflightEntries: 256 entries per CPU (twice what the kernel may keep aside), at least n, at most 2^18.
+func inflightEntries(n uint32, cpus int) uint32 {
+	return max(n, min(256*uint32(cpus), 1<<18))
+}
+
+// perCPUEntries: at most n, and about 4 MiB of values in all, but never under 4,096 entries.
+func perCPUEntries(n, valueSize uint32, cpus int) uint32 {
+	per := (valueSize + 7) &^ 7 // the kernel rounds each CPU's value up to 8 bytes
+	return min(n, max(4<<20/(per*uint32(max(cpus, 1))), 4096))
 }
 
 // netProbe: outgoing TCP rounds. The stack side reaches the reporter through the
@@ -129,12 +129,13 @@ func netProbe(onDur func(id uint64, e netEvent), server string) *extProbe {
 		if err := spec.Variables["own_gap"].Set(ownGap()); err != nil {
 			return nil, err
 		}
+		sizeMaps(spec)
 		var o netObjects
 		if err := spec.LoadAndAssign(&o, loadOpts(ref)); err != nil {
 			return nil, fmt.Errorf("load net: %w", err)
 		}
 		cl := []io.Closer{&o}
-		addLost(o.Lost)
+		ringLost.add(o.Lost)
 		go func() { // the server's addresses can change (a container restarted): again every minute, until unloaded
 			for putDests(o.Parca, server) == nil {
 				time.Sleep(time.Minute)
@@ -271,23 +272,29 @@ func putDests(m *ebpf.Map, server string) error {
 	return nil
 }
 
-// lostMaps: the lost counters (bpf/sample.h) of the loaded probes with a ring buffer.
-var lostMaps struct {
+// counterMaps: the lost counters (bpf/sample.h) of the loaded probes, summed over maps and CPUs.
+type counterMaps struct {
 	sync.Mutex
 	l []*ebpf.Map
 }
 
-func addLost(m *ebpf.Map) {
-	lostMaps.Lock()
-	defer lostMaps.Unlock()
-	lostMaps.l = append(lostMaps.l, m)
+// ringLost: events the ring buffers of net, in and grpc had no room for (prioby_ring_lost_total).
+// waitsLost: waits whose start was gone at their return (bpf/waits.h start_gone, prioby_waits_lost_total).
+var ringLost, waitsLost counterMaps
+
+func (c *counterMaps) add(m *ebpf.Map) {
+	if m == nil {
+		return
+	}
+	c.Lock()
+	defer c.Unlock()
+	c.l = append(c.l, m)
 }
 
-// ringLost: the events those ring buffers had no room for, summed over the CPUs.
-func ringLost() (n uint64) {
-	lostMaps.Lock()
-	defer lostMaps.Unlock()
-	for _, m := range lostMaps.l {
+func (c *counterMaps) sum() (n uint64) {
+	c.Lock()
+	defer c.Unlock()
+	for _, m := range c.l {
 		var per []uint64
 		if m.Lookup(uint32(0), &per) == nil {
 			for _, v := range per {

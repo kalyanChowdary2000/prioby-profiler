@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
-	"strings"
+	"strconv"
 	"sync"
 	"time"
 
@@ -112,18 +112,24 @@ type agg struct {
 	opLabel    string // the label of seriesKey.Op: op, or lock (prioby_lock)
 	data       map[seriesKey]map[string]*cell
 	rest       map[seriesKey]*cell // events not unwound, by restKey: exact sums, shared at flush
+	buf        []byte              // the stack key of the event being added (cellOf), reused under mu
 }
 
 func newAgg(name, sampleType, unit string) *agg {
 	return &agg{name: name, sampleType: sampleType, unit: unit, count: "calls", opLabel: "op", data: map[seriesKey]map[string]*cell{}, rest: map[seriesKey]*cell{}}
 }
 
-func stackKey(fs []frame) string {
-	var b strings.Builder
+// appendStackKey appends the key that tells stack fs apart within a series to b. It runs for every
+// stack received, so it formats nothing and allocates only when b must grow.
+func appendStackKey(b []byte, fs []frame) []byte {
 	for _, f := range fs {
-		fmt.Fprintf(&b, "%s|%s|%d|%x|%s;", f.Fn, f.File, f.Line, f.Addr, f.BuildID)
+		b = append(append(b, f.Fn...), '|')
+		b = append(append(b, f.File...), '|')
+		b = append(strconv.AppendInt(b, f.Line, 10), '|')
+		b = append(strconv.AppendUint(b, f.Addr, 16), '|')
+		b = append(append(b, f.BuildID...), ';')
 	}
-	return b.String()
+	return b
 }
 
 func (a *agg) add(k seriesKey, fs []frame, value int64) { a.addN(k, fs, value, 1) }
@@ -132,7 +138,7 @@ func (a *agg) add(k seriesKey, fs []frame, value int64) { a.addN(k, fs, value, 1
 func (a *agg) addN(k seriesKey, fs []frame, value, n int64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	c := cellOf(a.data, k, fs)
+	c := cellOf(a.data, k, fs, &a.buf)
 	c.value += value
 	c.count += n
 }
@@ -142,7 +148,7 @@ func (a *agg) addN(k seriesKey, fs []frame, value, n int64) {
 func (a *agg) addW(k seriesKey, fs []frame, value int64, claimNs, claimN float64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	c := cellOf(a.data, k, fs)
+	c := cellOf(a.data, k, fs, &a.buf)
 	c.value += value
 	c.count++
 	c.claimNs += claimNs
@@ -170,17 +176,18 @@ func restKey(k seriesKey) seriesKey {
 	return k
 }
 
-func cellOf(data map[seriesKey]map[string]*cell, k seriesKey, fs []frame) *cell {
+// cellOf finds or makes the cell of stack fs in series k; buf is scratch for its key (a new cell's key is copied).
+func cellOf(data map[seriesKey]map[string]*cell, k seriesKey, fs []frame, buf *[]byte) *cell {
 	m := data[k]
 	if m == nil {
 		m = map[string]*cell{}
 		data[k] = m
 	}
-	sk := stackKey(fs)
-	c := m[sk]
+	*buf = appendStackKey((*buf)[:0], fs)
+	c := m[string(*buf)] // no copy for a lookup
 	if c == nil {
 		c = &cell{frames: fs}
-		m[sk] = c
+		m[string(*buf)] = c
 	}
 	return c
 }
@@ -188,12 +195,15 @@ func cellOf(data map[seriesKey]map[string]*cell, k seriesKey, fs []frame) *cell 
 // dropFrames marks unwound events that another probe already counts (addW).
 var dropFrames = []frame{{Fn: "[counted elsewhere]"}}
 
+var dropKey = string(appendStackKey(nil, dropFrames))
+
 // notUnwound is the frame of a series' events not unwound when none of its events was.
 var notUnwound = []frame{{Fn: "[not unwound]"}}
 
 // share gives each rest's exact sums to the cells of its series in proportion to their claims, then
 // removes the dropFrames cells with their share. A rest with no claims goes under notUnwound.
 func share(data map[seriesKey]map[string]*cell, rest map[seriesKey]*cell) {
+	var buf []byte
 	by := map[seriesKey][]*cell{}
 	for k, cells := range data {
 		if rk := restKey(k); rest[rk] != nil {
@@ -209,7 +219,7 @@ func share(data map[seriesKey]map[string]*cell, rest map[seriesKey]*cell) {
 		if len(cs) == 0 {
 			k := procs.key(uint32(rk.PID))
 			rk.Comm, rk.Container = k.Comm, k.Container
-			c := cellOf(data, rk, notUnwound)
+			c := cellOf(data, rk, notUnwound, &buf)
 			c.value += r.value
 			c.count += r.count
 			continue
@@ -225,7 +235,7 @@ func share(data map[seriesKey]map[string]*cell, rest map[seriesKey]*cell) {
 		}
 	}
 	for k, cells := range data {
-		delete(cells, stackKey(dropFrames))
+		delete(cells, dropKey)
 		if len(cells) == 0 {
 			delete(data, k)
 		}

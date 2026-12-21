@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Collector overhead:** `fsync` calls are walked to the budget like every other wait (they walked a stack in the app's thread on every call); walked waits whose stack is lost keep their time and are counted (`prioby_traces_lost_total`, `prioby_waits_lost_total`); in-flight tables grow and per-CPU tables shrink with the CPU count, the stack buffer is half as large without `-ruby-cpu`, and the Go heap stays under 3/4 of a container memory limit; stack keys allocate nothing per event; new Go binaries are read off the flush; containerd shims and other runtimes are not probed for Go calls and GC pauses; the Kubernetes pod list is read from the API server's cache and backs off for unknown containers. [numbers](docs/numbers.md#what-the-default-probes-cost-per-event)
+
 ## v1.1.0 — 2026-12-20
 
 - **Install fixes and new install paths.** `deploy/compose.yml`, the Kubernetes manifests, the page and every SDK move to v1.1.0 together (`VERSION`, `scripts/bump-version.sh`); on main, compose.yml ran the v1.0.0 image with flags it does not have. CI now runs the built image with compose.yml's exact command line. New: a Helm chart (`deploy/helm/prioby`, [kubernetes.md](docs/kubernetes.md#helm)), the static collector binaries and a systemd unit in the release assets ([systemd.md](docs/systemd.md)), Prometheus alert rules for the collector (`deploy/prometheus/prioby-alerts.yaml`), and a tested override that puts Parca behind TLS and a bearer token with storage on a volume (`deploy/compose.parca-secure.yml`; new settings `PARCA_SCHEME`, `PARCA_INSECURE`; the agent now sends `PRIOBY_TOKEN` too).

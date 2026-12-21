@@ -169,3 +169,101 @@ func TestAddFastGoIdle(t *testing.T) {
 		t.Errorf("futex: %d ns, %d waits", v, n)
 	}
 }
+
+func TestSettleKey(t *testing.T) {
+	for _, c := range []struct {
+		name               string
+		prev, walked, recv fastVal
+		wantLost, wantPend fastVal
+	}{
+		{"all arrived in their window", fastVal{}, fastVal{3, 300}, fastVal{3, 300}, fastVal{}, fastVal{}},
+		{"late ones arrive in the next window", fastVal{2, 200}, fastVal{1, 50}, fastVal{2, 200}, fastVal{}, fastVal{1, 50}},
+		{"a whole window late: lost", fastVal{2, 200}, fastVal{1, 50}, fastVal{1, 120}, fastVal{1, 80}, fastVal{1, 50}},
+		{"none arrived", fastVal{}, fastVal{4, 400}, fastVal{}, fastVal{}, fastVal{4, 400}},
+	} {
+		lost, pend := settleKey(c.prev, c.walked, c.recv)
+		if lost != c.wantLost || pend != c.wantPend {
+			t.Errorf("%s: lost %+v pending %+v, want %+v %+v", c.name, lost, pend, c.wantLost, c.wantPend)
+		}
+	}
+}
+
+// A picked wait whose stack never comes is counted lost after a whole window, and its time is kept.
+func TestSettleKeepsLostTime(t *testing.T) {
+	w := &waitProbe{agg: newAgg("prioby_fsync", "fsync_wait", "nanoseconds"), recv: map[fastKey]fastVal{}, wlast: map[fastKey]fastVal{}, pend: map[fastKey]fastVal{}}
+	pid := uint32(os.Getpid())
+	k := fastKey{PID: pid}
+	w.walked = nil // received ignores stacks without the walked map (nested PID namespace)
+	w.received(pid, 5e6)
+	if len(w.recv) != 0 {
+		t.Fatal("received without a walked map")
+	}
+	// window 1: 3 walked (3 ms), 1 stack arrived (1 ms); window 2: none walked, none arrived
+	w.recv[k] = fastVal{1, 1e6}
+	w.settle(map[fastKey]fastVal{k: {3, 3e6}})
+	if w.tracesLost.Load() != 0 || w.pend[k] != (fastVal{2, 2e6}) {
+		t.Fatalf("window 1: lost %d pending %+v", w.tracesLost.Load(), w.pend[k])
+	}
+	w.settle(map[fastKey]fastVal{k: {3, 3e6}})
+	if w.tracesLost.Load() != 2 || len(w.pend) != 0 {
+		t.Fatalf("window 2: lost %d pending %+v", w.tracesLost.Load(), w.pend)
+	}
+	if got := sums(w.agg.flush(time.Unix(0, 0), time.Second)); got[notUnwound[0].Fn] != [2]int64{2e6, 2} {
+		t.Fatalf("lost time not kept: %v", got)
+	}
+}
+
+func TestMapSizes(t *testing.T) {
+	for _, c := range []struct {
+		n    uint32
+		cpus int
+		want uint32
+	}{{16384, 16, 16384}, {16384, 192, 49152}, {65536, 192, 65536}, {16384, 4096, 1 << 18}} {
+		if got := inflightEntries(c.n, c.cpus); got != c.want {
+			t.Errorf("inflightEntries(%d, %d) = %d, want %d", c.n, c.cpus, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		n, size uint32
+		cpus    int
+		want    uint32
+	}{{16384, 16, 16, 16384}, {16384, 16, 64, 4096}, {16384, 16, 192, 4096}, {16384, 8, 32, 16384}, {16384, 12, 16, 16384}} {
+		if got := perCPUEntries(c.n, c.size, c.cpus); got != c.want {
+			t.Errorf("perCPUEntries(%d, %d, %d) = %d, want %d", c.n, c.size, c.cpus, got, c.want)
+		}
+	}
+}
+
+func TestInfraExe(t *testing.T) {
+	for p, want := range map[string]bool{"/usr/bin/containerd-shim-runc-v2": true, "/usr/bin/containerd": true, "/usr/bin/dockerd (deleted)": true,
+		"/usr/local/bin/kubelet": true, "/app/server": false, "/usr/bin/containerd-ish-app": false, "/bin/parca": false} {
+		if infraExe(p) != want {
+			t.Errorf("infraExe(%q) = %v", p, !want)
+		}
+	}
+}
+
+func TestCgroupMemoryMax(t *testing.T) {
+	files := map[string]string{"/proc/self/cgroup": "0::/kubepods/pod1/c1\n", "/sys/fs/cgroup/kubepods/pod1/c1/memory.max": "536870912\n"}
+	read := func(f string) ([]byte, error) {
+		if s, ok := files[f]; ok {
+			return []byte(s), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	if n := cgroupMemoryMax(read); n != 512<<20 {
+		t.Errorf("host cgroupfs: %d", n)
+	}
+	files = map[string]string{"/proc/self/cgroup": "0::/\n", "/sys/fs/cgroup/memory.max": "max\n"} // a namespace, no limit
+	if n := cgroupMemoryMax(read); n != 0 {
+		t.Errorf("unlimited: %d", n)
+	}
+	files["/sys/fs/cgroup/memory.max"] = "1073741824"
+	if n := cgroupMemoryMax(read); n != 1<<30 {
+		t.Errorf("namespace: %d", n)
+	}
+	delete(files, "/proc/self/cgroup")
+	if n := cgroupMemoryMax(read); n != 0 {
+		t.Errorf("no cgroup file: %d", n)
+	}
+}

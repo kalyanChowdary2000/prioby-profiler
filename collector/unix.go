@@ -26,6 +26,9 @@ func attachUnix(o *netObjects) []io.Closer {
 	if err == nil {
 		err = spec.Variables["own_gap"].Set(ownGap())
 	}
+	if err == nil {
+		sizeMaps(spec) // as net's, whose maps replace these
+	}
 	var u struct {
 		Send     *ebpf.Program `ebpf:"unix_send_enter"`
 		Recv     *ebpf.Program `ebpf:"unix_recv_enter"`

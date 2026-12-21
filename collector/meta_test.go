@@ -131,3 +131,29 @@ func TestAddLabelsKeepsOwn(t *testing.T) {
 type fakeSource map[string]map[string]string
 
 func (f fakeSource) list(context.Context) (map[string]map[string]string, error) { return f, nil }
+
+// An ID no list has is asked for again after 15 s, then twice as long each time (up to 10 min); new IDs are not held back.
+func TestMetaCacheBackoff(t *testing.T) {
+	src := &countSource{m: map[string]map[string]string{"a": {"container": "x"}}}
+	mc := newMetaCache(src)
+	now := time.Unix(1000, 0)
+	mc.now = func() time.Time { return now }
+	ctx := context.Background()
+	for i := 0; i < 360; i++ { // an hour of 10 s flushes asking for an ID that never comes (it listed 180 times before)
+		mc.labels(ctx, "dind")
+		now = now.Add(10 * time.Second)
+	}
+	asks := src.n
+	if asks > 12 { // after 15 s, 30 s, 1, 2, 4, 8 min, then every 10 min: 11 in the hour
+		t.Fatalf("listed %d times in an hour for one unknown ID", asks)
+	}
+	src.m = map[string]map[string]string{"a": {"container": "x"}, "new": {"container": "y"}} // a pod started: found within 15 s
+	now = now.Add(15 * time.Second)
+	if l := mc.labels(ctx, "new"); l["container"] != "y" || src.n != asks+1 {
+		t.Fatalf("new ID: %v after %d lists", l, src.n)
+	}
+	mc.labels(ctx, "other") // read right after that list and not in it: waits for the next one
+	if _, ok := mc.miss["other"]; !ok {
+		t.Fatal("an ID missing from a fresh list is not held back")
+	}
+}

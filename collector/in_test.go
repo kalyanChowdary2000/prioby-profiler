@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/binary"
 	"fmt"
 	"testing"
 	"time"
@@ -83,5 +85,24 @@ func TestInProfile(t *testing.T) {
 	want := map[string]string{"GET /slow/:id": "prioby_in 2xx 8080 268435456 [410000000 2]", "GET /err": "prioby_in 5xx 8080 1048576 [1000000 1]"}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestDecodeReq(t *testing.T) {
+	b := make([]byte, 160)
+	le := binary.LittleEndian
+	le.PutUint64(b, 100)
+	le.PutUint64(b[8:], 250)
+	le.PutUint64(b[16:], 7<<48|3)
+	le.PutUint32(b[24:], 42)
+	le.PutUint16(b[28:], 8080)
+	le.PutUint16(b[30:], 200)
+	copy(b[32:], "GET /x HTTP/1.1")
+	var got, want inHttpReq
+	if !decodeReq(b, &got) || binary.Read(bytes.NewReader(b), binary.LittleEndian, &want) != nil || got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	if decodeReq(b[:100], &got) {
+		t.Fatal("short record accepted")
 	}
 }
