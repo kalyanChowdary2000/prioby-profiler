@@ -55,15 +55,23 @@ export function groupApps(apps, buckets) {
 
 // ---------- health ----------
 const FRESH = 5 * 60e3 // data newer than this: the part is sending
+// Node names that do not meet, from /api/hosts: the collector writes node=X and the agent node=Y (NODE_NAME set for
+// one of them only), so a host looks like two, each missing a part. null when every collector's node has the agent's data.
+export function nodeMismatch(h) {
+  const agent = new Set(h.nodes.filter((x) => x.agent).map((x) => x.node))
+  const collector = new Set([...h.nodes.filter((x) => x.collector).map((x) => x.node), ...h.collectors.filter((c) => !c.error && c.node).map((c) => c.node)])
+  const a = [...agent].filter((x) => !collector.has(x)), c = [...collector].filter((x) => !agent.has(x))
+  return a.length && c.length ? { agent: a, collector: c, fix: `The collector writes node="${c.join('", "')}" and the agent node="${a.join('", "')}". On one host, give both the same name: NODE_NAME (Compose sets it for both), or the agent's --node.` } : null
+}
 // The health strip from /api/hosts: one line on Parca, the agents and the collectors; state good, warn or bad
 export function healthLine(h, now = Date.now()) {
   if (h.parcaError) return { state: "bad", text: "Parca unreachable" }
   const n = h.nodes.length, fresh = (t) => t > 0 && now - t < FRESH
   if (!n) return { state: "bad", text: "no data in Parca in the last hour" }
   const agents = h.nodes.filter((x) => fresh(x.agent)).length, cols = h.nodes.filter((x) => fresh(x.collector)).length, down = h.collectors.filter((c) => c.error).length
-  const last = Math.max(0, ...h.nodes.flatMap((x) => [x.agent, x.collector]))
-  return { state: !agents ? "bad" : down || agents < n ? "warn" : "good",
-    text: [`${n} host${n === 1 ? "" : "s"}`, `agent sending on ${agents}`, `collector on ${cols}`, ...(down ? [`${down} collector${down === 1 ? "" : "s"} not answering`] : []), `last data ${ago(last, now)}`].join(" · ") }
+  const last = Math.max(0, ...h.nodes.flatMap((x) => [x.agent, x.collector])), differ = nodeMismatch(h)
+  return { state: !agents ? "bad" : down || differ || agents < n ? "warn" : "good",
+    text: [`${n} host${n === 1 ? "" : "s"}`, `agent sending on ${agents}`, `collector on ${cols}`, ...(differ ? ["node names differ"] : []), ...(down ? [`${down} collector${down === 1 ? "" : "s"} not answering`] : []), `last data ${ago(last, now)}`].join(" · ") }
 }
 // Getting started: the steps from install to the first app, each ok (true), a problem (false) or waiting (null), with
 // a fix. hosts: /api/hosts; types: /api/types' list; apps: /api/apps' rows; shown: the rows left after hiding

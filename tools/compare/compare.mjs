@@ -203,8 +203,22 @@ export function parcaClient(server = "http://localhost:7070", token = process.en
       throw new Error(`${path}: ${r.status} ${body.message ?? ""}`)
     } finally { const next = waiting.shift(); if (next) next(); else active-- }
   }
+  // Parca's profile types, kept a minute: the union of its answers (a busy Parca can answer with part of the list), and
+  // an empty or failed answer is not kept. With a list in hand, the refresh runs in the background; fresh: wait for
+  // one (at most every 5 s), for a type not seen yet.
+  const seen = new Map()
+  let typesAt = 0, typesRun = null
+  async function types(fresh = false) {
+    if (Date.now() - typesAt > (fresh ? 5e3 : 60e3)) typesRun ??= get("/profiles/types").then((r) => {
+      for (const t of r?.types ?? []) seen.set(typeQuery(t), t)
+      if (r?.types?.length) typesAt = Date.now()
+    }).finally(() => { typesRun = null })
+    const run = typesRun?.catch((e) => { if (!seen.size) throw e }) // with a list in hand, a failed refresh is tried again at the next call
+    if (fresh || !seen.size) await run
+    return [...seen.values()]
+  }
   return {
-    get,
+    get, types,
     async profile(query, [from, to], opts) {
       const r = await this.pprof(query, [from, to])
       return r ? fnTotals(r, opts) : { total: 0, fns: {} }
@@ -241,7 +255,7 @@ export const CALLS = "prioby_calls:calls:count:calls:count:delta"
 export const WAITS = [ // title, wait type, calls type, extra matcher
   // network: the TCP rounds, Go gRPC calls and Go HTTP requests that got a reply; connects, DNS, failed calls and gRPC
   // stream receives (an idle stream waits as long as it is idle) are their own kinds below
-  ["Waits on the database and other services (network)", "prioby_net:net_wait:nanoseconds:calls:count:delta", "prioby_net:calls:count:calls:count:delta", ',phase="",proto=~"tcp|unix|grpc|http",reply=""'], // the collector puts proto on every call: Parca's regex matchers skip series without the label
+  ["Waits on the database and other services (network)", "prioby_net:net_wait:nanoseconds:calls:count:delta", "prioby_net:calls:count:calls:count:delta", ',phase="",proto=~"^(tcp|unix|grpc|http)$",reply=""'], // anchored: Parca's regular expressions match anywhere in a value (grpc in grpc-stream). The collector puts proto on every call since v1.1.0; Parca's matchers (=~, !~) skip series without the label, so v1.0.0's network data (no proto) is not in this kind
   ["Disk flushes (fsync)", "prioby_fsync:fsync_wait:nanoseconds:calls:count:delta", "prioby_fsync:calls:count:calls:count:delta", ""],
   ["Async database calls (SDK)", "prioby_async:async_wait:nanoseconds:calls:count:delta", "prioby_async:calls:count:calls:count:delta", ',kind="db"'],
   ["Async HTTP calls (SDK)", "prioby_async:async_wait:nanoseconds:calls:count:delta", "prioby_async:calls:count:calls:count:delta", ',kind="http"'],
@@ -269,12 +283,12 @@ export const typeQuery = (t) => `${t.name}:${t.sampleType}:${t.sampleUnit}:${t.p
 // Without CPU profiles for it, only the side's description comes back (no containerIds).
 export async function collect(p, container, version, range, namespace = null) {
   const agentSel = `{container=~"${esc(container)}"${version != null ? `,version="${esc(version)}"` : ""}${namespace ? `,namespace="${esc(namespace)}"` : ""}}`
-  const l = await p.labelValues(CPU + agentSel, range, ["container_id", "version", "container"])
+  const [l, all] = await Promise.all([p.labelValues(CPU + agentSel, range, ["container_id", "version", "container"]), p.types()])
   const side = { from: iso(range[0]), to: iso(range[1]), version: version ?? null, versions: l.version, containers: l.container, containerIds: l.container_id }
   if (!side.containerIds.length) return { side }
   // collector and SDK series carry container_id: select them by the ids the agent saw
   const idSel = (extra = "") => `{container_id=~"${side.containerIds.join("|")}"${extra}}`
-  const all = (await p.get("/profiles/types", {}))?.types ?? [], types = all.filter((t) => t.name === "prioby_memory")
+  const types = all.filter((t) => t.name === "prioby_memory")
   const queries = { cpu: CPU + agentSel, calls: CALLS + idSel(), slow: SLOW + idSel() }
   if (all.some((t) => t.name === "prioby_cpu")) queries.jsCpu = JS_CPU + idSel()
   for (const [title, waitT, callsT, extra] of WAITS) { queries[title] = waitT + idSel(extra); queries[title + " calls"] = callsT + idSel(extra) }

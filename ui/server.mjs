@@ -30,9 +30,20 @@ const PARCA = url(process.env.PARCA || "http://localhost:7070")
 const STATUS = (process.env.PRIOBY_STATUS || "").split(",").map((s) => s.trim()).filter(Boolean)
 const PORT = Number(process.env.PORT || 7171)
 const OFF_CPU = Number(process.env.OFF_CPU || 0.1)
-// the AbortSignal of the request being answered: its Parca queries stop when the browser goes away
+// the request being answered: { signal, memo }. signal: its Parca queries stop when the browser goes away or after
+// DEADLINE; memo: each merge it asks for, so one asked twice in a request (collect() and hotOf() both merge every wait)
+// costs Parca one query
 const request = new AsyncLocalStorage()
-const p = parcaClient(PARCA, undefined, { signal: () => request.getStore() })
+const DEADLINE = 60e3
+// at most 8 queries at a time: Parca serves the page with the same CPU that takes in the data
+const p = parcaClient(PARCA, undefined, { max: 8, signal: () => request.getStore()?.signal })
+const merge = p.pprof
+p.pprof = (query, r) => {
+  const memo = request.getStore()?.memo, k = `${query}\u0000${r[0]}\u0000${r[1]}`
+  if (!memo) return merge(query, r)
+  if (!memo.has(k)) memo.set(k, merge(query, r))
+  return memo.get(k)
+}
 // the page's files, read once: a fixed list, so no path from a request reaches the file system
 const FILES = Object.fromEntries([["index.html", "text/html; charset=utf-8"], ["app.js", "text/javascript"], ["views.js", "text/javascript"]]
   .map(([f, type]) => [f, { type, body: readFileSync(new URL(f, import.meta.url)) }]))
@@ -67,19 +78,15 @@ const range = (q) => {
 // the unit of a type's values: Parca stores a sample count with a period in nanoseconds (the agent's CPU
 // samples) as count × period, so its values are nanoseconds (one CPU sample reads 1e9/19 at the agent's 19 Hz)
 const unitOf = (t) => t.sampleUnit === "count" && t.sampleType === "samples" && t.periodUnit === "nanoseconds" ? "nanoseconds" : t.sampleUnit
-// profile types, cached for a minute
-let typesCache = { at: 0, types: [] }
-async function types() {
-  if (Date.now() - typesCache.at > 60e3) typesCache = { at: Date.now(), types: ((await p.get("/profiles/types", {}))?.types ?? []).map((t) => ({ id: typeQuery(t), unit: unitOf(t), ...t })) }
-  return typesCache.types
-}
+// profile types (kept by the Parca client: a minute, never a failed or partial answer); fresh: ask Parca again
+const types = async (fresh = false) => (await p.types(fresh)).map((t) => ({ id: typeQuery(t), unit: unitOf(t), ...t }))
 // a Parca query from the page: one known profile type and a label selector
 async function expr(q, name = "query", optional = false) {
   const s = q.get(name)
   if (!s && optional) return null
   const m = /^([A-Za-z0-9_:]+)\{([^\n]*)\}$/.exec(s ?? "")
   if (!m || s.length > 8000) throw new Bad(`${name}: want <profile type>{<labels>}`)
-  const t = (await types()).find((x) => x.id === m[1])
+  const t = (await types()).find((x) => x.id === m[1]) ?? (await types(true)).find((x) => x.id === m[1]) // a type new since the last look
   if (!t) throw new Bad(`${name}: unknown profile type ${m[1]}`)
   return { query: s, type: t }
 }
@@ -264,7 +271,7 @@ const api = {
   // disk waits (null when no collector wrote from its hosts in the range: not measured, not none).
   // Each app also gets its activity over the range in BUCKETS slices (spark: cpu, netNs, netCalls, fsyncNs,
   // fsyncCalls), for the sparklines and the peak times, and its memory when an SDK sends it: memBytes, the latest
-  // inuse_space (memKind "live": Node.js, sampled live heap) or window_inuse_space ("window": Python and Ruby with
+  // inuse_space (memKind "live": Node.js, sampled live heap; "heap": Bun, its JS heap's total size) or window_inuse_space ("window": Python and Ruby with
   // PRIOBY_MEMORY=1, the objects allocated during 0.2 s of every 10 s still alive; older SDKs sent it as inuse_space;
   // "go": a Go app's own heap, inuse_space of Parca's scrape of its net/http/pprof with a container label), allocBytes (Java, .NET: bytes allocated over the range), runtime (the
   // SDK's process name: node, python, bun...). dataFrom: the first CPU data in the range (Parca keeps no more).
@@ -273,10 +280,12 @@ const api = {
     const all = await types(), memTypes = all.filter((t) => t.name === "prioby_memory")
     const asyncType = all.find((t) => t.name === "prioby_async" && t.sampleType === "calls"), jsCpuType = all.find((t) => t.id === JS_CPU)
     const goHeapType = all.find((t) => t.name === "memory" && t.sampleType === "inuse_space") // Parca's scrape of a Go app's net/http/pprof
-    const sdkBy = ["container_id", "comm"]
+    // the collector's series by container_id, the one container label it sets itself (container and version come from
+    // the Docker socket or the pod, which a host may not give it), joined to the apps through the agent's ids
+    const sdkBy = ["container_id", "comm"], idBy = ["container_id"]
     const [cpu, net, netCalls, fs, fsCalls, colNodes, sdkCalls, jsCpu, goHeap, ...mem] = await Promise.all([
-      p.series(CPU + "{}", r, [...by, "node", "container_id"], step), p.series(NET[1] + NETSEL, r, by, step), p.series(NET[2] + NETSEL, r, by, step),
-      p.series(FSYNC[1] + "{}", r, by, step), p.series(FSYNC[2] + "{}", r, by, step), p.series(NET[2] + "{}", r, ["node"], step),
+      p.series(CPU + "{}", r, [...by, "node", "container_id"], step), p.series(NET[1] + NETSEL, r, idBy, step), p.series(NET[2] + NETSEL, r, idBy, step),
+      p.series(FSYNC[1] + "{}", r, idBy, step), p.series(FSYNC[2] + "{}", r, idBy, step), p.series(NET[2] + "{}", r, ["node", "container_id"], step),
       asyncType ? p.series(asyncType.id + "{}", r, sdkBy, step) : [],
       jsCpuType ? p.series(jsCpuType.id + "{}", r, [...sdkBy, "sdk_version"], step) : [],
       goHeapType ? p.series(goHeapType.id + "{}", r, ["container", "namespace"], step) : [],
@@ -296,14 +305,14 @@ const api = {
       apps.set(key(s.labels), a)
     }
     for (const [list, field] of [[net, "netNs"], [netCalls, "netCalls"], [fs, "fsyncNs"], [fsCalls, "fsyncCalls"]])
-      for (const s of list) { const a = apps.get(key(s.labels)); if (a) add(a, field, s) }
+      for (const s of list) { const a = byId.get(s.labels.container_id); if (a) add(a, field, s) }
     // inuse_space is a snapshot: take each container's latest one, summed over the app's containers; alloc_space a total
     memTypes.forEach((t, i) => { for (const s of mem[i]) {
       const a = byId.get(s.labels.container_id), lastV = s.points.at(-1)?.[1]
       if (!a || lastV == null) continue
       a.sdk = true; a.runtime ??= s.labels.comm || null
       if (t.delta) a.allocBytes = (a.allocBytes ?? 0) + s.total
-      else { a.memBytes = (a.memBytes ?? 0) + lastV; a.memKind = t.sampleType === "inuse_space" && /^node/.test(s.labels.comm ?? "") ? "live" : "window" }
+      else { a.memBytes = (a.memBytes ?? 0) + lastV; a.memKind = t.sampleType !== "inuse_space" ? "window" : /^node/.test(s.labels.comm ?? "") ? "live" : /^bun/.test(s.labels.comm ?? "") ? "heap" : "window" }
     } })
     // Go's heap: scraped by container label (deploy/parca.yaml), not container id; the latest snapshot, on the
     // container's most recent build only, so builds added up do not count it twice
@@ -313,9 +322,11 @@ const api = {
     }
     // prioby_cpu from the collector's -ruby-cpu (no sdk_version) is not SDK data
     for (const s of [...sdkCalls, ...jsCpu.filter((x) => x.labels.sdk_version)]) { const a = byId.get(s.labels.container_id); if (a && s.total) { a.sdk = true; a.runtime ??= s.labels.comm || null } } // sdk: the app sends SDK data (layer L3)
+    // measured: the collector wrote any call of the app's (DNS and connects too), or wrote from its host
     const measured = new Set(colNodes.map((s) => s.labels.node))
+    for (const s of colNodes) { const a = byId.get(s.labels.container_id); if (a) a.collector = true }
     for (const a of apps.values()) {
-      a.collector = a.netCalls + a.fsyncCalls > 0 || a.nodes.some((n) => measured.has(n))
+      a.collector ||= a.fsyncCalls > 0 || a.nodes.some((n) => measured.has(n))
       if (!a.collector) Object.assign(a, { netNs: null, netCalls: null, fsyncNs: null, fsyncCalls: null })
     }
     const first = Math.min(...cpu.map((s) => s.points[0]?.[0] ?? Infinity))
@@ -467,7 +478,7 @@ const api = {
   // Apps that send SDK data, joined to their container by the container_id the agent saw. jsCpuNs: the Bun SDK's JS CPU.
   async sdk(q) {
     const r = range(q)
-    const types = (await p.get("/profiles/types", {}))?.types ?? []
+    const types = await p.types()
     const by = ["container_id", "service", "sdk_version", "comm", "version"]
     const want = [
       ...types.filter((t) => t.name === "prioby_async").map((t) => [t.sampleType === "calls" ? "calls" : "wait", typeQuery(t)]),
@@ -502,7 +513,7 @@ const api = {
       const [agent, net, fs] = await Promise.all([CPU, NET[2], FSYNC[2]].map((t) => p.series(t + "{}", r, ["node"], "10s")))
       for (const [list, f] of [[agent, "agent"], [net, "collector"], [fs, "collector"]])
         for (const s of list) { const n = s.labels.node ?? ""; nodes[n] ??= { node: n, agent: 0, collector: 0 }; nodes[n][f] = Math.max(nodes[n][f], s.last) }
-    } catch (e) { parcaError = e.message }
+    } catch (e) { parcaError = e.message + (e.cause ? ` (${e.cause.code ?? e.cause.message})` : "") }
     const collectors = []
     for (const entry of STATUS) {
       const i = entry.lastIndexOf(":"), host = entry.slice(0, i), port = entry.slice(i + 1)
@@ -532,9 +543,10 @@ const api = {
 }
 
 // /metrics, for Prometheus alerts: per app (container, version) its network and disk waits, and per function of its own
-// code (the app page's top 5, `hot`) its waits, all over the last 5 minutes. Built at most once a minute, in the
-// background after the first scrape: each app costs about 15 Parca queries (20 apps took 12 s in the lab, more than
-// Prometheus' 10 s scrape timeout). Built outside the scrape's request, so a scrape that times out does not cancel it. Numbers older than 5 minutes are not served: the scrape waits, or fails with Parca.
+// code (the app page's top 5, `hot`) its waits, all over the last 5 minutes. Built only when scraped (not at start: a
+// page with no Prometheus costs Parca nothing), at most once a minute, in the background: each app costs what its app
+// page does (about 40 merges; Parca's merge time grows with the data), 6 apps at a time. A cold build can take longer than Prometheus'
+// 10 s scrape timeout; it runs outside the scrape's request, so it finishes for the next scrape. Numbers older than 5 minutes are not served: the scrape waits, or fails with Parca.
 const KINDS = ["network", "fsync", "db", "http", "grpc", "fs", "connect", "dns", "failed", "stream", "lock", "fileio", "runq", "chan", "gc", "in"] // WAITS in order
 const metricsCache = { at: 0, text: null, running: null }
 async function metrics() {
@@ -549,7 +561,7 @@ async function buildMetrics() {
   const { apps } = await api.apps(new URLSearchParams({ since: "5m" }))
   // shortcut: the 50 apps with the most wait; raise it if one Prometheus watches more apps through one page
   const top = apps.sort((a, b) => b.netNs + b.fsyncNs - a.netNs - a.fsyncNs).slice(0, 50) // null (no collector): 0
-  const hot = await pool(top.map((a) => () => api.app(new URLSearchParams({ container: a.container, version: a.version, namespace: a.namespace, match: "auto", since: "5m" })).then((x) => x.hot, () => [])))
+  const hot = await pool(top.map((a) => () => request.run({ memo: new Map() }, () => api.app(new URLSearchParams({ container: a.container, version: a.version, namespace: a.namespace, match: "auto", since: "5m" }))).then((x) => x.hot, () => [])))
   const lbl = (o) => `{${Object.entries(o).map(([k, v]) => `${k}="${String(v).replace(/[\\"]/g, "\\$&").replace(/\n/g, "\\n")}"`).join(",")}}`
   const m = {
     prioby_app_wait_seconds: ["Seconds the app waited in the last 5 minutes, by kind (network: database and other services; fsync: disk flushes).", []],
@@ -572,14 +584,27 @@ async function buildMetrics() {
   return Object.entries(m).map(([name, [help, rows]]) => `# HELP ${name} ${help}\n# TYPE ${name} gauge\n${rows.map((r) => name + r + "\n").join("")}`).join("")
 }
 
-// The answers of the costliest endpoints, kept 10 s by URL: a reload, Live mode or a second reader costs Parca nothing,
-// and one still running is shared. They run outside the request's signal, so a reader who leaves cancels no one's.
-const CACHED = new Set(["/api/app", "/api/apps", "/api/compare", "/api/sdk"]), answers = new Map()
+// The answers of the costliest endpoints, by URL: one still running is shared by every reader who asks for it (Live
+// mode, a reload, a second reader, however slow Parca is), and kept 10 s after it arrives. They run outside the
+// request's signal, so a reader who leaves cancels no one's; the DEADLINE still holds.
+const CACHED = new Set(["/api/app", "/api/apps", "/api/compare", "/api/sdk", "/api/fnseries", "/api/slow"]), answers = new Map()
 function cached(key, f) {
-  for (const [k, e] of answers) if (Date.now() - e.at > 10e3) answers.delete(k)
+  for (const [k, e] of answers) if (e.done && Date.now() - e.done > 10e3) answers.delete(k)
   let e = answers.get(key)
-  if (!e) { e = { at: Date.now(), p: request.exit(f) }; answers.set(key, e); e.p.catch(() => answers.delete(key)) }
+  if (!e) {
+    e = { done: 0, p: request.run({ signal: AbortSignal.timeout(DEADLINE), memo: new Map() }, f) }
+    answers.set(key, e)
+    e.p.then(() => { e.done = Date.now() }, () => answers.delete(key))
+  }
   return e.p
+}
+// A failed request in words: what is wrong, and what to do
+function failure(e) {
+  if (e instanceof Bad) return [e.code, e.message]
+  if (e?.name === "TimeoutError") return [504, `Parca took longer than ${DEADLINE / 1e3} s to answer: it is busy, or this time range holds a lot of data. Pick a shorter time range, or try again in a minute.`]
+  const c = e?.cause, why = c ? ` (${[c.code, c.message].filter(Boolean).join(": ")})` : ""
+  if (e?.message === "fetch failed") return [502, `Parca at ${PARCA} did not answer${why}. Check that it is running and that PARCA is its address; if it just restarted, try again in a minute.`]
+  return [502, `Parca: ${e?.message}`]
 }
 
 export const server = createServer(async (req, res) => {
@@ -601,11 +626,13 @@ export const server = createServer(async (req, res) => {
   const fn = u.pathname === "/metrics" ? metrics : u.pathname.startsWith("/api/") && Object.hasOwn(api, u.pathname.slice(5)) && api[u.pathname.slice(5)]
   if (!fn) return send(404, "text/plain", "not found")
   try {
-    const out = await (CACHED.has(u.pathname) ? cached(u.pathname + "?" + u.searchParams, () => fn(u.searchParams)) : request.run(ac.signal, () => fn(u.searchParams)))
+    const out = await (CACHED.has(u.pathname) ? cached(u.pathname + "?" + u.searchParams, () => fn(u.searchParams))
+      : request.run({ signal: AbortSignal.any([ac.signal, AbortSignal.timeout(DEADLINE)]), memo: new Map() }, () => fn(u.searchParams)))
     out instanceof Raw ? send(200, out.type, out.body, out.headers) : send(200, "application/json", JSON.stringify(out))
   } catch (e) {
-    err = e instanceof Bad ? e.message : `Parca: ${e.message}`
-    if (!res.destroyed) send(e instanceof Bad ? e.code : 502, "application/json", JSON.stringify({ error: err }))
+    const [status, message] = failure(e)
+    err = message
+    if (!res.destroyed) send(status, "application/json", JSON.stringify({ error: err }))
   }
 })
 
@@ -616,5 +643,4 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const names = [e.UI_USER, ...users().map((u) => u.split(":")[0])].filter(Boolean)
   const login = [names.length && `basic auth for ${names.join(", ")}`, e.UI_TOKEN && "bearer token (UI_TOKEN)"].filter(Boolean).join(" or ")
   server.listen(PORT, () => console.log(`prioby ui on :${PORT}, reading ${PARCA}${STATUS.length ? `, collectors ${STATUS.join(", ")}` : ""}; ${login ? `login: ${login}` : "no login (UI_USER/UI_PASSWORD or UI_TOKEN unset): open to anyone who can reach this port"}`))
-  metrics().catch((e) => console.log(`metrics: first build failed (tried again at the first scrape): ${e.message}`)) // a cold build takes seconds: not in Prometheus' first scrape
 }

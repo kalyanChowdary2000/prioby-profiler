@@ -1,7 +1,7 @@
 // The page's pure logic (ui/views.js), without a browser: node --test ui/views.test.mjs
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { compareRows, dataStart, rangeOf, timeOf, toLocalInput, sortValue, groupApps, healthLine, gettingStarted, compareWindows, compareCommand, chartTable } from "./views.js"
+import { compareRows, dataStart, rangeOf, timeOf, toLocalInput, sortValue, groupApps, healthLine, nodeMismatch, gettingStarted, compareWindows, compareCommand, chartTable } from "./views.js"
 import { WAITS } from "../tools/compare/compare.mjs"
 
 const side = (calls, nsPerCall) => ({ calls, ns: calls * nsPerCall, nsPerCall })
@@ -96,6 +96,12 @@ test("healthLine: Parca, agents and collectors in one line", () => {
   assert.equal(healthLine(h({ parcaError: "ECONNREFUSED" }), now).state, "bad")
   assert.equal(healthLine(h({ collectors: [{ error: "timeout" }] }), now).state, "warn")
   assert.equal(healthLine(h({ nodes: [{ node: "n1", agent: now - 6 * 6e4, collector: 0 }] }), now).state, "bad") // the agent stopped
+  // one host under two names: the collector's NODE_NAME is not the agent's --node
+  const split = h({ nodes: [{ node: "docker-host", agent: 0, collector: now - 8e3 }, { node: "ob-node", agent: now - 8e3, collector: 0 }] })
+  assert.match(healthLine(split, now).text, /node names differ/); assert.equal(healthLine(split, now).state, "warn")
+  assert.deepEqual(nodeMismatch(split), { agent: ["ob-node"], collector: ["docker-host"], fix: nodeMismatch(split).fix }); assert.match(nodeMismatch(split).fix, /NODE_NAME/)
+  assert.equal(nodeMismatch(h()), null)
+  assert.equal(nodeMismatch(h({ nodes: [{ node: "n1", agent: now, collector: 0 }, { node: "n2", agent: now, collector: now }] })), null) // a host with no collector: not a mismatch
 })
 
 test("gettingStarted: what is missing, from the hosts, types and apps", () => {

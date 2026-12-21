@@ -85,7 +85,7 @@ test("collect: a Bun app's JS CPU from the SDK replaces the agent's per function
   ))
   const fake = (types, sdk, ruby = false) => ({
     labelValues: async () => ({ container_id: ["ccc"], version: [], container: ["app"], sdk_version: ruby ? [] : ["0.1.0"] }), // -ruby-cpu series carry no sdk_version
-    get: async () => ({ types: types.map((name) => ({ name })) }),
+    types: async () => types.map((name) => ({ name })),
     profile: async (q) => q.startsWith(JS_CPU) && sdk ? fnTotals(bun) : q.startsWith(CPU) ? { total: 100, fns: { el0_svc: 100 } } : { total: 0, fns: {} },
   })
   const A = await collect(fake(["parca_agent", "prioby_cpu"], true), "^app$", null, [0, 1])
