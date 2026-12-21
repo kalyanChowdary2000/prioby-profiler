@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Node/Bun SDK cost bounded.** Stacks are taken to a budget (about 10 a second per kind and operation; counts and times stay exact, shared out like the collector's), no `AsyncLocalStorage` (it slowed every `await` on Node 20/22), uploads encode one series per event-loop turn with gzip off-thread and send at most 2,000 stacks, and the heap profile (a full GC) is taken at most once a minute, turns itself off when it would pause the app over 250 ms (`PRIOBY_MEMORY=1` keeps it, `0` switches it off); `PRIOBY_SERVER` accepts `host:port` and a trailing `/`; a TLS failure names its cause and `NODE_EXTRA_CA_CERTS`. [node.md](docs/sdk/node.md#cost)
+
 ## v1.1.0 — 2026-12-20
 
 - **Install fixes and new install paths.** `deploy/compose.yml`, the Kubernetes manifests, the page and every SDK move to v1.1.0 together (`VERSION`, `scripts/bump-version.sh`); on main, compose.yml ran the v1.0.0 image with flags it does not have. CI now runs the built image with compose.yml's exact command line. New: a Helm chart (`deploy/helm/prioby`, [kubernetes.md](docs/kubernetes.md#helm)), the static collector binaries and a systemd unit in the release assets ([systemd.md](docs/systemd.md)), Prometheus alert rules for the collector (`deploy/prometheus/prioby-alerts.yaml`), and a tested override that puts Parca behind TLS and a bearer token with storage on a volume (`deploy/compose.parca-secure.yml`; new settings `PARCA_SCHEME`, `PARCA_INSECURE`; the agent now sends `PRIOBY_TOKEN` too).
