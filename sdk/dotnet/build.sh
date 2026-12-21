@@ -39,7 +39,7 @@ EOF
   export PRIOBY_SDK_ENABLED=1 PRIOBY_SERVER=http://127.0.0.1:1 PRIOBY_FLUSH=0.5 &&
   # PRIOBY_SERVER as host:port/ and PRIOBY_FLUSH with a unit; the upload is tried (refused), so JSON works on this runtime
   PRIOBY_SERVER=127.0.0.1:1/ PRIOBY_FLUSH=0.5s PRIOBY_MEMORY=1 DOTNET_STARTUP_HOOKS=/w/build/Prioby.dll dotnet /tmp/app/out/app.dll 2>/tmp/err1 | grep -q "app ok" &&
-  grep -q "^prioby: sdk 1.1.0 on, sending to http://127.0.0.1:1; hooks: none (the collector names .NET waits); memory: on" /tmp/err1 &&
+  grep -q "^prioby: sdk 1.2.0 on, sending to http://127.0.0.1:1; hooks: none (the collector names .NET waits); memory: on" /tmp/err1 &&
   grep -q "^prioby: writeraw: Connection refused" /tmp/err1 && ! grep -q PRIOBY_FLUSH /tmp/err1 &&
   # an unreadable PRIOBY_FLUSH: 10 s, still on; memory off by default
   PRIOBY_FLUSH=x DOTNET_STARTUP_HOOKS=/w/build/Prioby.dll dotnet /tmp/app/out/app.dll 2>/tmp/err1 | grep -q "app ok" &&

@@ -34,7 +34,7 @@ CMD ["java", "-jar", "/app/app.jar"]
 Look for this line in the app's log:
 
 ```
-prioby: sdk 1.1.0 on, sending to http://parca:7070; hooks: HttpClient.send, HttpClient.sendAsync, JDBC; memory: on
+prioby: sdk 1.2.0 on, sending to http://parca:7070; hooks: HttpClient.send, HttpClient.sendAsync, JDBC; memory: on
 ```
 
 The hooks are what this JVM has: Java 17 to 24 show `HttpClient.send, HttpClient.sendAsync, JDBC (reads over 1 ms)`; a runtime without the `java.net.http` or `java.sql` module (some `jlink` images) leaves that part out, and `hooks: none` if it has neither. With `PRIOBY_COUNT` (Java 25+) the hooks end with `, count Repo.save priced`. With `PRIOBY_MEMORY=0` the line ends with `memory: off (PRIOBY_MEMORY=0)`.

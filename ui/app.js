@@ -250,7 +250,7 @@ const fnButton = (fn, query, calls) => `<button type="button" class="fnbtn" data
 // shortcut: by name only; a user's app named like them is hidden too (the checkbox shows it).
 const OWN_STACK = (c) => /parca|prioby/.test(c) && /(^|[-_])(parca|parca-agent|prioby|ui)(-\d+)?$/.test(c)
 // The install commands, as in README.md and docs/how-to-use.md; keep them in step.
-const REL = "https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.1.0"
+const REL = "https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.0"
 const SETUP = {
   docker: { title: "Get started in 3 commands", sub: "One Linux host with Docker. Parca comes with it.", lines: ["mkdir prioby && cd prioby", `for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO ${REL}/$f; done`, "docker compose --profile parca up -d"], foot: "Then open <b>http://localhost:7171</b>. Uninstall: <code>docker compose --profile parca down</code>." },
   parca: { title: "Your own Parca: 3 commands", sub: "Already run a Parca server and parca-agent? Add only Prioby: one agent per host is enough.", lines: ["mkdir prioby && cd prioby", `for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO ${REL}/$f; done`, "PARCA=10.0.0.5:7070 NODE_NAME=$(hostname) docker compose up -d prioby ui"], foot: "Use your Parca's address, and add Prioby's relabel rules to your agent: docs/existing-parca.md. No parca-agent yet? Leave out <code>prioby ui</code> to start one too." },

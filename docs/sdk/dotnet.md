@@ -34,7 +34,7 @@ ENTRYPOINT ["dotnet", "Shop.dll"]
 Look for this line in the app's log:
 
 ```
-prioby: sdk 1.1.0 on, sending to http://parca:7070; hooks: none (the collector names .NET waits); memory: off
+prioby: sdk 1.2.0 on, sending to http://parca:7070; hooks: none (the collector names .NET waits); memory: off
 ```
 
 With neither `PRIOBY_MEMORY=1` nor `PRIOBY_COUNT` set, the SDK has nothing to send: the collector already names .NET waits.

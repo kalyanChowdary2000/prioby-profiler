@@ -56,7 +56,7 @@ spec:
       # limit the critical classes with a ResourceQuota) then start no pods: add a ResourceQuota or your own PriorityClass first
       containers:
         - name: prioby
-          image: ghcr.io/kalyanchowdary2000/prioby:v1.1.0
+          image: ghcr.io/kalyanchowdary2000/prioby:v1.2.0
           # Add -lock, -fileio, -runq, -chan, -gc, -in (lock waits, file reads and writes, CPU run-queue delay, Go channel waits and GC pauses, incoming HTTP requests; v1.1.0 and later)
           # to turn them on; off by default, they cost more (docs/numbers.md#overhead)
           args: ["-server", "http://parca.parca.svc.cluster.local:7070", "-fsync", "-net", "-metrics", ":9464"]

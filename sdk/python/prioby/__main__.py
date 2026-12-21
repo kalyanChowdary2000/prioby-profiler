@@ -95,10 +95,10 @@ def _self_check():
                "assert tracemalloc.is_tracing(), 'app tracemalloc stopped'\nprint('app ok')")
         r = run(app, fake, PRIOBY_SERVER=" 127.0.0.1:1/", PRIOBY_MEMORY="1", PRIOBY_FLUSH="0.5s")  # as the collector's PARCA
         assert r.returncode == 0 and "app ok" in r.stdout, f"app stopped: {r.returncode} {r.stderr}"
-        assert "prioby: sdk 1.1.0 on, sending to http://127.0.0.1:1; hooks: " in r.stderr and "not hooked" in r.stderr, r.stderr
+        assert "prioby: sdk 1.2.0 on, sending to http://127.0.0.1:1; hooks: " in r.stderr and "not hooked" in r.stderr, r.stderr
         assert "; memory: on\n" in r.stderr and "PRIOBY_FLUSH" not in r.stderr, r.stderr
         r = run("import prioby", fake, PRIOBY_FLUSH="x")
-        assert "PRIOBY_FLUSH=x is not seconds between 0 and 86400: using 10\n" in r.stderr and "prioby: sdk 1.1.0 on" in r.stderr, r.stderr
+        assert "PRIOBY_FLUSH=x is not seconds between 0 and 86400: using 10\n" in r.stderr and "prioby: sdk 1.2.0 on" in r.stderr, r.stderr
 
         # memory: tracemalloc is off while an upload waits (a server that accepts and never answers): on 0.2 s per round
         import socket
@@ -136,7 +136,7 @@ def _self_check():
         srv.shutdown()
         assert r.returncode == 0, r.stderr
         child = r.stdout.strip()
-        assert got and all(a == "Bearer t0k" and lab["service"] == "check" and lab["sdk_version"] == "1.1.0" for a, lab in got), got[:2]
+        assert got and all(a == "Bearer t0k" and lab["service"] == "check" and lab["sdk_version"] == "1.2.0" for a, lab in got), got[:2]
         assert child in {lab["pid"] for _, lab in got}, f"forked child {child} sent nothing: {[lab['pid'] for _, lab in got]}"
         assert any(lab["__name__"] == "prioby_memory" and b"window_inuse_space" in prof for lab, prof in raw), "no prioby_memory"
 

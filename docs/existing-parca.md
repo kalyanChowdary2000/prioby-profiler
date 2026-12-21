@@ -45,7 +45,7 @@ docker run -d --name prioby --restart unless-stopped --network prioby \
   -v /sys/fs/cgroup:/sys/fs/cgroup:ro \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -e NODE_NAME=<the agent's --node value> \
-  ghcr.io/kalyanchowdary2000/prioby:v1.1.0 -server http://<parca-host>:7070 -fsync -net -metrics :9464
+  ghcr.io/kalyanchowdary2000/prioby:v1.2.0 -server http://<parca-host>:7070 -fsync -net -metrics :9464
 ```
 
 Use the same `NODE_NAME` as the agent's `--node`, so both write the same `node` label. More on this command: [install](install.md#install-without-compose).
@@ -57,7 +57,7 @@ Kubernetes: the Helm chart, in the namespace of your choice: `helm install priob
 ```sh
 docker run -d --name prioby-ui --restart unless-stopped --network prioby -p 127.0.0.1:7171:7171 \
   -e PARCA=http://<parca-host>:7070 -e PRIOBY_STATUS=prioby:9464 \
-  ghcr.io/kalyanchowdary2000/prioby-ui:v1.1.0
+  ghcr.io/kalyanchowdary2000/prioby-ui:v1.2.0
 ```
 
 Open http://localhost:7171 ([ui.md](ui.md)). Prioby's data appears with the first network or disk activity. If it does not, `docker logs prioby` shows any start-up check that failed, and the page's **Hosts** view shows the collector's status.

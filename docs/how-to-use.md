@@ -76,7 +76,7 @@ The Compose file and its two config files, in one folder (the images are pulled 
 
 ```sh
 mkdir prioby && cd prioby
-for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.1.0/$f; done
+for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.0/$f; done
 
 # try it: also starts a Parca server on this machine
 docker compose --profile parca up -d
@@ -218,7 +218,7 @@ metadata:
     app.kubernetes.io/version: "1.4.2"
 ```
 
-What the collector is allowed to do (`hostPID`, six capabilities, not privileged, read-only cgroup mount): [kubernetes.md](kubernetes.md#what-the-manifest-asks-for) and [SECURITY.md](../SECURITY.md). If your cluster has network policies, allow: collectors, agents and SDK pods to the `parca` Service on 7070; the `prioby-ui` pod to `parca` on 7070 and to the collector pods on 9464.
+What the collector is allowed to do (`hostPID`, seven capabilities with all others dropped, not privileged, read-only cgroup mount): [kubernetes.md](kubernetes.md#what-the-manifest-asks-for) and [SECURITY.md](../SECURITY.md). If your cluster has network policies, allow: collectors, agents and SDK pods to the `parca` Service on 7070; the `prioby-ui` pod to `parca` on 7070 and to the collector pods on 9464.
 
 ## 5. Do you need an SDK?
 
@@ -276,7 +276,7 @@ Forking servers (gunicorn, Puma, Unicorn, PM2 cluster mode), `sitecustomize` for
 **3. Check the app's log** for the start-up line:
 
 ```
-prioby: sdk 1.1.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on
+prioby: sdk 1.2.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on
 ```
 
 `hooks` lists the libraries it attached to in this process. After its first upload (every 10 seconds) the app is on the page's **SDK data** list.
@@ -344,7 +344,7 @@ It exits 1 and names the functions when one got more than 25% worse per call, 2 
 - Upgrade: take the new release's `compose.yml` and run `up -d` ([upgrade.md](upgrade.md)).
 - Something missing: [troubleshooting.md](troubleshooting.md).
 
-**Security in one paragraph**: the collector needs `hostPID` and six capabilities, not privileged mode; it reads the waits of every process on the host and sends function names, file paths and timings; no SQL text, request data, arguments or payloads. Parca and its write endpoint have no login, and the Prioby page has none unless `UI_USER` or `UI_TOKEN` is set: keep them on a private network or behind an authenticating proxy. [SECURITY.md](../SECURITY.md).
+**Security in one paragraph**: the collector needs `hostPID` and seven capabilities (all others dropped), not privileged mode; it reads the waits of every process on the host and sends function names, file paths and timings; no SQL text, request data, arguments or payloads. Parca and its write endpoint have no login, and the Prioby page has none unless `UI_USER` or `UI_TOKEN` is set: keep them on a private network or behind an authenticating proxy. [SECURITY.md](../SECURITY.md).
 
 ## 10. Remove it
 

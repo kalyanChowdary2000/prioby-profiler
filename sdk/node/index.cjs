@@ -10,7 +10,7 @@
 // Under Bun, also prioby_cpu: JS CPU by stack from JSC's sampling profiler (bun:jsc) at 19 Hz, as eBPF cannot name JSC frames.
 // Never stops the app: every failure of the SDK is caught and logged (at most once a minute).
 // shortcut: no gRPC streams, Prisma interactive or batch transactions; PRIOBY_COUNT reaches top-level function declarations only.
-const VERSION = '1.1.0'
+const VERSION = '1.2.0'
 const OPS_MAX = 50 // operation labels per process (cardinality)
 const JSC_US = 52632 // Bun: JSC sampler interval, 19 Hz like Parca's agent
 const STACKS_S = 10 // stacks taken a second per kind and operation (pick()); every call is still timed and counted
@@ -759,7 +759,7 @@ if (require.main === module && process.versions.bun) { // self-check under Bun: 
   fs.rmSync(dir, { recursive: true })
   assert.ok(r.status === 0 && r.stdout.includes('app ok'), `app stopped: ${r.status} ${r.stderr}`)
   assert.ok(r.stdout.includes('unhandled kept'), 'an unhandled fetch rejection was swallowed')
-  assert.match(r.stderr, /^prioby: sdk 1\.1\.0 on, sending to http:\/\/127\.0\.0\.1:1; hooks: fetch, http, https, fs; memory: on$/m)
+  assert.match(r.stderr, /^prioby: sdk 1\.2\.0 on, sending to http:\/\/127\.0\.0\.1:1; hooks: fetch, http, https, fs; memory: on$/m)
   assert.match(r.stderr, /prioby: writeraw: /)
   // PRIOBY_SERVER and fetch's errors as they are logged; PRIOBY_MEMORY=0
   assert.strictEqual(serverUrl(' parca:7070/ '), 'http://parca:7070')
@@ -974,6 +974,7 @@ if (require.main === module && process.versions.bun) { // self-check under Bun: 
   const opLabels = Object.keys(got).filter((k) => k.startsWith('prioby_async db '))
   assert.ok(opLabels.length === OPS_MAX + 1 && got['prioby_async db other'], `operations: ${opLabels.length}`)
   for (const fn of ['priced', 'slowTotal', 'shipQuote']) has('prioby_calls', fn)
-  assert.ok(got.prioby_calls.calls === 6 && got.prioby_calls.value >= 20e6, `prioby_calls: ${got.prioby_calls.calls} calls, ${got.prioby_calls.value} ns`)
+  // >= 19 ms: setTimeout(20) counts from libuv's cached loop time, so by the clock it can end up to 1 ms early (CI: 19.3 ms)
+  assert.ok(got.prioby_calls.calls === 6 && got.prioby_calls.value >= 19e6, `prioby_calls: ${got.prioby_calls.calls} calls, ${got.prioby_calls.value} ns`)
   console.log('self-check ok')
 }

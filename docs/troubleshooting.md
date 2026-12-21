@@ -17,7 +17,7 @@ docker compose -f deploy/compose.yml logs --tail 50 prioby
 | `FAIL  BTF …` | the kernel has no BTF | a kernel built with `CONFIG_DEBUG_INFO_BTF=y` (most distributions since 2021) |
 | `FAIL  tracefs …` | `/sys/kernel/debug` is not mounted into the container | keep the `/sys/kernel/debug` volume of `deploy/compose.yml` |
 | `FAIL  host PID namespace …` | the container has its own PIDs | `pid: host` (Compose), `--pid=host` (docker run), `hostPID: true` (Kubernetes) |
-| `FAIL  CAP_… ` | a capability is missing | the six `cap_add` entries of `deploy/compose.yml` ([SECURITY.md](../SECURITY.md)) |
+| `FAIL  CAP_… ` | a capability is missing | the seven `cap_add` entries of `deploy/compose.yml` ([SECURITY.md](../SECURITY.md)) |
 | `load tracer: … system analysis request was not handled` | the node's PIDs are nested (kind, k3d, minikube with Docker, Docker in Docker) and the collector is v1.0.0 | collector v1.1.0 or later translates them; the stock agent needs `--pid-namespace-translation-mode=auto` ([kubernetes.md](kubernetes.md#kind)) |
 | `flag provided but not defined: -lock` (or `-fileio`, `-runq`, `-in`, `-chan`, `-gc`) | the Compose file is newer than the image it runs (v1.0.0 has none of these flags) | use the Compose file of the same release as the image (`deploy/compose.yml` pins it), or `docker compose pull` |
 | `write: … connection refused` or `no such host` | Parca cannot be reached | check `PARCA`; from the prioby container, the server must be reachable at that address. prioby keeps 5 minutes of data and sends it once Parca is back |
@@ -71,7 +71,7 @@ The log says `calls: no running program has a function "…" yet` when no execut
 
 ## The SDK sends nothing
 
-Each SDK prints one line on start, for example `prioby: sdk 1.1.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on`.
+Each SDK prints one line on start, for example `prioby: sdk 1.2.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on`.
 
 - No line: `PRIOBY_SDK_ENABLED=1` is not set for that process, or the activation line is not in its start command ([docs/sdk/](sdk/README.md)).
 - `prioby: not started: …` or `prioby: <library> not hooked: …`: the SDK skipped itself or a library and the app kept running; the message says why.

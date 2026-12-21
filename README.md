@@ -40,14 +40,14 @@ Languages: Java, .NET, Go, Python, Node.js, Ruby, Rust and C. Bun, and async cal
 
 ## What you need
 
-A Linux server with Docker is enough for a first try. Everything is public: the code on GitHub, the images on ghcr.io and the install files on the v1.1.0 release.
+A Linux server with Docker is enough for a first try. Everything is public: the code on GitHub, the images on ghcr.io and the install files on the v1.2.0 release.
 
 | Item | What is needed |
 | --- | --- |
 | Kernel | Linux 5.10 or newer with BTF, x86_64 or arm64. Ubuntu 22.04 and 24.04 are tested in CI. A Mac with Docker Desktop works for the demo |
 | Where it runs | Docker with Compose (tested); Kubernetes (manifests and a Helm chart, tested in kind, not yet on a production cluster); or a single binary with systemd |
 | Parca | The Compose file can start a Parca server for you, or Prioby sends to one you already run (server v0.30.1 and agent v0.52.1 tested). The Parca agent is required |
-| Privileges | Six Linux capabilities (BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE), the host's process and cgroup view. No `--privileged` |
+| Privileges | Seven Linux capabilities (BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE, DAC_READ_SEARCH), the host's process and cgroup view. No `--privileged` |
 | Network | The collector and agent reach the Parca server on port 7070. The Prioby page listens on port 7171 |
 | Resources per host | Collector: about 1.5% of one CPU and 230 MiB with the default settings. Parca agent: about 7 to 11% of one CPU and 520 to 550 MiB. Measured in our lab on arm64 |
 
@@ -63,7 +63,7 @@ This starts the Parca agent, the Prioby collector, the Prioby page and a Parca s
 
 ```sh
 mkdir prioby && cd prioby
-for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.1.0/$f; done
+for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.0/$f; done
 docker compose --profile parca up -d
 ```
 
@@ -102,14 +102,14 @@ Install Parca and its agent as Parca documents, then Prioby from the release fil
 ```sh
 kubectl apply -f https://github.com/parca-dev/parca/releases/download/v0.30.1/kubernetes-manifest.yaml
 kubectl apply -f https://github.com/parca-dev/parca-agent/releases/download/v0.52.1/kubernetes-manifest.yaml
-R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.1.0
+R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.0
 kubectl apply -f $R/parca-agent-config.yaml
 kubectl -n parca rollout restart daemonset/parca-agent
 kubectl apply -f $R/prioby.yaml -f $R/ui.yaml
 kubectl -n parca port-forward svc/prioby-ui 7171
 ```
 
-If the first command says `namespaces "parca" not found`, run it again. With Helm, `helm install prioby $R/prioby-1.1.0.tgz -n parca` replaces the two `prioby.yaml` and `ui.yaml` files. Kubernetes has been tested in kind, not yet on a production cluster: please tell us how it goes.
+If the first command says `namespaces "parca" not found`, run it again. With Helm, `helm install prioby $R/prioby-1.2.0.tgz -n parca` replaces the two `prioby.yaml` and `ui.yaml` files. Kubernetes has been tested in kind, not yet on a production cluster: please tell us how it goes.
 
 ### Option 5: no Docker (systemd)
 
@@ -117,7 +117,7 @@ A single static binary per host, sending to your Parca server:
 
 ```sh
 A=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-for f in prioby-linux-$A prioby.service SHA256SUMS; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.1.0/$f; done
+for f in prioby-linux-$A prioby.service SHA256SUMS; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.0/$f; done
 sha256sum --ignore-missing -c SHA256SUMS
 sudo install -m 0755 prioby-linux-$A /usr/local/bin/prioby
 sudo install -m 0644 prioby.service /etc/systemd/system/prioby.service
@@ -174,7 +174,7 @@ PRIOBY_SERVICE=checkout                  # how the app is named on the page
 PRIOBY_VERSION=1.4.2                     # the build, to compare before and after
 ```
 
-At start the app prints one line, for example `prioby: sdk 1.1.0 on, sending to http://parca:7070; hooks: pg, fetch, http`. No line means it did not load. If anything fails, the SDK switches itself off and the app runs on unchanged.
+At start the app prints one line, for example `prioby: sdk 1.2.0 on, sending to http://parca:7070; hooks: pg, fetch, http`. No line means it did not load. If anything fails, the SDK switches itself off and the app runs on unchanged.
 
 Cost, measured in our lab as requests served with the SDK off and on: within about 2% for Node, Bun, Java, Ruby and .NET. Python costs about 5% with its default settings; Python's memory option costs much more, which is why it is off unless `PRIOBY_MEMORY=1`. Per language: [SDK guide](https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/docs/sdk/README.md).
 
@@ -197,7 +197,7 @@ It exits 0 when nothing got slower, 1 when a function did, and 2 when it could n
 
 **Cost.** With its default settings, Prioby costs your apps about what the stock Parca agent already costs. In our lab, Go, Node.js, Python and Java apps pinned to one CPU served 1 to 3.5% fewer requests with the agent and Prioby than with no profiler, within the 2 to 5% the same app varies between runs. The collector used 1.5% of one core and 232 MiB; after 20 hours on a busy host, 440 to 550 MiB, so leave room above that in a memory limit. Each wait is timed in the kernel in well under a microsecond; a stack is walked for only about 2 events per second per CPU, and the totals and call counts stay exact. The probes that cost more (locks, file reads and writes, CPU queue) are off by default.
 
-**What it can access.** The collector runs without `--privileged`, with six named capabilities; [SECURITY.md](https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/SECURITY.md) says what each is for. It reads the Docker socket read-only for container names; remove that mount and the names are left out. The stock Parca agent next to it runs privileged, as Parca documents it.
+**What it can access.** The collector runs without `--privileged`, with seven named capabilities and every other one dropped; [SECURITY.md](https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/SECURITY.md) says what each is for. It reads the Docker socket read-only for container names; remove that mount and the names are left out. The stock Parca agent next to it runs privileged, as Parca documents it.
 
 **What leaves the host.** Profiles only, and only to your Parca server: function names, file paths and line numbers, process and container names, destination ports (not addresses) and wait times. No SQL text, parameters, URLs, headers or request bodies. Nothing is sent to us or to any third party.
 

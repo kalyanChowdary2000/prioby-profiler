@@ -70,7 +70,7 @@ On a Linux server with Docker (no build: the images are on ghcr.io, `ghcr.io/kal
 
 ```sh
 mkdir prioby && cd prioby
-for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.1.0/$f; done
+for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.0/$f; done
 
 # try it on one machine (also starts a Parca server to store the data; the Prioby page: http://localhost:7171)
 docker compose --profile parca up -d
@@ -200,7 +200,7 @@ Measured in this repository's lab ([compared with other tools](#compared-with-ot
 - Kernel: Linux ≥ 5.10 with BTF; measured on 7.0 arm64; the probes load in CI on Ubuntu 22.04 and 24.04 kernels, x86_64 and arm64 ([where](support.md#where-it-is-tested)). `prioby -check` reports what a host supports ([support](support.md)).
 - Docker tested. Kubernetes: manifests in `deploy/kubernetes/` (tested in kind) and a Helm chart, not yet run on a real node ([kubernetes](kubernetes.md)). Without Docker: a static binary and a systemd unit ([systemd](systemd.md)).
 - Parca server v0.30.1 and parca-agent v0.52.1 tested. The agent is **required**: it provides CPU profiles and the debuginfo that names native (Rust, C) frames.
-- Privileges: six capabilities, host PID and cgroup namespaces, no `--privileged` ([SECURITY.md](../SECURITY.md)).
+- Privileges: seven capabilities (all others dropped), host PID and cgroup namespaces, no `--privileged` ([SECURITY.md](../SECURITY.md)).
 - Not covered by the collector: async calls in Node and Bun (the function returned before the wait), Bun function names (the `bun` binary has no unwind tables), memory. The opt-in SDKs below cover async calls and memory, and under Bun also CPU per JavaScript function. Per language: [support](support.md). Not covered at all, with what to use instead (Ruby CPU, gRPC/HTTPS servers, Unix-socket databases, Go heap on the page, exceptions): [support](support.md#not-covered).
 
 ## Opt-in SDKs

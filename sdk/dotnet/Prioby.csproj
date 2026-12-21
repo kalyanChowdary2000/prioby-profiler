@@ -9,7 +9,7 @@
     <Authors>Prioby</Authors>
     <RepositoryUrl>https://github.com/kalyanChowdary2000/prioby-profiler</RepositoryUrl>
     <PackageProjectUrl>https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/docs/sdk/dotnet.md</PackageProjectUrl>
-    <Version>1.1.0</Version><!-- also Sdk.Version -->
+    <Version>1.2.0</Version><!-- also Sdk.Version -->
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
   </PropertyGroup>
   <ItemGroup>

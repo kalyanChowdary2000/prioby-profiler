@@ -20,7 +20,7 @@ Go and Rust have no SDK: their memory comes from their own pprof endpoints, whic
 Each SDK prints one line to the app's error output (stderr) when it starts:
 
 ```
-prioby: sdk 1.1.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on
+prioby: sdk 1.2.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on
 ```
 
 `hooks` lists the libraries the SDK actually attached to in this process; a library the app does not have is not listed. No line means the SDK was not loaded or `PRIOBY_SDK_ENABLED` is not `1`. `prioby: not started: …` means the SDK hit an error at start and switched itself off; the app runs on unchanged.

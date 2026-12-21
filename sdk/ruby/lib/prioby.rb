@@ -22,7 +22,7 @@ require "set"
 require "zlib"
 
 module Prioby
-  VERSION = "1.1.0"
+  VERSION = "1.2.0"
   TRACE_S = 0.2 # allocation tracing on for this long per flush interval
   EXIT_TIMEOUT_S = 2 # the last upload at exit: a finished program waits at most this long per network step
   OPS_MAX = 50 # operation labels: the first 50 get their own, later ones are "other" (cardinality)
