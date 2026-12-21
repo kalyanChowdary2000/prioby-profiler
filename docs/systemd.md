@@ -32,7 +32,7 @@ In `/etc/default/prioby` (then `sudo systemctl restart prioby`):
 | `NODE_NAME` | the host name | `node` label; use the agent's `--node` value |
 | `SSL_CERT_FILE` | the system's CAs | your CA for an `https://` Parca |
 
-The unit always passes `-fsync -net -metrics 127.0.0.1:9464`: `/metrics` and `/status` answer on this host only.
+The unit always passes `-fsync -net -metrics 127.0.0.1:9464`: `/metrics` and `/status` answer on this host only. To let the Prioby page or Prometheus read them, set `PRIOBY_FLAGS="-metrics <this host's private address>:9464"` (the last `-metrics` wins) and add `<address>:9464` to the page's `PRIOBY_STATUS` (comma-separated).
 
 ## Check
 

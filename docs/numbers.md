@@ -158,6 +158,8 @@ What the profilers used, in % of one core (`docker stats` every 5 s during the l
 
 The collector's highest values are in the first 5-second sample after each start (it reads every process's binaries and maps once). Under the steady load it stays at a few percent.
 
+These are 30-second runs. Running for days uses more memory: the lab collector (`-fsync -net -in -gc`, about 37 containers, many short-lived processes and Go builds) used 440 to 550 MiB after 20 hours, still rising while containers and builds started. It evicts the data of processes and binaries that are gone, so this is not shown to be a leak, but it was not watched long enough to see where it levels off. Leave room above that in memory limits. The Parca server peaks far higher than the table's 1.7 GiB while the page queries it ([install](install.md#parcas-memory-and-retention)).
+
 The eBPF programs' own run time across the host (`kernel.bpf_stats_enabled`, the same load, 20 s; measured 2026-12-19, not repeated on 2026-12-20):
 
 | | Python app under load | Go app | Node.js app | Java app |

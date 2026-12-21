@@ -14,7 +14,7 @@
 | `CAP_DAC_READ_SEARCH` | Read other users' binaries and libraries, to name their frames. The container installs drop every other capability (`cap_drop: [ALL]`, `drop: [ALL]`) |
 | `pid: host` | See every process on the host |
 | `cgroup: host` | Read container IDs from `/proc/<pid>/cgroup` |
-| `/sys/kernel/debug` | tracefs: the `sched_process_free` tracepoint, and with `-lock`, `-fileio` or `-in` it writes return probes to `kprobe_events` (a host's LSM profile can block that write: the collector then exits with `probe ... failed`) |
+| `/sys/kernel/debug` | tracefs: the `sched_process_free` tracepoint, and with `-lock`, `-fileio` or `-in` it writes return probes to `kprobe_events` (a host's LSM profile can block that write: that probe is then skipped, `probe ...: skipped: ...`, and the others run) |
 | `/sys/fs/cgroup` (read-only) | Container IDs |
 | `/var/run/docker.sock` (read-only mount, optional) | Container names and the `version` label (`GET /containers/json` only). The Docker API is root-equivalent whatever the mount mode; leave the mount out and these labels are left out. On Kubernetes, the API with read-only access to pods instead (`deploy/kubernetes/prioby.yaml`) |
 
@@ -29,9 +29,9 @@ The one-command install (`deploy/compose.yml`) also runs the stock `parca-agent`
 Profiles only, to the Parca server given by `-server` (the SDKs: `PRIOBY_SERVER`), over HTTP or HTTPS: `POST /api/profiles/writeraw`. Nothing else leaves the host, and nothing goes anywhere but that server. What a reviewer should know is in them:
 
 - **Stacks:** function names, source file paths and line numbers of your processes (also the kernel's function names). The SDKs' JavaScript stacks (Bun) carry each function's file URL (`file:///app/src/orders.js`).
-- **Labels on every collector series:** `comm` (process name), `pid`, `node`, `container_id`; with container labels on, `container` and `version` (Kubernetes: also `namespace`, `pod`).
+- **Labels on every collector series:** `comm` (process name), `pid`, `node`, `container_id`, `prioby_version`; with container labels on, `container` and `version` (Kubernetes: also `namespace`, `pod`, `container_image`, the node's `region` and `zone`, and **every label of the pod**, named like Prometheus' labelmap, less the per-pod ones the agent drops: `pod_template_hash`, `controller_revision_hash` and the like).
 - **Network waits** (`-net`): `dport` (the destination port, not the address), `proto` (tcp, udp, grpc, grpc-stream, http), `reply` (none, closed, reset, refused, timeout, error), `phase=connect`, and the latency bucket `le`. The slowest calls (`prioby_slow`) add each call's `start` and `duration`.
-- **Incoming requests** (`-in`, off by default): `route`, made from the HTTP request line: the method and the path, with the query string dropped and numbers, UUIDs and long hex segments replaced by `:id` (`GET /orders/:id`), cut at 128 bytes, at most 100 routes per process; `status` (the status class) and the listening `port`. **A path segment that is not an id (a user name, an email in a path) is sent as it is.**
+- **Incoming requests** (`-in`, off by default): `route`, made from the HTTP request line: the method and the path, with the query string dropped and numbers, UUIDs and long hex segments replaced by `:id` (`GET /orders/:id`), cut at 128 bytes, at most 100 routes per process; `status` (the status class) and the listening `port`. Email addresses, JWTs and long tokens become `:id` too. **Any other path segment (a user name, a slug) is sent as it is.**
 - **Other optional kinds:** `-lock`: `lock` (futex, go-mutex); `-fileio`: `op` (read, write). No file names.
 - **SDKs:** `service`, `sdk_version`, `kind` (db, http, grpc) and, for database calls, `operation`: the statement's first word and table (`SELECT orders`), at most a bounded number per process (later ones are `other`). No SQL text, parameters, URLs, headers or bodies.
 
