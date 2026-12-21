@@ -179,19 +179,19 @@ Parca v0.30.1 has no login: anyone who reaches its port can read every profile a
 
 - **This machine only.** The `--profile parca` server listens on `127.0.0.1` (`PARCA_BIND`); the agent, the collector and the page reach it over the Compose network. From another computer: `ssh -L 7070:localhost:7070 <server>`.
 - **A private network.** Allow its port (7070, HTTP and gRPC on one port) only from the hosts that run the agent and the collector, and from the Prioby page, with your firewall or security groups. On Kubernetes, a NetworkPolicy ([kubernetes.md](kubernetes.md#protect-parca)).
-- **A reverse proxy that checks a token, with TLS**, in front of Parca. `deploy/compose.parca-secure.yml` does this with Caddy on the host that runs the `--profile parca` server, and keeps Parca's data on a volume. In the folder with the downloaded files, fetch its two files and leave out `deploy/`:
+- **A reverse proxy that checks a token, with TLS**, in front of Parca. `deploy/compose.parca-secure.yml` does this with Caddy on the host that runs the `--profile parca` server, and keeps Parca's data on a volume. In the folder with the downloaded files, fetch its two files:
 
   ```sh
-  for f in compose.parca-secure.yml parca-proxy.Caddyfile; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.1.0/$f; done
+  for f in compose.parca-secure.yml parca-proxy.Caddyfile; do curl -fsSLO https://raw.githubusercontent.com/kalyanChowdary2000/prioby-profiler/v1.1.0/deploy/$f; done
 
   PARCA_TOKEN=<a long random token> PROXY_NAME=<this host's DNS name or IP> \
-    docker compose -f deploy/compose.yml -f deploy/compose.parca-secure.yml --profile parca up -d
+    docker compose -f compose.yml -f compose.parca-secure.yml --profile parca up -d
   ```
 
   Parca's own port is then not published; this host's agent, collector and page reach it on the Compose network. Other hosts send to `https://PROXY_NAME:7443` with the token:
 
   ```sh
-  PARCA_SCHEME=https PARCA=<PROXY_NAME>:7443 PARCA_INSECURE=false PRIOBY_TOKEN=<the token> docker compose -f deploy/compose.yml up -d
+  PARCA_SCHEME=https PARCA=<PROXY_NAME>:7443 PARCA_INSECURE=false PRIOBY_TOKEN=<the token> docker compose up -d
   ```
 
   `PRIOBY_TOKEN` goes to the collector, the page and the agent (as `PARCA_BEARER_TOKEN`); `compare.mjs` reads it too. The agent's gRPC passes through the same port. TLS: by default Caddy's own CA (`PROXY_TLS=internal`), which senders do not trust yet: copy its root (`docker compose ... cp proxy:/data/caddy/pki/authorities/local/root.crt .`) and give it to the collector and page with `SSL_CERT_FILE`, and set `PARCA_SKIP_VERIFY=true` for the agent. For several hosts, use a certificate they trust: mount it and set `PROXY_TLS="/certs/cert.pem /certs/key.pem"`.
