@@ -42,7 +42,7 @@ if (process.versions.bun && (process.env.PRIOBY_SDK_ENABLED === '1' || jscSampli
 function start() {
   const gzip = require('node:util').promisify(require('node:zlib').gzip) // on the thread pool, not the app's thread
   const server = serverUrl(process.env.PRIOBY_SERVER || 'http://parca:7070')
-  const flushS = Number(process.env.PRIOBY_FLUSH || 10) // NaN, 0, below 0 or above 24.8 days: setInterval fires every 1 ms
+  const flushS = Number(String(process.env.PRIOBY_FLUSH || 10).trim().replace(/s$/, '')) // 10 or 10s, like the other SDKs // NaN, 0, below 0 or above 24.8 days: setInterval fires every 1 ms
   const flushMs = flushS > 0 && flushS <= 86400 ? 1000 * flushS : (console.error(`prioby: PRIOBY_FLUSH=${process.env.PRIOBY_FLUSH} is not seconds between 0 and 86400: using 10`), 10000)
   const headers = { 'content-type': 'application/json' }
   if (process.env.PRIOBY_TOKEN) headers.authorization = `Bearer ${process.env.PRIOBY_TOKEN}`

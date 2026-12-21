@@ -246,7 +246,7 @@ The cost, measured with the same load with the SDK off and on: within ±2.3% of 
 
 ## 6. Add an SDK to your app
 
-Each SDK is off unless `PRIOBY_SDK_ENABLED=1`, and never stops your app: if it cannot start, it prints one line and the app runs on. The SDKs carry the release's version; until a registry shows the package, copy them from this repository ([docs/sdk/](sdk/README.md)).
+Each SDK is off unless `PRIOBY_SDK_ENABLED=1`, and never stops your app: if it cannot start, it prints one line and the app runs on. The one exception is a start line that points to a file the image does not have (the runtime itself refuses to start), so copy the SDK into the image next to the line that loads it. The SDKs carry the release's version; until a registry shows the package, copy them from this repository ([docs/sdk/](sdk/README.md)).
 
 ### Three steps
 
