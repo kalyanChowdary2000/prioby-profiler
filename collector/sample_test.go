@@ -167,3 +167,23 @@ func TestSlowestOff(t *testing.T) {
 		t.Fatalf("got %v", out)
 	}
 }
+
+// The stack key keeps the old text form, and adding to an existing stack allocates nothing.
+func TestStackKey(t *testing.T) {
+	fs := []frame{{Fn: "main.save", File: "main.go", Line: 42}, {Addr: 0x1f2e, BuildID: "abc"}}
+	if got := string(appendStackKey(nil, fs)); got != "main.save|main.go|42|0|;||0|1f2e|abc;" {
+		t.Fatalf("key %q", got)
+	}
+	if string(appendStackKey(nil, fs[:1])) == string(appendStackKey(nil, []frame{{Fn: "main.save", File: "main.go", Line: 4}})) {
+		t.Fatal("different lines, same key")
+	}
+	a := newAgg("prioby_lock", "lock_wait", "nanoseconds")
+	k := seriesKey{Comm: "app", PID: 1}
+	a.addW(k, fs, 1, 0, 0)
+	if n := testing.AllocsPerRun(100, func() { a.addW(k, fs, 1, 0, 0) }); n != 0 {
+		t.Errorf("%v allocations per event on a known stack", n)
+	}
+	if got := sums(a.flush(time.Unix(0, 0), time.Second)); got["main.save"] != [2]int64{102, 102} { // AllocsPerRun runs it once more to warm up
+		t.Fatalf("sums %v", got)
+	}
+}

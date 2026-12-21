@@ -11,7 +11,8 @@ import (
 // ReportTraceEvent sends each trace to its kind's aggregate by sample type, with the value, op and process labels.
 func TestReportTraceEventDispatch(t *testing.T) {
 	fio := &waitProbe{agg: newAgg("prioby_fileio", "fileio_wait", "nanoseconds"), ops: []string{"read", "write"}, st: fileioStream}
-	r := &traceReporter{fs: newAgg("prioby_fsync", "fsync_wait", "nanoseconds"), fr: newFrameStats(), waits: map[string]*waitProbe{"fileio_wait": fio}}
+	fs := &waitProbe{agg: newAgg("prioby_fsync", "fsync_wait", "nanoseconds"), st: fsyncStream}
+	r := &traceReporter{fr: newFrameStats(), waits: map[string]*waitProbe{"fileio_wait": fio, "fsync_wait": fs}}
 	var tr libpf.Trace
 	tr.Frames.Append(&libpf.Frame{FunctionName: libpf.Intern("main.save")})
 	meta := func(typ string, vs ...uint64) *samples.TraceEventMeta {
@@ -19,7 +20,7 @@ func TestReportTraceEventDispatch(t *testing.T) {
 			ProfileType: &samples.TypeMetadata{SampleTypes: []samples.SampleType{{Type: typ}}}, ContextValues: vs}
 	}
 	for _, m := range []*samples.TraceEventMeta{
-		meta("fsync_wait", 5e6),
+		meta("fsync_wait", 24<<57|5_000_000), // e 24: a wait under 2^24 ns picked by the budget
 		meta("fileio_wait", 1<<63|3_000_000), // op bit set: a write
 		meta("cpu", 1),                       // not ours: ignored
 		meta("fsync_wait"),                   // no value: ignored
@@ -36,7 +37,7 @@ func TestReportTraceEventDispatch(t *testing.T) {
 		name, op  string
 		ns, count int64
 	}{
-		{r.fs.flush(time.Unix(0, 0), time.Second), "prioby_fsync", "", 5e6, 1},
+		{fs.flush(time.Unix(0, 0), time.Second), "prioby_fsync", "", 5e6, 1},
 		{fio.flush(time.Unix(0, 0), time.Second), "prioby_fileio", "write", 3e6, 1},
 	} {
 		if len(c.out) != 1 {

@@ -103,8 +103,10 @@ int BPF_KRETPROBE(futex_exit, long ret)
   __u64 pt   = bpf_get_current_pid_tgid();
   __u32 tid  = (__u32)pt;
   __u64 *beg = bpf_map_lookup_elem(&lk_start, &tid);
-  if (!beg)
+  if (!beg) {
+    start_gone(pt >> 32);
     return 0;
+  }
   __u64 dur = bpf_ktime_get_ns() - *beg;
   bpf_map_delete_elem(&lk_start, &tid);
   if (bpf_map_lookup_elem(&handed, &tid)) {

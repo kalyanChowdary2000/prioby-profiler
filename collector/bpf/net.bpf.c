@@ -371,9 +371,11 @@ struct futex_q___task {
 SEC("kprobe/futex_wake_mark") // kernel 5.16+
 int BPF_KPROBE(wake_enter, void *wake_q, struct futex_q___task *q)
 {
-  __u64 pt               = bpf_get_current_pid_tgid();
+  __u64 pt = bpf_get_current_pid_tgid();
+  if (pt >> 32 == self_pid) // what is known first, before any read (this fires on every futex wake on the host)
+    return 0;
   struct task_struct *t = BPF_CORE_READ(q, task);
-  if (pt >> 32 == self_pid || BPF_CORE_READ(t, tgid) != pt >> 32)
+  if (BPF_CORE_READ(t, tgid) != pt >> 32)
     return 0;
   struct comm c = {};
   BPF_CORE_READ_STR_INTO(&c.c, t, comm);

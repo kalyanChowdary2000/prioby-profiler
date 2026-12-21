@@ -13,7 +13,9 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -28,9 +30,9 @@ import (
 )
 
 type traceReporter struct {
-	fs, net          *agg
+	net              *agg
 	slow             *slowest
-	waits            map[string]*waitProbe // prioby_lock, prioby_fileio, prioby_runq by sample type; set before tracing starts
+	waits            map[string]*waitProbe // prioby_fsync, prioby_lock, prioby_fileio, prioby_runq by sample type; set before tracing starts
 	j                *joiner
 	fr               *frameStats
 	traces           atomic.Uint64
@@ -149,9 +151,6 @@ func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMe
 		r.fr.count(f.Type.String(), f.FunctionName.String())
 	}
 	switch m.ProfileType.SampleTypes[0].Type {
-	case "fsync_wait":
-		r.traces.Add(1)
-		r.fs.add(k, toFrames(t), int64(m.ContextValues[0]))
 	case "net_wait":
 		r.traces.Add(1)
 		if id := m.ContextValues[0]; id&wakerBit != 0 {
@@ -169,6 +168,7 @@ func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMe
 		if w := r.waits[m.ProfileType.SampleTypes[0].Type]; w != nil {
 			r.traces.Add(1)
 			w.st.seen()
+			w.received(uint32(m.PID), m.ContextValues[0])
 			v, e, op := w.value(m.ContextValues[0])
 			k.Op = op
 			fs := toFrames(t)
@@ -193,6 +193,41 @@ func hasRuby(t *libpf.Trace) bool {
 		}
 	}
 	return false
+}
+
+// setMemoryLimit: under a container memory limit (cgroup v2), the Go heap is held to 3/4 of it, so the
+// garbage collector works harder near the limit instead of the collector being killed; the rest is for
+// the eBPF maps and ring buffers, charged to the same limit. GOMEMLIMIT, if set, wins.
+func setMemoryLimit() {
+	if os.Getenv("GOMEMLIMIT") != "" {
+		return
+	}
+	if n := cgroupMemoryMax(os.ReadFile); n > 0 {
+		debug.SetMemoryLimit(n / 4 * 3)
+		logf("memory: Go heap held to %d MiB (3/4 of the container's limit)", n/4*3>>20)
+	}
+}
+
+// cgroupMemoryMax: this process's cgroup v2 memory.max in bytes; 0 if none (unlimited, cgroup v1, not readable).
+func cgroupMemoryMax(read func(string) ([]byte, error)) int64 {
+	b, err := read("/proc/self/cgroup")
+	if err != nil {
+		return 0
+	}
+	var path string
+	for _, l := range strings.Split(string(b), "\n") {
+		if p, ok := strings.CutPrefix(l, "0::"); ok {
+			path = p
+		}
+	}
+	// the cgroup's own directory when /sys/fs/cgroup is the host's; its root inside a cgroup namespace
+	for _, f := range []string{"/sys/fs/cgroup" + strings.TrimSuffix(path, "/") + "/memory.max", "/sys/fs/cgroup/memory.max"} {
+		if b, err := read(f); err == nil {
+			n, _ := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64) // "max": 0
+			return n
+		}
+	}
+	return 0
 }
 
 type noExec struct{}
@@ -366,10 +401,11 @@ func run() int {
 	}
 	logf("prioby %s: node %q, container labels %s", version, *node, how)
 
-	r := &traceReporter{fs: newAgg("prioby_fsync", "fsync_wait", "nanoseconds"), net: newAgg("prioby_net", "net_wait", "nanoseconds"), slow: newSlowest(*slowN), j: newJoiner(), fr: newFrameStats(), waits: map[string]*waitProbe{}, in: newAgg("prioby_in", "request_time", "nanoseconds"), inj: newJoiner(), routes: newRoutes()}
+	r := &traceReporter{net: newAgg("prioby_net", "net_wait", "nanoseconds"), slow: newSlowest(*slowN), j: newJoiner(), fr: newFrameStats(), waits: map[string]*waitProbe{}, in: newAgg("prioby_in", "request_time", "nanoseconds"), inj: newJoiner(), routes: newRoutes()}
 	r.in.count = "requests"
 	m := &metrics{traces: r.traces.Load, unjoined: r.j.unjoined, inUnjoined: r.inj.unjoined, missed: r.missed.Load, node: *node, checks: cs}
 
+	setMemoryLimit()
 	times.StartRealtimeSync(ctx, 3*time.Minute)
 	interp := interpreterconfig.AllInterpreters() // Go is symbolized in-process from gopclntab
 	interp.CUDA.Disabled = true
@@ -379,12 +415,16 @@ func run() int {
 	if h.pidNested {
 		pidns = tracer.PIDNamespaceTranslationModeAuto // the same as parca-agent --pid-namespace-translation-mode=auto
 	}
+	hz := 8 // sizes the tracer's stack ring (hz x CPUs x the largest trace): the budgeted walks need far less than 19 a second
+	if *doRubyCPU {
+		hz = cpuHz // perf sampling is attached only with -ruby-cpu
+	}
 	trc, err := tracer.NewTracer(ctx, &tracer.Config{
 		ExecutableReporter:          noExec{},
 		TraceReporter:               r,
 		InterpretersConfig:          interp,
 		Intervals:                   times.New(5*time.Second, 5*time.Second, time.Minute),
-		SamplesPerSecond:            cpuHz, // perf sampling is attached only with -ruby-cpu
+		SamplesPerSecond:            hz,
 		FilterErrorFrames:           true,
 		FilterIdleFrames:            true,
 		KernelVersionCheck:          true,
@@ -411,13 +451,13 @@ func run() int {
 		m.checks = append(m.checks, check{name: name, detail: err.Error()})
 	}
 	var probes []*extProbe
-	if *doFsync {
-		probes = append(probes, fsyncProbe())
-	}
 	if *doNet {
 		probes = append(probes, netProbe(r.onDur, *server))
 	}
 	var waits []*waitProbe
+	if *doFsync {
+		waits = append(waits, fsyncProbe())
+	}
 	if *doLock {
 		waits = append(waits, lockProbe())
 	}
@@ -524,7 +564,7 @@ func run() int {
 			gp = nil
 		} else {
 			defer gp.Close()
-			gp.scan()
+			gp.scan() // the first scan before tracing; later ones on their own goroutine (below)
 			r.gp = gp // before the trace loop below, which completes the rounds
 		}
 	}
@@ -544,10 +584,13 @@ func run() int {
 	}
 	if *metricsAddr != "" {
 		m.lock = r.waits["lock_wait"] // after the probes: a skipped one is gone from r.waits
-		m.serve(*metricsAddr)         // after the probes: m.checks is final
+		m.waits = waits
+		m.serve(*metricsAddr) // after the probes: m.checks is final
 	}
 
-	traceCh := make(chan *libpf.EbpfTrace)
+	// buffered: the tracer drains its ring into this channel every 250 ms; a slow HandleTrace (a new process
+	// to read) then does not leave the ring full
+	traceCh := make(chan *libpf.EbpfTrace, 1024)
 	if err := trc.StartMapMonitors(ctx, traceCh); err != nil {
 		logf("map monitors: %v", err)
 		return 1
@@ -569,7 +612,7 @@ func run() int {
 			}
 			r.routes.forget()
 		}
-		ss := append(append(append(r.fs.flush(last, now.Sub(last)), r.net.flush(last, now.Sub(last))...), r.slow.flush(last, now.Sub(last))...), r.in.flush(last, now.Sub(last))...)
+		ss := append(append(r.net.flush(last, now.Sub(last)), r.slow.flush(last, now.Sub(last))...), r.in.flush(last, now.Sub(last))...)
 		for _, w := range waits {
 			ss = append(ss, w.flush(last, now.Sub(last))...)
 		}
@@ -579,12 +622,6 @@ func run() int {
 		}
 		if cc != nil {
 			ss = append(ss, cc.flush(last, now.Sub(last))...)
-			if !final {
-				cc.scan() // executables started since the last flush
-			}
-		}
-		if gp != nil && !final {
-			gp.scan()
 		}
 		procs.forget() // after the flush: the processes that exited in this window kept their labels
 		addLabels(ctx, ss, *node, mc)
@@ -628,6 +665,26 @@ func run() int {
 	go func() {
 		for range time.Tick(time.Second) {
 			tickStreams()
+		}
+	}()
+
+	// executables started since the last scan: reading a large one takes seconds, so not in flush, which
+	// would write late
+	go func() {
+		t := time.NewTicker(*every)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if cc != nil {
+					cc.scan()
+				}
+				if gp != nil {
+					gp.scan()
+				}
+			}
 		}
 	}()
 

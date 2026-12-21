@@ -28,17 +28,27 @@ type metaSource interface {
 	list(ctx context.Context) (map[string]map[string]string, error)
 }
 
-// metaCache asks the source again only for an ID it has not seen, at most every 15 s.
+// metaCache asks the source again only for an ID it has not seen, at most every 15 s. An ID the source
+// does not list (a container started outside the kubelet, Docker in Docker) is asked for again after
+// 15 s, then twice as long each time, up to 10 minutes.
 type metaCache struct {
 	src  metaSource
 	mu   sync.Mutex
 	m    map[string]map[string]string
 	last time.Time
+	miss map[string]retry // IDs the last lists did not have
 	now  func() time.Time
 }
 
+type retry struct {
+	at   time.Time // ask again from then
+	wait time.Duration
+}
+
+const metaEvery, metaMaxWait = 15 * time.Second, 10 * time.Minute
+
 func newMetaCache(src metaSource) *metaCache {
-	return &metaCache{src: src, m: map[string]map[string]string{}, now: time.Now}
+	return &metaCache{src: src, m: map[string]map[string]string{}, miss: map[string]retry{}, now: time.Now}
 }
 
 func (c *metaCache) labels(ctx context.Context, id string) map[string]string {
@@ -50,17 +60,32 @@ func (c *metaCache) labels(ctx context.Context, id string) map[string]string {
 	if l, ok := c.m[id]; ok {
 		return l
 	}
-	if c.now().Sub(c.last) < 15*time.Second {
+	now := c.now()
+	r, missed := c.miss[id]
+	if now.Sub(c.last) < metaEvery || (missed && now.Before(r.at)) {
+		if !missed && !c.last.IsZero() { // not in the list just read: its turn comes when the next list may be
+			c.miss[id] = retry{at: c.last.Add(metaEvery)}
+		}
 		return nil
 	}
-	c.last = c.now()
+	c.last = now
 	m, err := c.src.list(ctx)
 	if err != nil {
 		logf("container labels: %v", err)
 		return nil
 	}
 	c.m = m // replaces the old set: containers that are gone drop out
-	return m[id]
+	for k, r := range c.miss {
+		if _, ok := m[k]; ok || now.Sub(r.at) > metaMaxWait { // found, or no longer asked for
+			delete(c.miss, k)
+		}
+	}
+	if l, ok := m[id]; ok {
+		return l
+	}
+	r.wait = min(max(2*r.wait, metaEvery), metaMaxWait)
+	c.miss[id] = retry{now.Add(r.wait), r.wait}
+	return nil
 }
 
 const ociVersion = "org.opencontainers.image.version"
@@ -144,7 +169,8 @@ func (k *kubeSource) list(ctx context.Context) (map[string]map[string]string, er
 			}
 		}
 	}
-	u := k.api + "/api/v1/pods?fieldSelector=" + url.QueryEscape("spec.nodeName="+k.node)
+	// resourceVersion=0: answered from the API server's cache, not etcd (a moment stale at most; the cache asks again)
+	u := k.api + "/api/v1/pods?resourceVersion=0&fieldSelector=" + url.QueryEscape("spec.nodeName="+k.node)
 	if err := getJSON(ctx, k.c, u, strings.TrimSpace(string(tok)), &pods); err != nil {
 		return nil, fmt.Errorf("kubernetes: %w", err)
 	}

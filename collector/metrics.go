@@ -19,6 +19,7 @@ type metrics struct {
 	inUnjoined                                 func() uint64 // the same for incoming requests
 	missed                                     func() uint64 // hand-off rounds whose waker's stack did not arrive
 	lock                                       *waitProbe    // -lock: its idle Go futex waits dropped; nil without -lock (set before serve, never changed)
+	waits                                      []*waitProbe  // the wait probes running (set before serve, never changed)
 	node                                       string
 	checks                                     []check // the start-up host report (prioby -check)
 }
@@ -31,6 +32,14 @@ func (m *metrics) idleWaits() (uint64, float64) {
 	return m.lock.idleN.Load(), float64(m.lock.idleNs.Load()) / 1e9
 }
 
+// tracesLost: picked waits whose stack never arrived, over the wait probes (their time is kept).
+func (m *metrics) tracesLost() (n uint64) {
+	for _, w := range m.waits {
+		n += w.tracesLost.Load()
+	}
+	return n
+}
+
 func (m *metrics) write(w io.Writer) {
 	idleN, idleS := m.idleWaits()
 	for _, l := range []struct {
@@ -41,7 +50,9 @@ func (m *metrics) write(w io.Writer) {
 		{"prioby_traces_total", "counter", "Stacks received from the tracer for prioby's probes.", m.traces()},
 		{"prioby_net_unjoined_total", "counter", "Network rounds whose stack and duration never met (a duration alone is still counted, as [not unwound]).", m.unjoined()},
 		{"prioby_in_unjoined_total", "counter", "Incoming requests whose stack and duration never met (a duration alone is still counted, as [not unwound]).", m.inUnjoined()},
-		{"prioby_ring_lost_total", "counter", "Network rounds, incoming requests and Go calls lost because a probe's ring buffer was full.", ringLost()},
+		{"prioby_ring_lost_total", "counter", "Network rounds, incoming requests and Go calls lost because a probe's ring buffer was full.", ringLost.sum()},
+		{"prioby_traces_lost_total", "counter", "Stacks of fsync, lock, file and run-queue waits the tracer had no room for; their time is still counted, under the process's other stacks or [not unwound].", m.tracesLost()},
+		{"prioby_waits_lost_total", "counter", "fsync and lock waits lost because more threads were inside one at once than the probe's table holds.", waitsLost.sum()},
 		{"prioby_go_calls_dropped_total", "counter", "Go calls and waits dropped because their process could not be read (exited, executable not found).", grpcDropped.Load()},
 		{"prioby_handoff_missed_total", "counter", "Hand-off rounds charged to the hand-off thread because the waking thread's stack did not arrive.", m.missed()},
 		{"prioby_lock_idle_dropped_total", "counter", "Futex waits of idle Go runtime threads that -lock left out.", idleN},
@@ -91,7 +102,9 @@ func (m *metrics) status(w io.Writer) error {
 		"traces":                 m.traces(),
 		"netUnjoined":            m.unjoined(),
 		"inUnjoined":             m.inUnjoined(),
-		"ringLost":               ringLost(),
+		"ringLost":               ringLost.sum(),
+		"tracesLost":             m.tracesLost(),
+		"waitsLost":              waitsLost.sum(),
 		"goCallsDropped":         grpcDropped.Load(),
 		"handoffMissed":          m.missed(),
 		"lockIdleDropped":        idleN,

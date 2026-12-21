@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,15 +23,18 @@ import (
 
 // Budgets of the wait probes (bpf/waits.h): pps shift e from 24 (17 ms). Its floor is today's cut-off
 // below which unwinding costs more than the wait (docs/numbers.md#overhead): 2^17 ns (131 µs) for
-// lock and fileio, 2^20 ns (1 ms) for runq.
+// fsync, lock and fileio, 2^20 ns (1 ms) for runq.
 var (
+	fsyncStream  = newStream("fsync", 0, 24, 17, 40)
 	lockStream   = newStream("lock", 0, 24, 17, 40)
 	fileioStream = newStream("fileio", 0, 24, 17, 40)
 	runqStream   = newStream("runq", 0, 24, 20, 40)
 )
 
-// hook: one program of a wait probe on a kernel function. kind: kprobe or kretprobe. why: "" =
-// required; otherwise what is lost when it cannot attach (logged; the probe runs without it).
+// hook: one program of a wait probe on a kernel function. kind: kprobe, kretprobe (room for 4,096
+// threads at once: needs tracefs, else the probe is skipped) or kretprobe-any (falls back to the
+// kernel's default room). why: "" = required; otherwise what is lost when it cannot attach (logged;
+// the probe runs without it, and without the hooks on the same function after it).
 type hook struct{ kind, sym, prog, why string }
 
 // waitProbe: prioby_lock, prioby_fileio and prioby_runq (bpf/waits.h). The stacks of the waits
@@ -46,6 +50,13 @@ type waitProbe struct {
 
 	goPids        *ebpf.Map     // prioby_lock: Go processes whose runtime futex waits the kernel sums as go-idle; nil: none learned
 	idleN, idleNs atomic.Uint64 // futex waits of idle Go runtime threads, dropped (goIdle, go-idle)
+
+	walked     *ebpf.Map // the waits picked to be unwound, summed per process and op; nil: not checked (nested PID namespace)
+	mu         sync.Mutex
+	recv       map[fastKey]fastVal // stacks received since the last flush (received), by the kernel's pid and op
+	wlast      map[fastKey]fastVal // walked at the last flush
+	pend       map[fastKey]fastVal // walked in the last window whose stacks had not arrived by its end
+	tracesLost atomic.Uint64       // picked waits whose stack never arrived (settle)
 }
 
 // fastKey and fastVal mirror struct fast_key and fast_val in bpf/waits.h.
@@ -56,8 +67,10 @@ type closeFn func() error
 
 func (f closeFn) Close() error { return f() }
 
-func newWaitProbe(name, sampleType string, ops []string, st *stream, load func() (*ebpf.CollectionSpec, error), hooks []hook, setup func(*ebpf.Collection) error) *waitProbe {
-	w := &waitProbe{extProbe: &extProbe{meta: typeMeta(sampleType)}, agg: newAgg(name, sampleType, "nanoseconds"), ops: ops, st: st, last: map[fastKey]fastVal{}}
+// newWaitProbe: exact says every return hook sits on a function an entry hook has too (bpf/waits.h exact_exits).
+func newWaitProbe(name, sampleType string, ops []string, st *stream, load func() (*ebpf.CollectionSpec, error), hooks []hook, exact bool, setup func(*ebpf.Collection) error) *waitProbe {
+	w := &waitProbe{extProbe: &extProbe{meta: typeMeta(sampleType)}, agg: newAgg(name, sampleType, "nanoseconds"), ops: ops, st: st, last: map[fastKey]fastVal{},
+		recv: map[fastKey]fastVal{}, wlast: map[fastKey]fastVal{}, pend: map[fastKey]fastVal{}}
 	w.attach = func(ref *tracer.CollectTrampolineRef) ([]io.Closer, error) {
 		spec, err := load()
 		if err != nil {
@@ -69,6 +82,14 @@ func newWaitProbe(name, sampleType string, ops []string, st *stream, load func()
 		if err := spec.Variables["min_e"].Set(st.lo); err != nil {
 			return nil, err
 		}
+		var ex uint32
+		if exact {
+			ex = 1
+		}
+		if err := spec.Variables["exact_exits"].Set(ex); err != nil {
+			return nil, err
+		}
+		sizeMaps(spec)
 		coll, err := ebpf.NewCollectionWithOptions(spec, *loadOpts(ref))
 		if err != nil {
 			return nil, fmt.Errorf("load %s: %w", name, err)
@@ -85,12 +106,19 @@ func newWaitProbe(name, sampleType string, ops []string, st *stream, load func()
 				return cl, err
 			}
 		}
+		failed := map[string]bool{} // an optional function whose entry did not attach gets no return probe: it would find no start
 		for _, h := range hooks {
+			if failed[h.sym] {
+				continue
+			}
 			var l link.Link
 			p := coll.Programs[h.prog]
-			if h.kind == "kprobe" {
+			switch h.kind {
+			case "kprobe":
 				l, err = link.Kprobe(h.sym, p, nil)
-			} else {
+			case "kretprobe-any":
+				l, err = kretprobe(h.sym, p)
+			default:
 				l, err = link.Kretprobe(h.sym, p, retOpts)
 			}
 			if err != nil {
@@ -98,13 +126,16 @@ func newWaitProbe(name, sampleType string, ops []string, st *stream, load func()
 					return cl, fmt.Errorf("attach %s to %s: %w", h.prog, h.sym, err)
 				}
 				logf("%s: %s: %v (%s)", name, h.sym, err, h.why)
+				failed[h.sym] = true
 				continue
 			}
 			cl = append(cl, l)
 		}
 		w.fast = coll.Maps["fast"]
+		waitsLost.add(coll.Maps["lost"])
 		if !nestedPIDNS() { // there the tracer's PIDs are translated, not the kernel's
 			w.goPids = coll.Maps["go_pids"]
+			w.walked = coll.Maps["walked"]
 		}
 		return cl, nil
 	}
@@ -176,7 +207,8 @@ func (w *waitProbe) op(n uint32) string {
 	return ""
 }
 
-// flush adds the waits not unwound since the last flush, then returns the probe's profiles.
+// flush adds the waits not unwound since the last flush, and the picked ones whose stack never came,
+// then returns the probe's profiles.
 func (w *waitProbe) flush(start time.Time, dur time.Duration) []series {
 	if w.fast != nil {
 		now := map[fastKey]fastVal{}
@@ -196,7 +228,70 @@ func (w *waitProbe) flush(start time.Time, dur time.Duration) []series {
 		}
 		w.addFast(now)
 	}
+	if w.walked != nil {
+		now := map[fastKey]fastVal{}
+		var k fastKey
+		var v fastVal
+		it := w.walked.Iterate()
+		for it.Next(&k, &v) {
+			now[k] = v
+		}
+		if err := it.Err(); err != nil && !errors.Is(err, ebpf.ErrIterationAborted) {
+			logf("%s: read map: %v", w.agg.name, err)
+		}
+		w.settle(now)
+	}
 	return w.agg.flush(start, dur)
+}
+
+// received counts a stack that arrived for a picked wait (ReportTraceEvent), by pid and op number.
+func (w *waitProbe) received(pid uint32, v uint64) {
+	if w.walked == nil {
+		return
+	}
+	dur, _, _ := w.value(v)
+	k := fastKey{PID: pid, Op: uint32(v >> 63)}
+	w.mu.Lock()
+	r := w.recv[k]
+	w.recv[k] = fastVal{r.Count + 1, r.Ns + dur}
+	w.mu.Unlock()
+}
+
+// settle compares the walked totals (now) with the stacks received. A stack that has not arrived a
+// whole window after its window ended is lost (the tracer's ring was full, or the tail call failed):
+// it is counted in tracesLost and its time is added like a wait not unwound, so the totals stay exact.
+func (w *waitProbe) settle(now map[fastKey]fastVal) {
+	w.mu.Lock()
+	recv := w.recv
+	w.recv = map[fastKey]fastVal{}
+	w.mu.Unlock()
+	keys := map[fastKey]bool{}
+	for _, m := range []map[fastKey]fastVal{now, w.pend, recv} {
+		for k := range m {
+			keys[k] = true
+		}
+	}
+	pend := map[fastKey]fastVal{}
+	for k := range keys {
+		lost, p := settleKey(w.pend[k], fastDelta(w.wlast[k], now[k]), recv[k])
+		if lost.Count > 0 {
+			w.tracesLost.Add(lost.Count)
+			w.agg.addRest(seriesKey{PID: int64(k.PID), Op: w.op(k.Op)}, int64(lost.Ns), int64(lost.Count))
+		}
+		if p.Count > 0 {
+			pend[k] = p
+		}
+	}
+	w.wlast, w.pend = now, pend
+}
+
+// settleKey: arrivals pay the oldest walks first (prev: still pending from the window before); what
+// prev has left is lost; walked in this window and not paid for stays pending.
+func settleKey(prev, walked, recv fastVal) (lost, pending fastVal) {
+	a := fastVal{min(recv.Count, prev.Count), min(recv.Ns, prev.Ns)}
+	lost = fastVal{prev.Count - a.Count, prev.Ns - a.Ns}
+	recv = fastVal{recv.Count - a.Count, recv.Ns - a.Ns}
+	return lost, fastVal{walked.Count - min(recv.Count, walked.Count), walked.Ns - min(recv.Ns, walked.Ns)}
 }
 
 // addFast adds the growth of the fast totals since the last flush; go-idle only to the idle counters.
@@ -254,7 +349,7 @@ func lockProbe() *waitProbe {
 		hook{"kprobe", "sys_futex_waitv", "wait_enter", "futex_waitv is not timed (kernel 5.16+)"},
 		hook{"kretprobe", "sys_futex_waitv", "futex_exit", "futex_waitv is not timed (kernel 5.16+)"},
 		hook{"kprobe", "futex_wake_mark", "wake_enter", "waits ended by a client library's writer thread show in prioby_lock too, not only in prioby_net (kernel 5.16+)"},
-	), func(c *ebpf.Collection) error {
+	), fw != "", func(c *ebpf.Collection) error { // do_futex: its return fires for wakes too, which have no start
 		for _, n := range handoffThreads {
 			var b [16]byte
 			copy(b[:15], n)
@@ -287,6 +382,7 @@ func futexHooks(sym string, find func(string) (string, error)) []hook {
 
 func fileioProbe() *waitProbe {
 	const v = "readv, preadv, writev and pwritev are not timed"
+	// not exact: the return probes fire for sockets and pipes too, which have no start
 	return newWaitProbe("prioby_fileio", "fileio_wait", []string{"read", "write"}, fileioStream, loadFileio, []hook{
 		{"kprobe", "vfs_read", "read_enter", ""},
 		{"kretprobe", "vfs_read", "io_exit", ""},
@@ -296,7 +392,15 @@ func fileioProbe() *waitProbe {
 		{"kretprobe", "vfs_readv", "io_exit", v},
 		{"kprobe", "vfs_writev", "write_enter", v},
 		{"kretprobe", "vfs_writev", "io_exit", v},
-	}, nil)
+	}, false, nil)
+}
+
+// fsyncProbe: fsync, fdatasync and msync (vfs_fsync_range serves all three), budgeted like the other waits.
+func fsyncProbe() *waitProbe {
+	return newWaitProbe("prioby_fsync", "fsync_wait", nil, fsyncStream, loadFsync, []hook{
+		{"kprobe", "vfs_fsync_range", "fsync_enter", ""},
+		{"kretprobe-any", "vfs_fsync_range", "fsync_exit", ""},
+	}, true, nil)
 }
 
 func runqProbe() (*waitProbe, error) {
@@ -304,7 +408,7 @@ func runqProbe() (*waitProbe, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newWaitProbe("prioby_runq", "runq_wait", nil, runqStream, loadRunq, []hook{{"kprobe", sym, "switch_in", ""}}, nil), nil
+	return newWaitProbe("prioby_runq", "runq_wait", nil, runqStream, loadRunq, []hook{{"kprobe", sym, "switch_in", ""}}, false, nil), nil
 }
 
 // kernelSymbol finds name in /proc/kallsyms, or a copy the compiler made of it (name.isra.0,

@@ -139,6 +139,7 @@ Operator metrics (`-metrics`), and when to worry:
 
 - `prioby_pending_windows`, `prioby_windows_dropped_total`, `prioby_write_errors_total`, `prioby_last_write_timestamp_seconds`: writes to Parca; the [alerts](#alerts) watch them. A dropped window is lost data (Parca unreachable for 30 windows, or a 4xx).
 - `prioby_ring_lost_total`: events lost to a full ring buffer. It should stay 0; if it grows, open an issue.
+- `prioby_traces_lost_total`, `prioby_waits_lost_total`: walked waits whose stack never arrived, and `fsync`/lock waits lost from a full table. Their time is kept (under `[not unwound]`); they should stay near 0.
 - `prioby_net_unjoined_total`, `prioby_in_unjoined_total`, `prioby_handoff_missed_total`: calls whose stack never met their duration; their time is kept, under `[not unwound]` or the hand-off thread. They grow on every busy host (the lab: about 45,000 unjoined rounds in 20 hours); worry only when `[not unwound]` is a big share of an app's waits.
 - `prioby_go_calls_dropped_total`: Go calls of processes that exited before they could be read. Short-lived processes make it grow (the lab: about 12,000 in 20 hours).
 - `prioby_traces_total`, `prioby_series_written_total`, `prioby_sampling_shift`, `prioby_lock_idle_dropped_total`, `prioby_lock_idle_dropped_seconds_total` (`-lock`: futex waits of Go's idle runtime threads left out), `prioby_build_info`: for information.
@@ -155,18 +156,18 @@ Each call costs one trap into the kernel. In the lab, counting a 9 ms Go functio
 
 ## Limits
 
-Fixed sizes in this version. Past them data is lost, not memory: none of them grows without bound except the per-window sums.
+Sizes in this version; the in-flight tables grow to 256 entries per CPU on hosts with more than 64 CPUs, and the per-CPU sums shrink above 16 CPUs to stay near 4 MiB ([memory](numbers.md#memory-of-the-collector)). Past them data is lost, not memory: none of them grows without bound except the per-window sums.
 
 | What | Size | When full |
 |---|---|---|
-| Open network rounds (one per TCP connection with a request in flight) | 65,536 | the least recently used round is forgotten and not reported |
-| Threads inside an `fsync` at one time | 16,384 | the oldest start time is forgotten; that call is not reported |
+| Open network rounds (one per client TCP connection that has sent, until it closes: idle pooled connections hold one too) | 65,536 | the least recently used round is forgotten and not reported |
+| Threads inside an `fsync` at one time | 4,096 (the return probe's room; where tracefs cannot be written, the kernel's default of 2 per CPU, at least 10); start times: 16,384 | the kernel skips the return of the others; past 16,384 start times the oldest is forgotten, counted in `prioby_waits_lost_total` |
 | Threads inside a futex wait, or a file read or write, at one time (`-lock`, `-fileio`) | 4,096 per kernel function | the kernel skips the return of the others: those calls are not reported |
 | Server connections with a request open (`-in`) | 16,384 | the least recently used request is forgotten and not reported |
 | Routes per process (`-in`) | 100 | later routes are counted as `route="other"` |
-| Processes with waits counted without a stack (`-lock`, `-fileio`, `-runq`) | 16,384 per flag | the least recently used process restarts from zero |
+| Processes with waits counted without a stack (`-fsync`, `-lock`, `-fileio`, `-runq`) | 16,384 per flag up to 16 CPUs; 8,192 at 32; 4,096 from 64 | the least recently used process restarts from zero |
 | Ring buffer for round durations | 4 MiB | durations are dropped, counted in `prioby_ring_lost_total` |
-| Counted (process, function) pairs for `-calls` | 16,384 | the least recently used pair restarts from zero |
+| Counted (process, function) pairs for `-calls` | 16,384 up to 32 CPUs; 8,192 at 64; 4,096 from 128 | the least recently used pair restarts from zero |
 | A network round's two halves must meet within | 2 min | counted as unjoined: a duration alone is still counted, under `[not unwound]`; a stack alone is dropped (an idle pooled connection can lose its last round's stack) |
 | Unsent windows while Parca is down | 30 (5 minutes at `-flush 10s`) | the oldest window is dropped, counted in `prioby_windows_dropped_total` |
 | Series per window | not capped | one series per (process, port) with activity; a host with very many short-lived processes makes large uploads. Not measured at scale |

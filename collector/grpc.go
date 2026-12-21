@@ -368,10 +368,11 @@ func newGrpcProbe(fns []goProbeFn, onCall func(seriesKey, []frame, uint64, uint)
 	if err := spec.Variables["self_pid"].Set(uint32(os.Getpid())); err != nil {
 		return nil, err
 	}
+	sizeMaps(spec)
 	if err := spec.LoadAndAssign(&g.objs, nil); err != nil {
 		return nil, fmt.Errorf("load grpc: %w", err)
 	}
-	addLost(g.objs.Lost)
+	ringLost.add(g.objs.Lost)
 	for _, f := range fns {
 		if f.kind < kindGC {
 			if err := goStreams[f.kind].bind(g.objs.Cfg); err != nil {
@@ -531,8 +532,21 @@ func (g *grpcProbe) scan() {
 	}
 }
 
+// infraExes: container runtimes and node agents written in Go, not apps. Not probed: on the lab host 51 of
+// 67 prioby_gc series were containerd-shim's (one per container), and their waits are not the apps' either.
+var infraExes = []string{"containerd", "dockerd", "docker-proxy", "kubelet", "k3s", "runc"}
+
+// infraExe: path (a /proc/<pid>/exe link's target) is one of infraExes, or a containerd shim.
+func infraExe(path string) bool {
+	n, _, _ := strings.Cut(filepath.Base(path), " ") // "name (deleted)"
+	return slices.Contains(infraExes, n) || strings.HasPrefix(n, "containerd-shim")
+}
+
 // attach probes the goFuncs in one executable. nil, nil: nothing to probe.
 func (g *grpcProbe) attach(exe, id string) (*goExe, link.Link) {
+	if target, err := os.Readlink(exe); err == nil && infraExe(target) {
+		return nil, nil
+	}
 	e, err := readGoExe(exe, g.fns)
 	if err != nil {
 		logf("grpc: %s: %v", exe, err)
