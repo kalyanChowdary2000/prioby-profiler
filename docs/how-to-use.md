@@ -233,7 +233,7 @@ What you get without and with an SDK, measured in this repository's lab ([suppor
 |---|---|---|---|
 | Go | database, disk, gRPC and `net/http` client calls named (gRPC and HTTP: kernel 6.6+) | — | none: Go's memory comes from its own pprof endpoint |
 | Rust | database, disk and blocking network named | — | none |
-| .NET | database, network and disk named, blocking and async | memory (bytes allocated) | [.NET](sdk/dotnet.md) |
+| .NET | database, network and disk named, blocking and async | memory (bytes allocated, with `PRIOBY_MEMORY=1`) | [.NET](sdk/dotnet.md) |
 | Java | database and disk named; HTTP timed per app (the stock agent's off-CPU data names it) | async `HttpClient` calls named, memory (bytes allocated) | [Java](sdk/java.md) |
 | Python | database, network and disk named, blocking and asyncio | named `asyncpg`, `psycopg`, `redis.asyncio`, `aiohttp`, `httpx` and gRPC (`grpcio`) calls; memory with `PRIOBY_MEMORY=1` (bytes allocated in a short window and still alive) | [Python](sdk/python.md) |
 | Ruby | database, network and disk named | `pg`, `mysql2`, `trilogy`, `redis-client` and `Net::HTTP` from the SDK too, with the query or command as `operation`; memory with `PRIOBY_MEMORY=1` (bytes allocated in a short window and still alive) | [Ruby](sdk/ruby.md) |
