@@ -50,7 +50,8 @@ spec:
     spec:
       serviceAccountName: prioby
       hostPID: true # sees every process on the node, like the agent
-      tolerations: [{ operator: Exists }] # every node, control plane included
+      nodeSelector: { kubernetes.io/os: linux } # the image is Linux only (amd64, arm64)
+      tolerations: [{ operator: Exists }] # every Linux node, control plane included
       # priorityClassName: system-node-critical # keeps it on nodes under memory pressure; outside kube-system GKE (and clusters that
       # limit the critical classes with a ResourceQuota) then start no pods: add a ResourceQuota or your own PriorityClass first
       containers:
@@ -62,16 +63,18 @@ spec:
           env:
             - name: NODE_NAME
               valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
-            # - name: PRIOBY_TOKEN # bearer token for a proxy in front of Parca
-            #   valueFrom: { secretKeyRef: { name: prioby, key: token } }
+            - name: PRIOBY_TOKEN # bearer token for a proxy in front of Parca, if the secret exists (docs/kubernetes.md)
+              valueFrom: { secretKeyRef: { name: prioby, key: token, optional: true } }
           ports: [{ name: metrics, containerPort: 9464 }]
           securityContext:
-            # Six capabilities, not privileged (SECURITY.md).
+            # Not privileged: the six capabilities of SECURITY.md, plus DAC_READ_SEARCH to read other users' binaries
+            # (the runtime's default set gave that; the rest of it is dropped).
             capabilities:
-              add: [BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE]
-          resources:
-            requests: { cpu: 50m, memory: 256Mi }
-            limits: { memory: 512Mi }
+              drop: [ALL]
+              add: [BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE, DAC_READ_SEARCH]
+          resources: # used about 420 MiB after a day on a 15-CPU lab host; more with -lock, -fileio, -runq and many CPUs
+            requests: { cpu: 50m, memory: 512Mi }
+            limits: { memory: 1Gi }
           volumeMounts:
             - { name: debugfs, mountPath: /sys/kernel/debug }
             - { name: cgroup, mountPath: /sys/fs/cgroup, readOnly: true }

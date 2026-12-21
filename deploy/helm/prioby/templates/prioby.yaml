@@ -45,7 +45,15 @@ spec:
     spec:
       serviceAccountName: prioby
       hostPID: true
-      tolerations: [{ operator: Exists }]
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{ toJson . }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{ toJson . }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{ toJson . }}
+      {{- end }}
       {{- with .Values.priorityClassName }}
       priorityClassName: {{ . }}
       {{- end }}
@@ -64,7 +72,8 @@ spec:
           ports: [{ name: metrics, containerPort: 9464 }]
           securityContext:
             capabilities:
-              add: [BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE]
+              drop: [ALL]
+              add: [BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE, DAC_READ_SEARCH]
           resources: {{ toJson .Values.resources }}
           volumeMounts:
             - { name: debugfs, mountPath: /sys/kernel/debug }

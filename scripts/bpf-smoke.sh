@@ -2,16 +2,16 @@
 # Loads the collector's eBPF programs on this host's kernel and checks that it writes to Parca: CI's bpf job on
 # GitHub's x86_64 and arm64 Ubuntu runners (.github/workflows/ci.yml), or any Linux Docker host.
 # Needs the image prioby:check (sh scripts/check.sh collector), Docker and curl.
-#   sh scripts/bpf-smoke.sh            # compose.yml's six capabilities, default probes (-fsync -net)
+#   sh scripts/bpf-smoke.sh            # compose.yml's capabilities (all others dropped), default probes (-fsync -net)
 #   sh scripts/bpf-smoke.sh all        # --privileged, every probe (-fsync -net -lock -fileio -runq -in -chan -gc)
-#   sh scripts/bpf-smoke.sh caps-all   # compose.yml's six capabilities, every probe (the LSM's default profile applies)
+#   sh scripts/bpf-smoke.sh caps-all   # compose.yml's capabilities, every probe (the LSM's default profile applies)
 # Starts its own Parca and collector (containers prioby-smoke*, network prioby-smoke), removed at the end.
 # Not next to another prioby that runs -lock, -fileio or -in: a collector with those clears prioby's kprobe events at start.
 set -eu
 mode=${1:-default}
 IMAGE=${IMAGE:-prioby:check}
 PARCA_IMAGE=ghcr.io/parca-dev/parca:v0.30.1 # the version compose.yml runs
-caps="--cap-add BPF --cap-add PERFMON --cap-add SYS_PTRACE --cap-add SYS_RESOURCE --cap-add SYSLOG --cap-add CHECKPOINT_RESTORE"
+caps="--cap-drop ALL --cap-add BPF --cap-add PERFMON --cap-add SYS_PTRACE --cap-add SYS_RESOURCE --cap-add SYSLOG --cap-add CHECKPOINT_RESTORE --cap-add DAC_READ_SEARCH"
 all="-fsync -net -lock -fileio -runq -in -chan -gc"
 case $mode in
   default) run=$caps flags="-fsync -net" want=2 ;;

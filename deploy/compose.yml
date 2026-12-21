@@ -64,8 +64,10 @@ services:
       PRIOBY_TOKEN: ${PRIOBY_TOKEN:-}
     pid: host
     cgroup: host
-    # Six capabilities, no --privileged (SECURITY.md). CHECKPOINT_RESTORE: without it Java, .NET and Python frames stay unnamed.
-    cap_add: [BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE]
+    # No --privileged: the six capabilities of SECURITY.md plus DAC_READ_SEARCH (read other users' binaries); Docker's
+    # other defaults are dropped. CHECKPOINT_RESTORE: without it Java, .NET and Python frames stay unnamed.
+    cap_drop: [ALL]
+    cap_add: [BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE, DAC_READ_SEARCH]
     volumes:
       - /sys/kernel/debug:/sys/kernel/debug
       - /sys/fs/cgroup:/sys/fs/cgroup:ro

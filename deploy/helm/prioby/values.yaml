@@ -1,4 +1,5 @@
-# Install into the namespace of Parca's own manifests (parca):
+# Install into the namespace of Parca's own manifests (parca), or any namespace with -n <ns> --create-namespace
+# (one whose Pod Security level is privileged: docs/kubernetes.md):
 #   helm install prioby deploy/helm/prioby -n parca
 # Values not set here keep the defaults of deploy/kubernetes/*.yaml.
 
@@ -21,9 +22,15 @@ tokenSecret: ""
 # but outside kube-system GKE (and any cluster that limits the critical classes with a ResourceQuota) then starts no pods.
 priorityClassName: ""
 
+# About 420 MiB after a day on a 15-CPU lab host; raise the limit for -lock, -fileio, -runq or many CPUs.
 resources:
-  requests: { cpu: 50m, memory: 256Mi }
-  limits: { memory: 512Mi }
+  requests: { cpu: 50m, memory: 512Mi }
+  limits: { memory: 1Gi }
+
+# Where collectors run: every Linux node, tainted ones (control plane) included.
+nodeSelector: { kubernetes.io/os: linux }
+tolerations: [{ operator: Exists }]
+affinity: {}
 
 ui:
   enabled: true
@@ -31,8 +38,8 @@ ui:
     repository: ghcr.io/kalyanchowdary2000/prioby-ui
     tag: "" # default: the chart's appVersion
     pullPolicy: IfNotPresent
-  # A secret with keys user, password and token for the page's login (docs/ui.md#login). Empty: no login, so keep the
-  # page on a private network (kubectl port-forward).
+  # A secret for the page's login (docs/ui.md#login), with any of the keys user and password, users
+  # (user:password,user2:password2) and token. Empty: no login, so keep the page on a private network (kubectl port-forward).
   loginSecret: ""
   resources:
     requests: { cpu: 10m, memory: 64Mi }

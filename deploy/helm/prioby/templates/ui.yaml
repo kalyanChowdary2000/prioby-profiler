@@ -25,6 +25,7 @@ spec:
       labels: { app.kubernetes.io/name: prioby-ui }
     spec:
       automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/os: linux }
       containers:
         - name: ui
           image: "{{ .Values.ui.image.repository }}:{{ .Values.ui.image.tag | default .Chart.AppVersion }}"
@@ -36,9 +37,10 @@ spec:
             - { name: PRIOBY_TOKEN, valueFrom: { secretKeyRef: { name: {{ . }}, key: token } } }
             {{- end }}
             {{- with .Values.ui.loginSecret }}
-            - { name: UI_USER, valueFrom: { secretKeyRef: { name: {{ . }}, key: user } } }
-            - { name: UI_PASSWORD, valueFrom: { secretKeyRef: { name: {{ . }}, key: password } } }
-            - { name: UI_TOKEN, valueFrom: { secretKeyRef: { name: {{ . }}, key: token } } }
+            - { name: UI_USER, valueFrom: { secretKeyRef: { name: {{ . }}, key: user, optional: true } } }
+            - { name: UI_PASSWORD, valueFrom: { secretKeyRef: { name: {{ . }}, key: password, optional: true } } }
+            - { name: UI_USERS, valueFrom: { secretKeyRef: { name: {{ . }}, key: users, optional: true } } }
+            - { name: UI_TOKEN, valueFrom: { secretKeyRef: { name: {{ . }}, key: token, optional: true } } }
             {{- end }}
           ports: [{ name: http, containerPort: 7171 }]
           securityContext:

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Kubernetes:** the collector's memory request and limit are 512 MiB and 1 GiB (it used about 420 MiB after a day; 512 MiB could OOM-kill it); collectors and the page run on Linux nodes only (chart values `nodeSelector`, `tolerations`, `affinity`); the collector drops every capability but its six and `DAC_READ_SEARCH` (Compose too); the page's login secret may hold any of `user`/`password`, `users` and `token`, and the plain manifests pick up the secrets `prioby-ui` and `prioby` when they exist, with nothing to uncomment.
+
 ## v1.1.0 — 2026-12-20
 
 - **Install fixes and new install paths.** `deploy/compose.yml`, the Kubernetes manifests, the page and every SDK move to v1.1.0 together (`VERSION`, `scripts/bump-version.sh`); on main, compose.yml ran the v1.0.0 image with flags it does not have. CI now runs the built image with compose.yml's exact command line. New: a Helm chart (`deploy/helm/prioby`, [kubernetes.md](docs/kubernetes.md#helm)), the static collector binaries and a systemd unit in the release assets ([systemd.md](docs/systemd.md)), Prometheus alert rules for the collector (`deploy/prometheus/prioby-alerts.yaml`), and a tested override that puts Parca behind TLS and a bearer token with storage on a volume (`deploy/compose.parca-secure.yml`; new settings `PARCA_SCHEME`, `PARCA_INSECURE`; the agent now sends `PRIOBY_TOKEN` too).

@@ -52,10 +52,11 @@ kubectl apply -f deploy/kubernetes/ui.yaml
 kubectl -n parca port-forward svc/prioby-ui 7171 &
 ```
 
-Open http://localhost:7171 ([what it shows](ui.md)). `ui.yaml` adds a headless Service, `prioby-status`, whose name resolves to every collector pod, so the Hosts page shows each node. It also adds the page's Deployment (it runs as non-root, with a read-only file system and no API token) and a Service. Without a login the page is open to anyone who reaches it: use `port-forward`, or set one ([ui.md](ui.md#login)) from a secret, by uncommenting `UI_USER`, `UI_PASSWORD` and `UI_TOKEN` in `ui.yaml`:
+Open http://localhost:7171 ([what it shows](ui.md)). `ui.yaml` adds a headless Service, `prioby-status`, whose name resolves to every collector pod, so the Hosts page shows each node. It also adds the page's Deployment (it runs as non-root, with a read-only file system and no API token) and a Service. Without a login the page is open to anyone who reaches it: use `port-forward`, or set one ([ui.md](ui.md#login)) with the secret `prioby-ui` (keys `user` and `password`; or `users`, `name:password` pairs separated by commas; and/or `token`):
 
 ```sh
-kubectl -n parca create secret generic prioby-ui --from-literal=user=ops --from-literal=password='<a long password>' --from-literal=token='<a long random token>'
+kubectl -n parca create secret generic prioby-ui --from-literal=user=ops --from-literal=password='<a long password>'
+kubectl -n parca rollout restart deploy/prioby-ui
 ```
 
 ## Helm
@@ -66,7 +67,7 @@ kubectl -n parca create secret generic prioby-ui --from-literal=user=ops --from-
 helm install prioby deploy/helm/prioby -n parca   # from a copy of the repository, or the chart file attached to the release
 ```
 
-Values (`deploy/helm/prioby/values.yaml`): `parca` (the server URL), `args` (the collector flags after `-server`; add `-lock`, `-in` and the rest there), `image.tag` and `ui.image.tag` (default: the chart's version), `tokenSecret` (a secret with key `token`, sent as `PRIOBY_TOKEN`), `ui.loginSecret` (keys `user`, `password`, `token`), `ui.enabled`, `priorityClassName`, `resources`. Example: `--set parca=http://parca.monitoring.svc:7070 --set 'args={-fsync,-net,-lock,-metrics,:9464}'`. Keep `-metrics :9464`: the liveness probe and the page read it.
+Values (`deploy/helm/prioby/values.yaml`): `parca` (the server URL), `args` (the collector flags after `-server`; add `-lock`, `-in` and the rest there), `image.tag` and `ui.image.tag` (default: the chart's version), `tokenSecret` (a secret with key `token`, sent as `PRIOBY_TOKEN`), `ui.loginSecret` (a secret like `prioby-ui` above), `ui.enabled`, `priorityClassName`, `resources`, `nodeSelector`, `tolerations`, `affinity`. In another namespace than `parca`: `-n <ns> --create-namespace`, and label it as in [What the manifest asks for](#what-the-manifest-asks-for). Example: `--set parca=http://parca.monitoring.svc:7070 --set 'args={-fsync,-net,-lock,-metrics,:9464}'`. Keep `-metrics :9464`: the liveness probe and the page read it.
 
 ## Protect Parca
 
@@ -109,14 +110,15 @@ metadata:
 
 ## What the manifest asks for
 
-- `hostPID: true`, six capabilities (`BPF`, `PERFMON`, `SYS_PTRACE`, `SYS_RESOURCE`, `SYSLOG`, `CHECKPOINT_RESTORE`), not privileged. See [SECURITY.md](../SECURITY.md).
+- `hostPID: true`, not privileged: six capabilities (`BPF`, `PERFMON`, `SYS_PTRACE`, `SYS_RESOURCE`, `SYSLOG`, `CHECKPOINT_RESTORE`) plus `DAC_READ_SEARCH`, all others dropped. See [SECURITY.md](../SECURITY.md). So the namespace's Pod Security level must be `privileged`, as Parca's manifest sets for `parca`; in another namespace: `kubectl label ns <ns> pod-security.kubernetes.io/enforce=privileged`.
+- Linux nodes only (`nodeSelector: kubernetes.io/os: linux`), tainted ones included.
 - `hostPath` mounts of `/sys/kernel/debug` and `/sys/fs/cgroup` (read-only).
 - A ClusterRole with `get` and `list` on pods; the collector asks for the pods of its own node only (`spec.nodeName`).
-- 50m CPU and 256 MiB requested, 512 MiB limit. In the Docker lab the collector used about 220 MiB.
+- 50m CPU and 512 MiB requested, 1 GiB limit. On a 15-CPU lab host (about 40 containers, `-in -gc` on) the collector used about 420 MiB after a day; every optional probe on adds about 150 MiB, and bigger nodes need more (about 1 MiB per CPU). If pods restart with `OOMKilled`, raise the limit (`resources` in the chart).
 - No priority class by default. `priorityClassName: system-node-critical` (commented in the manifest, `priorityClassName` in the chart) keeps the collector from being the first pod evicted under memory pressure, but outside `kube-system` GKE and clusters that limit the critical classes with a ResourceQuota then start no pods: add a ResourceQuota with a `scopeSelector` for that class in the namespace, or your own PriorityClass, first.
 - A liveness probe on the collector's own `/status` (port 9464). It does not write to Parca: a Parca outage must not restart every collector and lose the windows they keep to resend. Parca's reachability shows on the page's **Hosts** view and in `/metrics` ([alerts](install.md#alerts)).
 
-To send a token to a proxy in front of Parca, uncomment `PRIOBY_TOKEN` in the manifest and create the secret: `kubectl -n parca create secret generic prioby --from-literal=token=<token>`.
+To send a token to a proxy in front of Parca, create the secret and restart: `kubectl -n parca create secret generic prioby --from-literal=token=<token>`, then `kubectl -n parca rollout restart ds/prioby deploy/prioby-ui`.
 
 ## kind
 

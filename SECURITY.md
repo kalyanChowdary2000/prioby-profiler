@@ -11,6 +11,7 @@
 | `CAP_SYS_RESOURCE` | Raise the locked-memory limit for eBPF maps |
 | `CAP_SYSLOG` | Read kernel symbol addresses (`/proc/kallsyms`) |
 | `CAP_CHECKPOINT_RESTORE` | Read `/proc/<pid>/map_files`, which names runtime frames. Without it Java, .NET and Python frames stay unnamed with no error, so the collector exits with code 1 instead. Kernels before 5.9: `CAP_SYS_ADMIN` |
+| `CAP_DAC_READ_SEARCH` | Read other users' binaries and libraries, to name their frames. The container installs drop every other capability (`cap_drop: [ALL]`, `drop: [ALL]`) |
 | `pid: host` | See every process on the host |
 | `cgroup: host` | Read container IDs from `/proc/<pid>/cgroup` |
 | `/sys/kernel/debug` | tracefs: the `sched_process_free` tracepoint, and with `-lock`, `-fileio` or `-in` it writes return probes to `kprobe_events` (a host's LSM profile can block that write: the collector then exits with `probe ... failed`) |

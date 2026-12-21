@@ -49,7 +49,7 @@ docker run -d --name prioby --restart unless-stopped \
 
 Use the same `NODE_NAME` as the agent's `--node`, so both write the same `node` label. More on this command: [install](install.md#install-without-compose).
 
-Kubernetes: `kubectl apply -f deploy/kubernetes/prioby.yaml` after changing the `-server` address to your Parca Service, or the Helm chart with `--set parca=http://<your Parca Service>:7070` ([kubernetes.md](kubernetes.md)). Hosts without Docker: the binary and a systemd unit ([systemd.md](systemd.md)).
+Kubernetes: the Helm chart, in the namespace of your choice: `helm install prioby deploy/helm/prioby -n <ns> --create-namespace --set parca=http://<your Parca Service>:7070` ([kubernetes.md](kubernetes.md#helm); the namespace needs Pod Security level `privileged`). The plain manifests in `deploy/kubernetes` assume Parca's own manifests (namespace `parca`). Hosts without Docker: the binary and a systemd unit ([systemd.md](systemd.md)).
 
 ## 3. Check
 
