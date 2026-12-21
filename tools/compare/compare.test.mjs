@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { gzipSync } from "node:zlib"
-import { fnTotals, parseProfile, flameTree, neighbours, collect, compare, CPU, JS_CPU, WAITS } from "./compare.mjs"
+import { fnTotals, parseProfile, flameTree, neighbours, collect, compare, parseArgs, CPU, JS_CPU, WAITS, SAMPLE_NS } from "./compare.mjs"
 
 // minimal protobuf encoder for the test profile
 const varint = (n) => { const b = []; do { let x = n % 128; n = Math.floor(n / 128); if (n) x |= 128; b.push(x) } while (n); return b }
@@ -160,4 +160,57 @@ test("libc frames (no line info) are never rows; a stack named only by them is c
   const t = fnTotals(b)
   assert.deepEqual(t.fns, { "main.get": 10, pg_main: 5 })
   assert.equal(t.runtime, 40); assert.equal(t.unnamed, 0)
+})
+
+// one side for compare(): CPU {fn: samples} (19 Hz), CPU calls {fn: n}, network waits {fn: [calls, ms per call]}
+const sideOf = (cpu, cpuCalls, net) => {
+  const none = { total: 0, fns: {} }, fns = Object.fromEntries(Object.entries(cpu).map(([f, n]) => [f, n * SAMPLE_NS]))
+  const w = { total: 0, fns: Object.fromEntries(Object.entries(net).map(([f, [c, ms]]) => [f, c * ms * 1e6])) }, c = { total: 0, fns: Object.fromEntries(Object.entries(net).map(([f, [c]]) => [f, c])) }
+  return { side: { jsCpu: false }, cpu: { total: Object.entries(fns).reduce((t, [f, v]) => t + (f.endsWith("-fm") ? 0 : v), 0), fns }, calls: { total: 0, fns: cpuCalls }, memory: {},
+    waits: Object.fromEntries(WAITS.map(([t], i) => [t, i === 0 ? { wait: w, calls: c } : { wait: none, calls: none }])) }
+}
+
+test("gate: every function is judged, not only the rows shown; noise is listed apart; Go -fm rows dropped", () => {
+  // main.big: 50% → 55% of the CPU, main.big-fm its wrapper; main.perCall: CPU per call doubled, not among the rows shown
+  const A = sideOf({ "main.big": 2000, "main.big-fm": 2000, "main.perCall": 400, rest: 1600 }, { "main.perCall": 100 },
+    { "main.db": [100, 0.4], "main.slow": [400, 5], "main.rare": [5, 1], "main.few": [12, 4] })
+  const B = sideOf({ "main.big": 2200, "main.big-fm": 2200, "main.perCall": 400, rest: 1400 }, { "main.perCall": 50 },
+    { "main.db": [100, 0.9], "main.slow": [400, 9], "main.rare": [5, 50], "main.few": [13, 10] })
+  const out = compare(A, B, { failOver: 25, top: 1 })
+  assert.deepEqual(out.cpu.map((r) => r.fn), ["main.big"])
+  assert.deepEqual(out.waits[WAITS[0][0]].map((r) => r.fn), ["main.slow"])
+  assert.deepEqual(out.regressions.sort(), [
+    "main.perCall: CPU 210.53 → 421.05 ms per call",
+    "main.slow: waits on the database and other services (network) 5.00 → 9.00 ms per call",
+  ]) // main.rare: 5 calls a side, not judged
+  assert.deepEqual(out.noise.sort(), [
+    "main.db: waits on the database and other services (network) 0.40 → 0.90 ms per call (less than 1 ms more per call)",
+    "main.few: waits on the database and other services (network) 4.00 → 10.00 ms per call (12 → 13 calls, too few to tell)",
+  ])
+  assert.equal(out.waits[WAITS[0][0]][0].gate, "slower")
+})
+
+test("gate: a CPU share that rose from 9 to 15 samples is noise; 2,000 to 4,000 is not", () => {
+  const few = compare(sideOf({ f: 9, g: 100 }, {}, {}), sideOf({ f: 15, g: 100 }, {}, {}), { failOver: 25 })
+  assert.deepEqual(few.regressions, []); assert.match(few.noise[0], /^f: .*\(9 → 15 CPU samples, too few to tell\)$/)
+  const many = compare(sideOf({ f: 2000, g: 8000 }, {}, {}), sideOf({ f: 4000, g: 8000 }, {}, {}), { failOver: 25 })
+  assert.deepEqual(many.regressions, ["f: share of the app's CPU 20.0% → 33.3%"])
+})
+
+test("gate: disk flush time per call follows the disk, not the code: noise, never a failure", () => {
+  const disk = (ms) => { const X = sideOf({}, {}, {}), t = WAITS[1][0]; assert.equal(t, "Disk flushes (fsync)"); X.waits[t] = { wait: { total: 0, fns: { "main.save": 2400 * ms * 1e6 } }, calls: { total: 0, fns: { "main.save": 2400 } } }; return X }
+  const out = compare(disk(2.21), disk(4.01), { failOver: 25 })
+  assert.deepEqual(out.regressions, []); assert.match(out.noise[0], /^main\.save: disk flushes .*follows the host's disk/)
+})
+
+test("command line: unknown options, a bad --fail-over or --top are errors, never a silent pass", () => {
+  const base = ["--container", "shop", "--a", "version=1", "--b", "version=2"]
+  assert.equal(parseArgs([...base, "--fail-over", "25"])["fail-over"], 25)
+  assert.equal(parseArgs([...base, "--fail-over=25%"])["fail-over"], 25)
+  assert.equal(parseArgs([...base, "--namespace", "prod"]).namespace, "prod")
+  assert.equal(parseArgs([...base, "--match", "-fm$"]).match, "-fm$")
+  for (const [bad, msg] of [[["--failover", "25"], /unknown option --failover/], [["--fail-over", "25 %"], /want a percentage/], [["--fail-over", ""], /want a percentage/],
+    [["--fail-over", "x"], /want a percentage/], [["--top", "x"], /want a number/], [["--fail-over"], /needs a value/], [["--fail-over", "--top", "5"], /needs a value/], [["stray"], /unknown option stray/]])
+    assert.throws(() => parseArgs([...base, ...bad]), msg, bad.join(" "))
+  assert.throws(() => parseArgs(["--a", "version=1", "--b", "version=2"]), /--container is required/)
 })

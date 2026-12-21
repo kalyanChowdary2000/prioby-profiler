@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Compare gate (`compare.mjs --fail-over`, the Action, the page): right with no tuning.** An unchanged build passes at 25%: rises within sampling error (CPU samples or calls), wait rises under 1 ms per call and disk flush times (the disk's, not the code's) are listed as noise, not failures. Every function in scope is judged (was the top 15 shown), one slower function is listed once (not once per caller), Go `-fm` rows are gone. An unknown option or a bad `--fail-over` (`25%` now works) is an error, not a silent pass; `--help` exits 0. New `--namespace` (Action input `namespace`, and in the page's Reproduce in CI command).
+
 ## v1.1.0 — 2026-12-20
 
 - **Install fixes and new install paths.** `deploy/compose.yml`, the Kubernetes manifests, the page and every SDK move to v1.1.0 together (`VERSION`, `scripts/bump-version.sh`); on main, compose.yml ran the v1.0.0 image with flags it does not have. CI now runs the built image with compose.yml's exact command line. New: a Helm chart (`deploy/helm/prioby`, [kubernetes.md](docs/kubernetes.md#helm)), the static collector binaries and a systemd unit in the release assets ([systemd.md](docs/systemd.md)), Prometheus alert rules for the collector (`deploy/prometheus/prioby-alerts.yaml`), and a tested override that puts Parca behind TLS and a bearer token with storage on a volume (`deploy/compose.parca-secure.yml`; new settings `PARCA_SCHEME`, `PARCA_INSECURE`; the agent now sends `PRIOBY_TOKEN` too).

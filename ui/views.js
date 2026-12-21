@@ -93,30 +93,33 @@ export function compareWindows(q, [from, to]) {
   return Object.fromEntries([["aFrom", a[0]], ["aTo", a[1]], ["bFrom", b[0]], ["bTo", b[1]]].map(([k, v]) => [k, Math.round(v)]))
 }
 // The compare.mjs command for a Compare view: each side { version } or { from, to } (epoch ms, as the CLI takes them);
-// since: how far back version sides look. The CLI's --container is a regular expression: anchored, as the page's app
-export function compareCommand({ container, a, b, since, match, top, gate }) {
+// since: how far back version sides look; namespace: the app's Kubernetes namespace, or none. The CLI's --container is
+// a regular expression: anchored, as the page's app
+export function compareCommand({ container, namespace, a, b, since, match, top, gate }) {
   container = `^${container.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`
   const sq = (x) => `'${String(x).replaceAll("'", "'\\''")}'`, side = (s) => sq(s.from != null ? `${s.from}/${s.to}` : `version=${s.version}`)
-  return `node tools/compare/compare.mjs --parca "$PARCA" --container ${sq(container)} --a ${side(a)} --b ${side(b)}${a.from == null || b.from == null ? ` --since ${since}` : ""}${match ? ` --match ${sq(match)}` : ""} --top ${top} --fail-over ${gate}`
+  return `node tools/compare/compare.mjs --parca "$PARCA" --container ${sq(container)}${namespace ? ` --namespace ${sq(namespace)}` : ""} --a ${side(a)} --b ${side(b)}${a.from == null || b.from == null ? ` --since ${since}` : ""}${match ? ` --match ${sq(match)}` : ""} --top ${top} --fail-over ${gate}`
 }
 
 // Compare's rows, one per function and kind: before, after and the change in percent, most slower first. Waits are
 // judged per call; CPU per call when both builds count calls, else by its share of the app's CPU (compare.mjs's gate).
 // sigOf(title, i): [label, color] for a wait kind of out.waits, or nothing to use its title; cpuSig: [label, color];
 // idle: the titles the gate skips because they include idle time (compare.mjs IDLE).
+// A rise the gate let pass as noise (compare.mjs r.gate: too few samples or calls, under 1 ms more per call, the host's disk) is no change.
+const noise = (r, row) => r.gate === "noise" ? { ...row, note: `+${Math.round(row.change)}%, within noise`, change: null } : row
 export function compareRows(out, sigOf, cpuSig, idle = new Set()) {
   const t = (ns) => ns == null ? "—" : amount(ns, "nanoseconds"), rows = []
   Object.entries(out.waits).forEach(([title, list], i) => {
     const sig = sigOf(title, i) || [title, "var(--wait)"]
     for (const r of list) {
       const judged = !idle.has(title) && r.a.calls >= 10 && r.b.calls >= 10
-      rows.push({ fn: r.fn, sig, before: t(r.a.nsPerCall), after: t(r.b.nsPerCall), what: "per call", change: judged && r.a.nsPerCall ? 100 * (r.b.nsPerCall - r.a.nsPerCall) / r.a.nsPerCall : null, note: idle.has(title) ? "includes idle time, not judged" : judged ? "" : "too few calls to judge" })
+      rows.push(noise(r, { fn: r.fn, sig, before: t(r.a.nsPerCall), after: t(r.b.nsPerCall), what: "per call", change: judged && r.a.nsPerCall ? 100 * (r.b.nsPerCall - r.a.nsPerCall) / r.a.nsPerCall : null, note: idle.has(title) ? "includes idle time, not judged" : judged ? "" : "too few calls to judge" }))
     }
   })
   for (const r of out.cpu) {
     const perCall = r.a.calls >= 10 && r.b.calls >= 10, byShare = !perCall && !(r.a.calls && r.b.calls) && r.a.share >= 0.01
-    rows.push({ fn: r.fn, sig: cpuSig, before: perCall ? t(r.a.nsPerCall) : pct(r.a.share), after: perCall ? t(r.b.nsPerCall) : pct(r.b.share), what: perCall ? "CPU per call" : "share of CPU",
-      change: perCall ? (r.a.nsPerCall ? 100 * (r.b.nsPerCall - r.a.nsPerCall) / r.a.nsPerCall : null) : byShare ? 100 * (r.b.share - r.a.share) / r.a.share : null, note: perCall || byShare ? "" : r.a.calls && r.b.calls ? "too few calls to judge" : "too small to judge" })
+    rows.push(noise(r, { fn: r.fn, sig: cpuSig, before: perCall ? t(r.a.nsPerCall) : pct(r.a.share), after: perCall ? t(r.b.nsPerCall) : pct(r.b.share), what: perCall ? "CPU per call" : "share of CPU",
+      change: perCall ? (r.a.nsPerCall ? 100 * (r.b.nsPerCall - r.a.nsPerCall) / r.a.nsPerCall : null) : byShare ? 100 * (r.b.share - r.a.share) / r.a.share : null, note: perCall || byShare ? "" : r.a.calls && r.b.calls ? "too few calls to judge" : "too small to judge" }))
   }
   return rows.sort((x, y) => (y.change ?? -Infinity) - (x.change ?? -Infinity))
 }

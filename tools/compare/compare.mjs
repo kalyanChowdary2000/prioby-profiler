@@ -12,22 +12,28 @@
 //                 <from>/<to>      a time window: ISO times (2026-12-16T14:46:40Z) or epoch ms
 //   --container   the app's container name as Parca's container label shows it; a regular expression
 //                 matches several (replicas: "shop-.*")
+//   --namespace   only this Kubernetes namespace (the same container name in staging and prod)
 //   --since       how far back version sides look (default 1h; s, m, h, d)
 //   --fn a,b      exact function names to show, as Parca shows them
 //   --match re    show only functions whose name matches this regular expression, e.g. '^main\.' (Go),
-//                 'shop' (a package or class name); without --fn or --match the rows are the functions with the most
+//                 'shop' (a package or class name), or own-files (the app's own JavaScript, TypeScript, Python and
+//                 Ruby files, not dependencies); without --fn or --match the rows are the functions with the most
 //                 time, which includes runtime and kernel frames
-//   --top         rows per table (default 15)
+//   --top         rows per table (default 15); the gate judges every function, not only these
 //   --parca       Parca server (default http://localhost:7070); env PRIOBY_TOKEN is sent as a bearer token
 //   --out         folder for the markdown and JSON reports (default results)
-//   --fail-over N exit 1 if a function's time per call, or its share of the app's CPU, rose by more than N%
-//                 (for a CI/CD gate; rows with fewer than 10 calls on a side are not judged, nor gRPC stream and
-//                 Go channel waits, which include idle time). The collector's [not unwound] placeholder is never a row.
+//   --fail-over N exit 1 if a function's time per call, or its share of the app's CPU, rose by more than N%;
+//                 25 is a good start (25 and 25% both work; without it, a report and exit 0). Noise is not counted:
+//                 rises within 3 standard errors of the CPU samples or calls, wait rises under 1 ms per call, disk
+//                 flush and run-queue times (the host's); the report lists them. Not judged: rows with fewer than 10
+//                 calls a side, gRPC stream and Go channel waits (idle time).
+//   --help        this text
+// Exit codes: 0 pass, 1 a function got slower, 2 could not run (bad options, no data for a side).
 // Needs the agent's relabel rules (deploy/parca-agent.yaml) that add container, container_id and version.
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { gunzipSync } from "node:zlib"
-import { pathToFileURL } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 
 // --- pprof (the format Parca returns), decoded with no library ---
 function varint(b, i) { let x = 0, m = 1, c; do { c = b[i++]; x += (c & 0x7f) * m; m *= 128 } while (c & 0x80); return [x, i] }
@@ -290,30 +296,37 @@ export async function collect(p, container, version, range, namespace = null) {
 
 // kinds whose time includes idle time (a stream or a worker waiting for work): shown, never judged by the gate
 export const IDLE = new Set(["Waiting for gRPC stream messages", "Channel waits (Go)"])
+// kinds whose time per call follows the host (its disk, its other processes), not the code: a rise is noise. On one
+// unchanged build, fsync went 2.2 → 4.0 ms per call between two adjacent 12-minute windows.
+export const HOST = new Set(["Disk flushes (fsync)", "Waiting for a CPU (run queue)"])
 // Per-function rows of side A against side B, and the gate (failOver: percent, or null for none).
 // match: a regular expression, or any object with test(name, file) (the UI's own-files scope).
-// Rows leave out the collector's placeholders (MARKER); unnamed has, per kind, what the rows cannot show: the time in
-// stacks with no named frame and in placeholders.
+// Rows leave out the collector's placeholders (MARKER) and Go's method-value wrappers (f-fm, the same time as f);
+// unnamed has, per kind, what the rows cannot show: the time in stacks with no named frame and in placeholders.
+// The tables keep the top rows; the gate judges every function in scope (out.regressions; out.noise: rises it let pass).
 export function compare(A, B, { fns, match, top = 15, failOver = null } = {}) {
   // JS CPU on one side only (an SDK build against one without): both sides on the agent's CPU, the one measure they share
   if (!!A.side.jsCpu !== !!B.side.jsCpu) for (const X of [A, B]) if (X.agent) { X.cpu = X.agent.cpu; X.queries.cpu = X.agent.query; X.side.jsCpu = false }
-  const choose = (a, b) => fns ?? [...new Set([...Object.keys(a.fns), ...Object.keys(b.fns)])].filter((f) => !MARKER.test(f) && (!match || match.test(f, a.files?.[f] ?? b.files?.[f] ?? ""))).sort((x, y) => Math.max(a.fns[y] ?? 0, b.fns[y] ?? 0) - Math.max(a.fns[x] ?? 0, b.fns[x] ?? 0)).slice(0, top)
-  const out = { sides: { a: A.side, b: B.side }, cpu: [], waits: {}, memory: {}, cpuTotalNs: { a: A.cpu.total, b: B.cpu.total }, regressions: [] }
-  const cpu = { a: A.cpu, b: B.cpu }, calls = { a: A.calls, b: B.calls }
-  for (const fn of choose(cpu.a, cpu.b)) {
+  const all = (a, b) => fns ?? [...new Set([...Object.keys(a.fns), ...Object.keys(b.fns)])].filter((f) => !MARKER.test(f) && !(f.endsWith("-fm") && (f.slice(0, -3) in a.fns || f.slice(0, -3) in b.fns)) && (!match || match.test(f, a.files?.[f] ?? b.files?.[f] ?? ""))).sort((x, y) => Math.max(a.fns[y] ?? 0, b.fns[y] ?? 0) - Math.max(a.fns[x] ?? 0, b.fns[x] ?? 0))
+  const shown = (rows) => fns ? rows : rows.slice(0, top)
+  const out = { sides: { a: A.side, b: B.side }, cpu: [], waits: {}, memory: {}, cpuTotalNs: { a: A.cpu.total, b: B.cpu.total }, regressions: [], noise: [] }
+  const cpu = { a: A.cpu, b: B.cpu }, calls = { a: A.calls, b: B.calls }, judged = { cpu: [], waits: {} }
+  for (const fn of all(cpu.a, cpu.b)) {
     const one = (w) => { const ns = cpu[w].fns[fn] ?? 0, n = calls[w].fns[fn] ?? 0; return { ns, share: cpu[w].total ? ns / cpu[w].total : 0, calls: n, nsPerCall: n ? ns / n : null } }
     const a = one("a"), b = one("b")
-    out.cpu.push({ fn, a, b, deltaPoints: 100 * (b.share - a.share) })
+    judged.cpu.push({ fn, a, b, deltaPoints: 100 * (b.share - a.share) })
   }
+  out.cpu = shown(judged.cpu)
   for (const [title] of WAITS) {
     const wait = { a: A.waits[title].wait, b: B.waits[title].wait }, n = { a: A.waits[title].calls, b: B.waits[title].calls }
     const rows = []
-    for (const fn of choose(wait.a, wait.b)) {
+    for (const fn of all(wait.a, wait.b)) {
       const one = (w) => { const ns = wait[w].fns[fn] ?? 0, c = n[w].fns[fn] ?? 0; return { calls: c, ns, nsPerCall: c ? ns / c : null } }
       const a = one("a"), b = one("b")
       if (a.calls || b.calls) rows.push({ fn, a, b })
     }
-    out.waits[title] = rows
+    judged.waits[title] = rows
+    out.waits[title] = shown(rows)
   }
   const cover = (t) => ({ total: t.total, unnamed: t.unnamed ?? 0, runtime: t.runtime ?? 0, notUnwound: Object.entries(t.fns).reduce((s, [f, v]) => s + (MARKER.test(f) ? v : 0), 0) })
   out.unnamed = { cpu: { a: cover(A.cpu), b: cover(B.cpu) }, ...Object.fromEntries(WAITS.map(([t]) => [t, { a: cover(A.waits[t].wait), b: cover(B.waits[t].wait) }])) }
@@ -321,28 +334,77 @@ export function compare(A, B, { fns, match, top = 15, failOver = null } = {}) {
   for (const type of new Set([...Object.keys(A.memory), ...Object.keys(B.memory)])) {
     const m = { a: A.memory[type]?.prof ?? none, b: B.memory[type]?.prof ?? none }
     // live memory (not a delta) is a series of snapshots: their sum over a window has no meaning, their shares do
-    if (m.a.total || m.b.total) out.memory[type] = { live: (A.memory[type] ?? B.memory[type]).live, rows: choose(m.a, m.b).map((fn) => ({ fn, a: m.a.fns[fn] ?? 0, b: m.b.fns[fn] ?? 0, shareA: m.a.total ? (m.a.fns[fn] ?? 0) / m.a.total : 0, shareB: m.b.total ? (m.b.fns[fn] ?? 0) / m.b.total : 0 })) }
+    if (m.a.total || m.b.total) out.memory[type] = { live: (A.memory[type] ?? B.memory[type]).live, rows: shown(all(m.a, m.b)).map((fn) => ({ fn, a: m.a.fns[fn] ?? 0, b: m.b.fns[fn] ?? 0, shareA: m.a.total ? (m.a.fns[fn] ?? 0) / m.a.total : 0, shareB: m.b.total ? (m.b.fns[fn] ?? 0) / m.b.total : 0 })) }
   }
+  if (failOver == null) return out
   // --- gate ---
-  const rose = (a, b) => a > 0 && b > a * (1 + failOver / 100)
-  if (failOver != null) {
-    for (const r of out.cpu) {
-      if (r.a.calls >= 10 && r.b.calls >= 10 && rose(r.a.nsPerCall, r.b.nsPerCall)) out.regressions.push(`${r.fn}: CPU ${(r.a.nsPerCall / 1e6).toFixed(2)} → ${(r.b.nsPerCall / 1e6).toFixed(2)} ms per call`)
-      else if (!(r.a.calls && r.b.calls) && r.a.share >= 0.01 && rose(r.a.share, r.b.share)) out.regressions.push(`${r.fn}: share of the app's CPU ${(100 * r.a.share).toFixed(1)}% → ${(100 * r.b.share).toFixed(1)}%`)
-    }
-    for (const [title, rows] of Object.entries(out.waits)) for (const r of rows)
-      if (!IDLE.has(title) && r.a.calls >= 10 && r.b.calls >= 10 && rose(r.a.nsPerCall, r.b.nsPerCall)) out.regressions.push(`${r.fn}: ${title.toLowerCase()} ${(r.a.nsPerCall / 1e6).toFixed(2)} → ${(r.b.nsPerCall / 1e6).toFixed(2)} ms per call`)
+  // A row that rose by more than failOver is slower (r.gate "slower"), unless the rise is noise (r.gate "noise"):
+  // - the rise past failOver must be at least 3 standard errors of the two sides' counts (on the log of the ratio:
+  //   √(1/nA + 1/nB)): CPU samples (19 a second), or calls for a wait (taking a wait's spread as its mean); 6 → 16
+  //   samples never counts, 2,000 → 4,000 does; 13 calls of 4 ms against 12 of 10 ms never counts
+  // - a wait per call must also grow by at least 1 ms: sub-millisecond waits move with the host's load, not the code
+  // - disk flushes and run-queue waits per call (HOST) are always noise
+  const rose = (a, b) => a > 0 && b > a * (1 + failOver / 100), sure = (a, b, na, nb) => Math.log(b / a / (1 + failOver / 100)) > 3 * Math.sqrt(1 / na + 1 / nb)
+  const hits = { slower: [], noise: [] }
+  const ms = (a, b) => `${(a / 1e6).toFixed(2)} → ${(b / 1e6).toFixed(2)} ms per call`
+  const judge = (r, kind, a, b, text, why) => {
+    if (!rose(a, b)) return
+    r.gate = why ? "noise" : "slower"
+    hits[r.gate].push({ fn: r.fn, key: [kind, r.a.calls, r.a.ns, r.b.calls, r.b.ns].join(), text: why ? `${text} (${why})` : text })
+  }
+  for (const r of judged.cpu) {
+    const na = Math.max(1, r.a.ns / SAMPLE_NS), nb = Math.max(1, r.b.ns / SAMPLE_NS), few = `${Math.round(na)} → ${Math.round(nb)} CPU samples, too few to tell`
+    if (r.a.calls >= 10 && r.b.calls >= 10) judge(r, "cpu", r.a.nsPerCall, r.b.nsPerCall, `CPU ${ms(r.a.nsPerCall, r.b.nsPerCall)}`, !sure(r.a.nsPerCall, r.b.nsPerCall, na, nb) && few)
+    else if (!(r.a.calls && r.b.calls) && r.a.share >= 0.01) judge(r, "cpu", r.a.share, r.b.share, `share of the app's CPU ${(100 * r.a.share).toFixed(1)}% → ${(100 * r.b.share).toFixed(1)}%`, !sure(r.a.share, r.b.share, na, nb) && few)
+  }
+  for (const [title, rows] of Object.entries(judged.waits)) for (const r of rows)
+    if (!IDLE.has(title) && r.a.calls >= 10 && r.b.calls >= 10) judge(r, title, r.a.nsPerCall, r.b.nsPerCall, `${title.toLowerCase()} ${ms(r.a.nsPerCall, r.b.nsPerCall)}`,
+      HOST.has(title) ? "follows the host's disk or CPU load, not the code" : r.b.nsPerCall - r.a.nsPerCall < MIN_WAIT_NS ? "less than 1 ms more per call"
+        : !sure(r.a.nsPerCall, r.b.nsPerCall, r.a.calls, r.b.calls) && `${r.a.calls} → ${r.b.calls} calls, too few to tell`)
+  // a caller whose wait is all one callee's has the same calls and time: one line, the callee first (rows are sorted by
+  // time, ties in the order of the stack, leaf first)
+  for (const k of ["slower", "noise"]) {
+    const by = new Map()
+    for (const h of hits[k]) by.has(h.key) ? by.get(h.key).push(h) : by.set(h.key, [h])
+    out[k === "slower" ? "regressions" : "noise"] = [...by.values()].map(([h, ...also]) => `${h.fn}: ${h.text}${also.length ? `; the same calls also under ${also.map((x) => x.fn).join(", ")}` : ""}`)
   }
   return out
 }
+// the gate's noise floors: one CPU sample (the agent's and the SDK's 19 Hz) and the smallest wait rise per call judged
+export const SAMPLE_NS = 1e9 / 19, MIN_WAIT_NS = 1e6
 
-const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d }
+// The command line: --name value or --name=value, each name known; anything else is an error (exit 2), so a typo never
+// turns the gate off. --help prints the usage at the top of this file.
+const OPTIONS = ["container", "namespace", "a", "b", "since", "fn", "match", "top", "parca", "out", "fail-over"]
+export function parseArgs(argv) {
+  const o = {}
+  for (let i = 0; i < argv.length; i++) {
+    const [, k, v] = /^--([\w-]+)(?:=(.*))?$/s.exec(argv[i]) ?? []
+    if (!OPTIONS.includes(k)) throw new Error(`unknown option ${argv[i]} (see --help)`)
+    o[k] = v ?? argv[++i]
+    if (o[k] == null || (v == null && o[k].startsWith("--"))) throw new Error(`--${k} needs a value`)
+  }
+  for (const k of ["container", "a", "b"]) if (!o[k]) throw new Error(`--${k} is required (see --help)`)
+  if (o["fail-over"] != null) {
+    if (!/^\d+(\.\d+)?%?$/.test(o["fail-over"])) throw new Error(`--fail-over ${o["fail-over"]}: want a percentage, e.g. 25`)
+    o["fail-over"] = parseFloat(o["fail-over"])
+  }
+  if (o.top != null && !/^[1-9]\d*$/.test(o.top)) throw new Error(`--top ${o.top}: want a number of rows, e.g. 15`)
+  return o
+}
 
 async function main() {
-  const CONTAINER = arg("container"), TOP = Number(arg("top", 15)), FNS = arg("fn")?.split(",").map((s) => s.trim()).filter(Boolean)
+  const argv = process.argv.slice(2)
+  if (argv.includes("--help") || argv.includes("-h")) {
+    const src = readFileSync(fileURLToPath(import.meta.url), "utf8")
+    console.log(src.slice(src.indexOf("// usage:"), src.indexOf("// Needs the agent's")).replace(/^\/\/ ?/gm, "").trimEnd())
+    process.exit(0)
+  }
+  let o
+  try { o = parseArgs(argv) } catch (e) { console.error(e.message); process.exit(2) }
+  const arg = (k, d) => o[k] ?? d
+  const CONTAINER = arg("container"), NS = arg("namespace", null), TOP = Number(arg("top", 15)), FNS = arg("fn")?.split(",").map((s) => s.trim()).filter(Boolean)
   const MATCH = arg("match") === OWN_FILES.source ? OWN_FILES : arg("match") ? new RegExp(arg("match")) : null
-  const usage = "usage: node compare.mjs --container <name> --a version=<v>|<from>/<to> --b version=<v>|<from>/<to> [--since 1h] [--fn a,b | --match <regex>|own-files] [--top 15] [--parca http://localhost:7070] [--out results] [--fail-over 20]"
-  if (!CONTAINER || !arg("a") || !arg("b")) { console.error(usage); process.exit(2) }
   const since = /^(\d+)([smhd])$/.exec(arg("since", "1h"))
   if (!since) { console.error(`--since ${arg("since")}: want e.g. 30m, 6h, 2d`); process.exit(2) }
   const now = Date.now(), back = Number(since[1]) * { s: 1e3, m: 6e4, h: 36e5, d: 864e5 }[since[2]]
@@ -354,19 +416,19 @@ async function main() {
     return { range: [f, t] }
   }
   const S = { a: side(arg("a")), b: side(arg("b")) }
-  const failOver = arg("fail-over") == null ? null : Number(arg("fail-over"))
+  const failOver = arg("fail-over", null)
   const p = parcaClient(arg("parca", "localhost:7070"))
   const got = {}
   for (const w of ["a", "b"]) {
-    got[w] = await collect(p, CONTAINER, S[w].version, S[w].range)
+    got[w] = await collect(p, CONTAINER, S[w].version, S[w].range, NS)
     if (!got[w].side.containerIds.length) {
-      console.error(`side ${w.toUpperCase()}: no CPU profiles for container=~"${CONTAINER}"${S[w].version != null ? ` version="${S[w].version}"` : ""} between ${got[w].side.from} and ${got[w].side.to}. Check the name and version in Parca (labels container, version), or widen --since.`)
+      console.error(`side ${w.toUpperCase()}: no CPU profiles for container=~"${CONTAINER}"${S[w].version != null ? ` version="${S[w].version}"` : ""}${NS ? ` namespace="${NS}"` : ""} between ${got[w].side.from} and ${got[w].side.to}. Check the name and version in Parca (labels container, version), or widen --since.`)
       process.exit(2)
     }
   }
   if (S.a.version == null && S.b.version == null && S.a.range[1] + 10e3 > S.b.range[0] && S.b.range[1] + 10e3 > S.a.range[0])
     console.error("note: the two windows are less than 10 s apart; prioby writes every 10 s, so one window may count the other's calls")
-  const out = { container: CONTAINER, ...compare(got.a, got.b, { fns: FNS, match: MATCH, top: TOP, failOver }) }
+  const out = { container: CONTAINER, namespace: NS, ...compare(got.a, got.b, { fns: FNS, match: MATCH, top: TOP, failOver }) }
 
   // --- report ---
   const ms = (ns) => (ns / 1e6).toFixed(1)
@@ -395,7 +457,11 @@ async function main() {
     md.push("", type === "window_inuse_space" ? "## Memory from sampled 0.2 s windows (Python/Ruby SDK), share per function" : live ? "## Live memory (SDK), share per function" : `## Memory allocated (SDK, ${type})`, "",
       live ? "| function | share of live memory (A → B) |" : "| function | MiB allocated (A → B) | share (A → B) |", live ? "|---|---|" : "|---|---|---|",
       ...rows.map((r) => live ? `| ${r.fn} | ${arrow(r.shareA, r.shareB, pct)} |` : `| ${r.fn} | ${arrow(r.a, r.b, (v) => (v / 2 ** 20).toFixed(1))} | ${arrow(r.shareA, r.shareB, pct)} |`))
-  if (failOver != null) md.push("", `## Gate: more than ${failOver}% worse`, "", out.regressions.length ? out.regressions.map((r) => `- ${r}`).join("\n") : "Nothing rose by more than that.")
+  if (failOver != null) {
+    md.push("", `## Gate: more than ${failOver}% worse`, "", out.regressions.length ? out.regressions.map((r) => `- ${r}`).join("\n") : "Nothing rose by more than that.", "",
+      "Every function in scope is judged, not only the rows above. Not judged: rows with fewer than 10 calls on a side, CPU rows without call counts under 1% of the app's CPU, gRPC stream and Go channel waits (idle time); disk flush and run-queue times per call are the host's, not the code's.")
+    if (out.noise.length) md.push("", "Rose by more than that, but within noise (not counted):", "", out.noise.slice(0, 10).map((r) => `- ${r}`).join("\n") + (out.noise.length > 10 ? `\n- and ${out.noise.length - 10} more (the JSON report has them all)` : ""))
+  }
   if (!FNS && !MATCH) md.push("", "Rows are the functions with the most time, runtime and kernel frames included. Show only your own code with --match (e.g. --match '^main\\.') or name functions with --fn.")
   const text = md.join("\n") + "\n"
   console.log(text)

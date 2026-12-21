@@ -876,7 +876,7 @@ async function comparePage(q) {
     `<p class="muted small">Slower or faster means more than ${GATE}%. A function needs 10 calls on each side to be judged.</p>`
   // the same check from a shell or CI: windows as epoch ms; versions with --since, which counts back from when it runs
   const since = custom ? `${Math.ceil((Date.now() - custom[0]) / 6e4)}m` : $("#since").value
-  const cmd = compareCommand({ container: c, a: byTime ? { from: win.aFrom, to: win.aTo } : { version: A }, b: byTime ? { from: win.bFrom, to: win.bTo } : { version: B }, since, match, top, gate: GATE })
+  const cmd = compareCommand({ container: c, namespace: appNs, a: byTime ? { from: win.aFrom, to: win.aTo } : { version: A }, b: byTime ? { from: win.bFrom, to: win.bTo } : { version: B }, since, match, top, gate: GATE })
   h += `<details class="flame"><summary>Reproduce in CI</summary><pre class="cmd">${H(cmd)}</pre>
     <p class="small muted">The same gate as on this page (docs/compare.md). ${byTime ? "The windows are fixed times (epoch ms): the command reads the same minutes while Parca still holds them." : "<code>--since</code> counts back from when the command runs."}</p></details>`
   return h

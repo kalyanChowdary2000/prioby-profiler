@@ -215,11 +215,11 @@ test("patterns are bounded: long, nested-quantifier and back-reference patterns 
   assert.equal((await get("/api/apps?since=7d"))[0], 200)
 })
 
-test("compare: the gate names the function that got slower", async () => {
+test("compare: the gate's verdict per function; 10 calls a side are too few to call 30 → 45 ms slower", async () => {
   const [s, out] = await get("/api/compare?container=shop&a=1.0&b=2.0&failOver=20")
-  assert.equal(s, 200)
-  // main.handler calls main.listProducts, so it got slower too
-  assert.deepEqual(out.regressions.sort(), ["main.handler", "main.listProducts"].map((f) => `${f}: waits on the database and other services (network) 30.00 → 45.00 ms per call`))
+  assert.equal(s, 200); assert.deepEqual(out.regressions, [])
+  // main.handler's wait is all main.listProducts' (its callee): one line, not one per caller (UI-CMP-2)
+  assert.deepEqual(out.noise, ["main.listProducts: waits on the database and other services (network) 30.00 → 45.00 ms per call (10 → 10 calls, too few to tell); the same calls also under main.handler"])
   assert.equal((await get("/api/compare?container=shop&a=1.0&b=2.0&failOver=60"))[1].regressions.length, 0)
 })
 
@@ -227,7 +227,7 @@ test("compare two time windows of one app (no version label), as compare.mjs --a
   const [s, out] = await get(`/api/compare?container=shop&aFrom=${1.6e12}&aTo=${1.6e12 + 6e5}&bFrom=${1.8e12}&bTo=${1.8e12 + 6e5}&failOver=20`)
   assert.equal(s, 200, JSON.stringify(out)); assert.equal(out.note, null)
   assert.equal(out.sides.a.version, null); assert.deepEqual(out.sides.a.containerIds, ["aaa"]); assert.deepEqual(out.sides.b.containerIds, ["bbb"])
-  assert.ok(out.regressions.some((r) => r.startsWith("main.listProducts:")))
+  assert.ok(out.noise.some((r) => r.startsWith("main.listProducts:")))
   const [, near] = await get(`/api/compare?container=shop&aFrom=${1.6e12}&aTo=${1.6e12 + 6e5}&bFrom=${1.6e12 + 6e5 + 5e3}&bTo=${1.6e12 + 9e5}`)
   assert.match(near.note, /less than 10 s apart/)
   assert.equal((await get(`/api/compare?container=shop&aFrom=5&aTo=1&b=2.0`))[0], 400)

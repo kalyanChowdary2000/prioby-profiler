@@ -39,6 +39,9 @@ test("compareRows: judged like the gate, most slower first", () => {
   assert.equal(by.few.note, "too few calls to judge")
   assert.equal(by.tiny.note, "too small to judge")
   assert.equal(by.fewCpu.change, null) // counted calls on both sides, too few: compare.mjs does not fall back to the share
+  // a rise compare.mjs's gate called noise (too few CPU samples, under 1 ms more per call) is not shown as slower
+  const noisy = compareRows({ waits: { Net: [{ ...row("dns", side(50, 1e5), side(50, 2e5)), gate: "noise" }] }, cpu: [] }, () => null, ["CPU", "x"])
+  assert.equal(noisy[0].change, null); assert.equal(noisy[0].note, "+100%, within noise")
 })
 
 test("dataStart: the first slice with data, the server's dataFrom when given", () => {
@@ -111,6 +114,7 @@ test("compare by time: the windows from the URL, else the range and the period b
     "node tools/compare/compare.mjs --parca \"$PARCA\" --container '^bun-shop$' --a '1/2' --b '5/9' --match 'own-files' --top 15 --fail-over 25")
   assert.equal(compareCommand({ container: "it's", a: { version: "1.0" }, b: { version: "2.0" }, since: "6h", match: "", top: 10, gate: 25 }),
     "node tools/compare/compare.mjs --parca \"$PARCA\" --container '^it'\\''s$' --a 'version=1.0' --b 'version=2.0' --since 6h --top 10 --fail-over 25")
+  assert.match(compareCommand({ container: "api", namespace: "prod", a: { version: "1" }, b: { version: "2" }, since: "1h", match: "", top: 15, gate: 25 }), / --container '\^api\$' --namespace 'prod' --a /)
 })
 
 test("chartTable: a row per time, a column per line, — for a gap", () => {
