@@ -415,16 +415,12 @@ func run() int {
 	if h.pidNested {
 		pidns = tracer.PIDNamespaceTranslationModeAuto // the same as parca-agent --pid-namespace-translation-mode=auto
 	}
-	hz := 8 // sizes the tracer's stack ring (hz x CPUs x the largest trace): the budgeted walks need far less than 19 a second
-	if *doRubyCPU {
-		hz = cpuHz // perf sampling is attached only with -ruby-cpu
-	}
 	trc, err := tracer.NewTracer(ctx, &tracer.Config{
 		ExecutableReporter:          noExec{},
 		TraceReporter:               r,
 		InterpretersConfig:          interp,
 		Intervals:                   times.New(5*time.Second, 5*time.Second, time.Minute),
-		SamplesPerSecond:            hz,
+		SamplesPerSecond:            cpuHz, // perf sampling is attached only with -ruby-cpu; also sizes the stack ring (8 lost most -lock stacks)
 		FilterErrorFrames:           true,
 		FilterIdleFrames:            true,
 		KernelVersionCheck:          true,
