@@ -19,9 +19,13 @@ for jdk in 25 21 17; do
 docker run --rm --cpus=1 -v "$PWD:/w" -w /w -e JDK=$jdk eclipse-temurin:$jdk-jdk sh -c '
   export PRIOBY_SDK_ENABLED=1 PRIOBY_SERVER=http://127.0.0.1:1 PRIOBY_FLUSH=0.3 &&
   if [ $JDK = 25 ]; then hooks="HttpClient.send, HttpClient.sendAsync, JDBC"; else hooks="HttpClient.send, HttpClient.sendAsync, JDBC (reads over 1 ms)"; fi &&
-  # forced failures, the app must still run: unreachable server; a JVM without the jdk.jfr module
-  java -javaagent:build/prioby.jar -cp build/prioby.jar prioby.Agent 2>build/err1 | grep -q "self-check ok" &&
+  # forced failures, the app must still run: unreachable server (given as host:port/, and PRIOBY_FLUSH with a unit);
+  # an unreadable PRIOBY_FLUSH (10 s); a JVM without the jdk.jfr module
+  PRIOBY_SERVER=127.0.0.1:1/ PRIOBY_FLUSH=0.3s java -javaagent:build/prioby.jar -cp build/prioby.jar prioby.Agent 2>build/err1 | grep -q "self-check ok" &&
   grep -q "^prioby: sdk 1.1.0 on, sending to http://127.0.0.1:1; hooks: $hooks; memory: on" build/err1 && grep -q "^prioby: flush: " build/err1 &&
+  ! grep -q PRIOBY_FLUSH build/err1 &&
+  PRIOBY_FLUSH=x java -javaagent:build/prioby.jar -cp build/prioby.jar prioby.Agent 2>build/err1 | grep -q "self-check ok" &&
+  grep -q "^prioby: PRIOBY_FLUSH=x is not seconds between 0 and 86400: using 10" build/err1 && grep -q "^prioby: sdk 1.1.0 on" build/err1 &&
   # JDBC: Statements called from loadOrders are timed as kind db under it (Java 25: every call, with its operation);
   # HttpClient: send under fetchOne, and sendAsync under fetchQuotes; memory under fill. PRIOBY_FLUSH=60:
   # only the upload at exit is tried (it fails: unreachable server)

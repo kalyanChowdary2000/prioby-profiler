@@ -26,6 +26,8 @@ uvicorn main:app --workers 4                       # unchanged start command
 
 Every Python process started with this environment loads the SDK and prints the startup line, short helper processes included. If the image already has a `sitecustomize.py`, add `import prioby` to it instead.
 
+- The activation line needs the file in the image: `python -m prioby` stops with `No module named prioby` when the package is not installed. Set it in the Dockerfile, next to the `COPY` of the SDK (as below), not in deployment settings shared with images that lack the file. `PRIOBY_SDK_ENABLED` switches the SDK off only when the file is there.
+
 Dockerfile:
 
 ```dockerfile
@@ -80,7 +82,19 @@ Sends `prioby_calls` with `calls` (exact count) and `call_time` (nanoseconds fro
 
 Off unless `PRIOBY_MEMORY=1`: it cost 19–28% of requests in the lab ([README](README.md#cost-measured-in-the-lab)); the async hooks alone cost about 5%. The startup line ends with `memory: on` or `memory: off`.
 
-`tracemalloc`, switched on for 0.2 s of every 10 s. The value is the bytes of the objects allocated in that window that are still alive at its end, by allocation stack: which functions allocate memory that stays, not how much memory the process holds (a service using 500 MB can show a few KB). It is sent as the sample type `window_inuse_space` (not `inuse_space`), so it is not mistaken for memory in use. `tracemalloc` records every allocation and cannot sample: always on, it made allocation-heavy code 10–17× slower in the lab, so the SDK switches it on only for that window. If the app runs `tracemalloc` itself, the SDK leaves it on and reports what it traces.
+`tracemalloc`, switched on for 0.2 s of every 10 s. The value is the bytes of the objects allocated in that window that are still alive at its end, by allocation stack: which functions allocate memory that stays, not how much memory the process holds (a service using 500 MB can show a few KB). It is sent as the sample type `window_inuse_space` (not `inuse_space`), so it is not mistaken for memory in use. `tracemalloc` records every allocation and cannot sample: always on, it made allocation-heavy code 10–17× slower in the lab, so the SDK switches it on only for that window. If the app runs `tracemalloc` itself, the SDK leaves it on and reports what it traces. The SDK takes its snapshot at the end of the window and switches `tracemalloc` off before it uploads, so a slow or unreachable server does not keep it on.
+
+## HTTPS with a private CA
+
+With `PRIOBY_SERVER=https://…` the SDK checks the server's certificate against the system's CA certificates (OpenSSL, through `ssl`). If a private CA signed it (the secure Parca setup's own CA, for example), point `SSL_CERT_FILE` at a PEM file holding that CA:
+
+```dockerfile
+COPY ca.pem /opt/prioby/ca.pem
+RUN cat /etc/ssl/certs/ca-certificates.crt /opt/prioby/ca.pem > /opt/prioby/ca-bundle.pem
+ENV SSL_CERT_FILE=/opt/prioby/ca-bundle.pem
+```
+
+`SSL_CERT_FILE` replaces the system list for the whole process, so the bundle above keeps the public CAs for the app's own HTTPS calls. An untrusted certificate shows as `prioby: writeraw: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate …>`.
 
 ## Self-check
 
@@ -88,4 +102,4 @@ Off unless `PRIOBY_MEMORY=1`: it cost 19–28% of requests in the lab ([README](
 cd sdk/python && python -m prioby   # prints "self-check ok"
 ```
 
-It also runs small apps with the SDK on: one with a library that fails on import, one whose API changed, an unreachable server and its own `tracemalloc` (the app must run to the end and keep its `tracemalloc`), and one that forks with `PRIOBY_MEMORY=1`, against a local test server (the child must send, with the token header and labels, and `window_inuse_space` must arrive). A last app uses fake `asyncpg`, `psycopg`, `aiomysql`, `motor` (futures, `to_list`, `async for`), `redis.asyncio`, `aiohttp`, `httpx`, `grpcio` and `grpc.aio` and `PRIOBY_COUNT` (functions of `__main__`, a method, one that raises), with uploads every 60 s, so everything comes from the last upload at exit; it checks each hook's caller and call count (one call for an `aiohttp` request and its body), the `operation` labels, the `other` label past 50, the call counts and time sent, and that no memory is sent by default.
+It also runs small apps with the SDK on: one with a library that fails on import, one whose API changed, an unreachable server given as `host:port/` and its own `tracemalloc` (the app must run to the end and keep its `tracemalloc`), one with `PRIOBY_FLUSH=x` (a warning, then 10 s), one whose server accepts and never answers with `PRIOBY_MEMORY=1` (`tracemalloc` must be off while the upload waits), and one that forks with `PRIOBY_MEMORY=1`, against a local test server (the child must send, with the token header and labels, and `window_inuse_space` must arrive). A last app uses fake `asyncpg`, `psycopg`, `aiomysql`, `motor` (futures, `to_list`, `async for`), `redis.asyncio`, `aiohttp`, `httpx`, `grpcio` and `grpc.aio` and `PRIOBY_COUNT` (functions of `__main__`, a method, one that raises), with uploads every 60 s, so everything comes from the last upload at exit; it checks each hook's caller and call count (one call for an `aiohttp` request and its body), the `operation` labels, the `other` label past 50, the call counts and time sent, and that no memory is sent by default.

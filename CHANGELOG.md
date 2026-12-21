@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Python, Ruby, Java and .NET SDKs:** .NET now uploads on .NET 8 and 9 (its dependencies load in their own context; it sent nothing there before) and its memory is off unless `PRIOBY_MEMORY=1` (+31% CPU in an allocation-heavy app); `PRIOBY_SERVER` accepts `host:port` and a trailing `/`; `PRIOBY_FLUSH` accepts `10s` and an unreadable value warns and uses 10 instead of switching the SDK off; Python stops `tracemalloc` before each upload, not after it; Ruby samples stacks per call site (exact counts and times), 7–23 µs → 2–4 µs per hooked call; each language page says how to trust a private CA and that the activation line needs the SDK file in the image.
+
 ## v1.1.0 — 2026-12-20
 
 - **Install fixes and new install paths.** `deploy/compose.yml`, the Kubernetes manifests, the page and every SDK move to v1.1.0 together (`VERSION`, `scripts/bump-version.sh`); on main, compose.yml ran the v1.0.0 image with flags it does not have. CI now runs the built image with compose.yml's exact command line. New: a Helm chart (`deploy/helm/prioby`, [kubernetes.md](docs/kubernetes.md#helm)), the static collector binaries and a systemd unit in the release assets ([systemd.md](docs/systemd.md)), Prometheus alert rules for the collector (`deploy/prometheus/prioby-alerts.yaml`), and a tested override that puts Parca behind TLS and a bearer token with storage on a volume (`deploy/compose.parca-secure.yml`; new settings `PARCA_SCHEME`, `PARCA_INSECURE`; the agent now sends `PRIOBY_TOKEN` too).

@@ -9,7 +9,7 @@ The collector names waits from the kernel. Two things are not visible from the k
 | Python | [python.md](python.md) | `asyncpg`, `psycopg` (async), `aiomysql`, `motor`, `redis.asyncio`, `aiohttp`, `httpx` (async), `grpcio` and `grpc.aio` unary calls | with `PRIOBY_MEMORY=1`: bytes allocated in 0.2 s of every 10 s and still alive |
 | Ruby | [ruby.md](ruby.md) | `pg`, `mysql2`, `trilogy`, `redis-client` (redis 5+), `Net::HTTP` | with `PRIOBY_MEMORY=1`: bytes allocated in 0.2 s of every 10 s and still alive |
 | Java | [java.md](java.md) | `HttpClient.send`, `HttpClient.sendAsync`, JDBC (`Statement.execute*`) | allocated bytes |
-| .NET | [dotnet.md](dotnet.md) | not needed: the collector names .NET async waits | allocated bytes |
+| .NET | [dotnet.md](dotnet.md) | not needed: the collector names .NET async waits | with `PRIOBY_MEMORY=1`: allocated bytes |
 
 Go and Rust have no SDK: their memory comes from their own pprof endpoints, which Parca scrapes.
 
@@ -32,12 +32,12 @@ After that the SDK writes only when something fails, at most one line a minute, 
 | Variable | Default | Meaning |
 |---|---|---|
 | `PRIOBY_SDK_ENABLED` | unset (off) | `1` switches the SDK on. Unset: no hooks, no threads, nothing sent |
-| `PRIOBY_SERVER` | `http://parca:7070` | Parca server base URL. **It must be reachable from the app** (see below) |
+| `PRIOBY_SERVER` | `http://parca:7070` | Parca server base URL. **It must be reachable from the app** (see below). `parca:7070` and a trailing `/` are accepted, as for the collector: `http://` is added and the `/` dropped. For `https://` with a private CA, see the language page |
 | `PRIOBY_SERVICE` | unset | Your name for the app, sent as the `service` label on every series. Use it to find the app on the Prioby page |
 | `PRIOBY_VERSION` | unset | The app's build version, sent as the `version` label (compare before and after a release) |
 | `PRIOBY_TOKEN` | unset | Sent as `Authorization: Bearer <token>` with every upload, for a proxy in front of Parca. Parca itself does not check it. Use `https://` in `PRIOBY_SERVER` when you set it |
-| `PRIOBY_FLUSH` | `10` | Seconds between uploads |
-| `PRIOBY_MEMORY` | off in Python and Ruby, on in Java and .NET; Node has no switch (on) | `1` sends memory (`prioby_memory`), `0` does not. Python and Ruby default to off: their memory costs the most ([below](#cost-measured-in-the-lab)). The startup line ends with `memory: on` or `memory: off` |
+| `PRIOBY_FLUSH` | `10` | Seconds between uploads, `10` or `10s`. A value the SDK cannot read prints a warning and uses 10 |
+| `PRIOBY_MEMORY` | off in Python, Ruby and .NET, on in Java; Node has no switch (on) | `1` sends memory (`prioby_memory`), `0` does not. Python, Ruby and .NET default to off: their memory costs the most ([below](#cost-measured-in-the-lab)). The startup line ends with `memory: on` or `memory: off` |
 | `PRIOBY_COUNT` | unset | Function names, comma-separated (`priced,Repo.save`), whose calls and time are counted exactly (`prioby_calls`). Node, Python 3.12+, Ruby, Java 25+, .NET. See [node.md](node.md#count-calls-of-your-functions), [python.md](python.md#count-calls-of-your-functions), [ruby.md](ruby.md#count-calls-of-your-methods), [java.md](java.md#count-calls-of-your-methods), [dotnet.md](dotnet.md#count-calls-of-your-methods) |
 
 Every upload has a 10 second time limit; a failed upload is not retried. At a normal exit (and for Node and Bun on SIGTERM when the app handles SIGTERM) every SDK sends what it collected since the last upload, waiting at most 2 s.
@@ -81,7 +81,7 @@ The SDKs use each runtime's own heap profiler, and the runtimes measure differen
 | Python | `prioby_memory` `window_inuse_space` (only with `PRIOBY_MEMORY=1`) | bytes still alive of the objects allocated during 0.2 s of every 10 s: not the memory the process holds | `tracemalloc` is too slow to keep on ([python.md](python.md)) |
 | Ruby | `prioby_memory` `window_inuse_space` (only with `PRIOBY_MEMORY=1`) | bytes still alive of the objects allocated during 0.2 s of every 10 s: not the memory the process holds | one frame per sample: the method that owns the allocating line, not the whole stack; each upload walks the whole heap ([ruby.md](ruby.md#memory)) |
 | Java | `prioby_memory` `alloc_space` | bytes allocated (the allocation rate), not what is still alive | JFR samples at most 150 allocations a second |
-| .NET | `prioby_memory` `alloc_space` | bytes allocated (the allocation rate), not what is still alive | one sample per ~100 KB allocated; no line numbers |
+| .NET | `prioby_memory` `alloc_space` (only with `PRIOBY_MEMORY=1`) | bytes allocated (the allocation rate), not what is still alive | one sample per ~100 KB allocated; no line numbers |
 
 "Still alive" answers *what holds memory*; "allocated" answers *what makes the garbage collector work*.
 
@@ -94,9 +94,9 @@ Requests served in 45 s by the same app with the SDK off and on, under the same 
 | Node.js | 10,811 → 11,058 (+2.3%); another run 11,361 → 11,214 (−1.3%); with the `http`/`https` hook (0.1.0): 10,781 → 10,552 (−2.1%) | Optional: V8 inlining off for exact memory names, −2.2% (mixed load) to −8.5% (memory-heavy load) |
 | Bun | 12,317 → 12,184 (−1.1%) | — |
 | Python | 9,142 → 7,409 (−19%); another run −25%; version 0.1.0: 8,617 → 6,218 (−28%), all with memory on | Worst case: a GIL-bound app where every seventh request allocates 10,000 strings. Async hooks alone, no memory: −5%, which is why memory is off unless `PRIOBY_MEMORY=1`. Start-up ~15 s slower in the lab container (not measured precisely) |
-| Ruby | 4,849 → 4,877 (+0.6%), memory on | A small heap. Memory walks the whole heap at each upload: ~110 ms per 2 million live objects on one CPU (Ruby 3.3), so it is off unless `PRIOBY_MEMORY=1` |
+| Ruby | 4,849 → 4,877 (+0.6%), memory on | A small heap. Memory walks the whole heap at each upload: ~110 ms per 2 million live objects on one CPU (Ruby 3.3), so it is off unless `PRIOBY_MEMORY=1`. Per hooked call (no-op `exec_params`, one CPU): 2.2–4.3 µs with the SDK, since stacks are sampled ([ruby.md](ruby.md#what-it-hooks)); it was 7–23 µs when every call took its stack |
 | Java | 5,527 → 5,522 (−0.1%) | — |
-| .NET | 10,825 → 10,628 (−1.8%) | +55 MiB memory; idle CPU 0.1–0.2% → 0.5–3.4%. `PRIOBY_MEMORY=0` does not start the EventPipe session behind memory, the likely source of most of this (not measured with it off) |
+| .NET | 10,825 → 10,628 (−1.8%), memory on | +55 MiB memory; idle CPU 0.1–0.2% → 0.5–3.4%. In an allocation-heavy app (~400,000 allocations/s, one CPU): +31% process CPU with memory on, none measurable with it off, so memory is off unless `PRIOBY_MEMORY=1` ([dotnet.md](dotnet.md#memory)) |
 
 ## Find the data
 

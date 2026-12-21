@@ -20,6 +20,8 @@ Add `-javaagent:/opt/prioby/prioby.jar` to the JVM options. Always also set `PRI
 | A start script, container entrypoint or app server you cannot edit | `JAVA_TOOL_OPTIONS="-javaagent:/opt/prioby/prioby.jar"` in the environment. The JVM prints `Picked up JAVA_TOOL_OPTIONS: …`; every JVM started with it loads the SDK (build tools too) |
 | Spring Boot with Maven | `mvn spring-boot:run -Dspring-boot.run.jvmArguments="-javaagent:/opt/prioby/prioby.jar"` |
 
+The jar must be in the image: with `-javaagent` pointing at a missing file the JVM itself refuses to start (`Error opening zip file or JAR manifest missing`), before the SDK runs. So set `JAVA_TOOL_OPTIONS` in the Dockerfile next to the `COPY` of the jar, as below, not in deployment settings shared with images that lack it. `PRIOBY_SDK_ENABLED` switches the SDK off only when the jar is there.
+
 Dockerfile:
 
 ```dockerfile
@@ -71,10 +73,21 @@ Java 25 or newer. Sends `prioby_calls` with `calls` (exact count) and `call_time
 
 JFR `jdk.ObjectAllocationSample`, at most 150 samples a second. This is the allocation rate (bytes allocated), not live bytes. `PRIOBY_MEMORY=0` turns it off; the async waits and call counts stay on.
 
+## HTTPS with a private CA
+
+With `PRIOBY_SERVER=https://…` the SDK checks the server's certificate against the JVM's trust store (`cacerts`). If a private CA signed it (the secure Parca setup's own CA, for example), add that CA to the image's JDK:
+
+```dockerfile
+COPY ca.pem /tmp/ca.pem
+RUN keytool -importcert -cacerts -noprompt -storepass changeit -alias prioby-ca -file /tmp/ca.pem
+```
+
+`-Djavax.net.ssl.trustStore=…` also works, but replaces the JDK's list for the whole JVM. An untrusted certificate shows as `prioby: flush: javax.net.ssl.SSLHandshakeException: (certificate_unknown) PKIX path building failed: …`.
+
 ## At exit
 
 When the JVM exits normally (end of `main`, `System.exit`, SIGTERM), a shutdown hook uploads what was recorded since the last upload, with 2 s limits to connect and to read the reply, so a short job still sends its data and a stuck server barely delays shutdown. A JVM killed with SIGKILL sends nothing more.
 
 ## Self-check
 
-`sh sdk/java/build.sh` runs the encoder and `operation` checks, then runs the self-check program as an app with the SDK on, on Java 25, 21 and 17: against an unreachable server (the startup line must list the hooks of that Java version, and the upload at exit must be tried); with a local HTTP server that answers after 30 ms (`send` must be recorded under its caller, and three `sendAsync` calls joined later in another method must be recorded as 3 calls under the method that made them); with allocations in one method (recorded under it; none with `PRIOBY_MEMORY=0`); with a `java.sql.Statement` whose `execute` of `SELECT * FROM orders` waits 30 ms on a local socket (three calls must be recorded as `db` under the calling method), and on Java 25 also 100 instant `UPDATE carts`, 2 `INSERT items` through `prepareStatement` and 60 different tables (50 labels and `other`), each counted exactly; with `PRIOBY_COUNT` (Java 25: 1005 calls of a static method, a slow one, one that throws and a nested class's method; Java 21 and 17: the message); on a JVM without `java.sql` and `java.net.http` (`hooks: none`); and on a JVM without the `jdk.jfr` module. All must run to the end and exit.
+`sh sdk/java/build.sh` runs the encoder and `operation` checks, then runs the self-check program as an app with the SDK on, on Java 25, 21 and 17: against an unreachable server given as `host:port/` with `PRIOBY_FLUSH=0.3s` (the startup line must list the hooks of that Java version and the server as `http://host:port`, and the upload at exit must be tried); with `PRIOBY_FLUSH=x` (a warning, then 10 s); with a local HTTP server that answers after 30 ms (`send` must be recorded under its caller, and three `sendAsync` calls joined later in another method must be recorded as 3 calls under the method that made them); with allocations in one method (recorded under it; none with `PRIOBY_MEMORY=0`); with a `java.sql.Statement` whose `execute` of `SELECT * FROM orders` waits 30 ms on a local socket (three calls must be recorded as `db` under the calling method), and on Java 25 also 100 instant `UPDATE carts`, 2 `INSERT items` through `prepareStatement` and 60 different tables (50 labels and `other`), each counted exactly; with `PRIOBY_COUNT` (Java 25: 1005 calls of a static method, a slow one, one that throws and a nested class's method; Java 21 and 17: the message); on a JVM without `java.sql` and `java.net.http` (`hooks: none`); and on a JVM without the `jdk.jfr` module. All must run to the end and exit.

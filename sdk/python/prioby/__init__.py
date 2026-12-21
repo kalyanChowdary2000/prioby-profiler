@@ -319,10 +319,10 @@ def _owner(filename, line):
     return m.get(line, "<module>")
 
 
-def _memory_cells():
-    if not _memory or not tracemalloc.is_tracing():
+def _memory_cells(snap):
+    if not snap:
         return []
-    snap = tracemalloc.take_snapshot().filter_traces([tracemalloc.Filter(False, tracemalloc.__file__), tracemalloc.Filter(False, _HERE + "/*")])
+    snap = snap.filter_traces([tracemalloc.Filter(False, tracemalloc.__file__), tracemalloc.Filter(False, _HERE + "/*")])
     cells = []
     for st in snap.statistics("traceback"):
         frames = tuple((_owner(f.filename, f.lineno), f.filename, f.lineno) for f in reversed(st.traceback))  # oldest-first -> leaf first
@@ -347,7 +347,7 @@ def _series(labels, prof):
     return {"labels": labels, "samples": [{"rawProfile": base64.b64encode(gzip.compress(pprof(**prof))).decode()}]}
 
 
-def _flush(server, timeout=10, memory=True):
+def _flush(server, timeout=10, mem=None):
     global _agg, _since
     with _lock:
         data, start, _agg, _since = _agg, _since, {}, time.time()
@@ -362,7 +362,6 @@ def _flush(server, timeout=10, memory=True):
         else:
             name, types, labels = "prioby_async", [("async_wait", "nanoseconds"), ("calls", "count")], {"kind": kind, **({"operation": op} if op else {})}
         out.append(_series(_labels(name, **labels), dict(types=types, period=("calls", "count"), cells=cells, start=start, dur=now - start)))
-    mem = memory and _memory_cells()
     if mem:  # duration 0: Parca stores it as a snapshot (gauge), not a delta. Not inuse_space: only the window's objects
         out.append(_series(_labels("prioby_memory"), dict(types=[("window_inuse_space", "bytes")], period=("space", "bytes"), cells=mem, start=now, dur=0)))
     if not out:
@@ -389,6 +388,13 @@ def _read(p):
         return ""
 
 
+def _stop_own_tracing():
+    global _own_tracing
+    if _own_tracing:
+        tracemalloc.stop()  # also frees its traces
+        _own_tracing = False
+
+
 def _loop(server, every):
     global _own_tracing
     while True:
@@ -401,13 +407,13 @@ def _loop(server, every):
             if _own_tracing:
                 tracemalloc.start(FRAMES)
             time.sleep(window)
-            _flush(server)
+            snap = _memory and tracemalloc.is_tracing() and tracemalloc.take_snapshot()
+            _stop_own_tracing()  # before the upload, which waits up to 10 s for a slow or unreachable server
+            _flush(server, mem=_memory_cells(snap))
         except Exception as e:  # drop the batch; never stop the app
             _warn(f"writeraw: {e}")
         finally:
-            if _own_tracing:
-                tracemalloc.stop()  # also frees its traces
-                _own_tracing = False
+            _stop_own_tracing()
 
 
 def _thread(server, every):
@@ -416,7 +422,7 @@ def _thread(server, every):
 
 def _at_exit(server):
     try:
-        _flush(server, EXIT_TIMEOUT_S, memory=False)
+        _flush(server, EXIT_TIMEOUT_S)
     except Exception as e:  # drop the batch; never delay the exit further
         _warn(f"writeraw at exit: {e}")
 
@@ -424,9 +430,14 @@ def _at_exit(server):
 def start():
     global _memory
     try:
-        server = os.environ.get("PRIOBY_SERVER", "http://parca:7070")
-        every = float(os.environ.get("PRIOBY_FLUSH", "10"))
-        if not 0 < every <= 86400:  # 0, negative or nan would spin a CPU
+        server = os.environ.get("PRIOBY_SERVER", "http://parca:7070").strip().rstrip("/")  # "parca:7070/" as the collector takes it
+        if "://" not in server:
+            server = "http://" + server
+        try:
+            every = float(os.environ.get("PRIOBY_FLUSH", "10").strip().removesuffix("s"))  # "10" or "10s"
+        except ValueError:
+            every = 0.0
+        if not 0 < every <= 86400:  # unreadable, 0, negative or nan (0 would spin a CPU)
             print(f"prioby: PRIOBY_FLUSH={os.environ['PRIOBY_FLUSH']} is not seconds between 0 and 86400: using 10", file=sys.stderr)
             every = 10.0
         _memory = os.environ.get("PRIOBY_MEMORY") == "1"
@@ -441,12 +452,10 @@ def start():
 
 def _after_fork(server, every):
     """A forked child (gunicorn, Celery prefork, multiprocessing fork) has no flush thread: start its own."""
-    global _lock, _agg, _since, _own_tracing
+    global _lock, _agg, _since
     try:
         _lock, _agg, _since = threading.Lock(), {}, time.time()  # the parent sends what it collected
-        if _own_tracing:  # forked inside the parent's tracing window: do not keep tracing in the child
-            tracemalloc.stop()
-            _own_tracing = False
+        _stop_own_tracing()  # forked inside the parent's tracing window: do not keep tracing in the child
         _thread(server, every)
     except Exception as e:
         _warn(f"after fork: {e!r}")

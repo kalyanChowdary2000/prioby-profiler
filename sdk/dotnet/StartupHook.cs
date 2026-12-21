@@ -8,14 +8,22 @@ internal class StartupHook
     public static void Initialize()
     {
         if (Environment.GetEnvironmentVariable("PRIOBY_SDK_ENABLED") != "1") return;
-        // The app's deps.json does not list our dependencies: load them from this assembly's folder.
-        var dir = Path.GetDirectoryName(typeof(StartupHook).Assembly.Location)!;
-        AssemblyLoadContext.Default.Resolving += (ctx, name) =>
+        try
+        {
+            // Prioby runs in its own load context with its dependencies from this folder: they are newer than the ones
+            // .NET 8 and 9 ship (System.Text.Json 10), which the app's own context would refuse to load
+            var self = typeof(StartupHook).Assembly.Location;
+            new Context(Path.GetDirectoryName(self)!).LoadFromAssemblyPath(self).GetType("Prioby.Sdk")!.GetMethod("Start")!.Invoke(null, null);
+        }
+        catch (Exception e) { Console.Error.WriteLine($"prioby: not started: {(e as TargetInvocationException)?.InnerException?.Message ?? e.Message}"); } // never stop the app
+    }
+
+    class Context(string dir) : AssemblyLoadContext("prioby")
+    {
+        protected override Assembly? Load(AssemblyName name)
         {
             var p = Path.Combine(dir, name.Name + ".dll");
-            return File.Exists(p) ? ctx.LoadFromAssemblyPath(p) : null;
-        };
-        try { Prioby.Sdk.Start(); }
-        catch (Exception e) { Console.Error.WriteLine($"prioby: not started: {e.Message}"); } // never stop the app
+            return File.Exists(p) ? LoadFromAssemblyPath(p) : null; // null: the framework's copy
+        }
     }
 }
