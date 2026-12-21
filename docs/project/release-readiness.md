@@ -10,7 +10,7 @@ How this list was made: seven reviewers read the repository (collector and insta
 
 ## 1. Where Prioby is today
 
-**It works, and it is measured** (lab, 8 apps in 8 languages, scored against each app's own timings; [compared with other tools](../../README.md#compared-with-other-tools), [NOTES](NOTES.md)):
+**It works, and it is measured** (lab, 8 apps in 8 languages, scored against each app's own timings; [compared with other tools](../overview.md#compared-with-other-tools), [NOTES](NOTES.md)):
 
 | What a user gets | Measured |
 |---|---|
@@ -182,7 +182,7 @@ Also: a docs site (GitHub shows the results and architecture pages as HTML sourc
 
 ### Measured in our lab
 
-Same apps, same planted problems, scored against each app's own timings. Prioby and stock Parca were measured **in the same run** (`lab/tool-matrix/results/fw-2026-12-16T11-08-52-829Z.json`). Pyroscope, Coroot and raw eBPF were measured **once, on 2026-12-14**, and are not rerun ([README](../../README.md#compared-with-other-tools)); OBI on 2026-12-14 too.
+Same apps, same planted problems, scored against each app's own timings. Prioby and stock Parca were measured **in the same run** (`lab/tool-matrix/results/fw-2026-12-16T11-08-52-829Z.json`). Pyroscope, Coroot and raw eBPF were measured **once, on 2026-12-14**, and are not rerun ([README](../overview.md#compared-with-other-tools)); OBI on 2026-12-14 too.
 
 | Problem | Prioby (no code change) | Stock Parca (agent off-CPU at 1) | Pyroscope (SDK in each app) | Coroot | OBI (traces) |
 |---|---|---|---|---|---|

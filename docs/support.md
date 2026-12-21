@@ -36,7 +36,7 @@ Untested, may work: managed node systems (Container-Optimized OS, Bottlerocket, 
 
 | Where | What runs | What it shows | What it does not |
 |---|---|---|---|
-| By hand: Docker Desktop's Linux 7.0 VM, arm64 (Mac) | the lab: 8 test apps scored by the judge, Online Boutique, the demo store, the end-to-end test (`tests/e2e`) | accuracy per language ([README](../README.md#compared-with-other-tools)), overhead ([numbers](numbers.md#overhead)), the 15 end-to-end scenarios | other kernels and x86_64 |
+| By hand: Docker Desktop's Linux 7.0 VM, arm64 (Mac) | the lab: 8 test apps scored by the judge, Online Boutique, the demo store, the end-to-end test (`tests/e2e`) | accuracy per language ([README](overview.md#compared-with-other-tools)), overhead ([numbers](numbers.md#overhead)), the 15 end-to-end scenarios | other kernels and x86_64 |
 | CI `bpf` job: GitHub's hosted runners, Ubuntu 22.04 and 24.04 x86_64 and 24.04 arm64 (Azure kernels, AppArmor on) | `prioby -check`, then the collector with compose.yml's capabilities and the default probes, then privileged with every probe (`-fsync -net -lock -fileio -runq -in -chan -gc`), each writing to a Parca server (`scripts/bpf-smoke.sh`); the systemd unit | the kernel's verifier accepts every program, every probe attaches, a profile reaches Parca. The run log prints the kernel version | accuracy, overhead, or any app named: no lab apps run there. Older LTS kernels (5.15, 6.1) are not among GitHub's runners |
 | CI `collector` job | `go test` in the image build, and the image run with compose.yml's exact flags | the flags in the install files exist | no eBPF |
 | kind, one node (2026-12-18) | Parca, agent, collector, page, a demo app | the Kubernetes path and labels | a real node or a managed cluster |
@@ -67,7 +67,7 @@ What other profilers have and Prioby does not (yet), and what to use instead:
 
 ## What you get per language
 
-Measured in this repository's lab: one test app per language with known slow functions, scored against each app's own timings ([compared with other tools](../README.md#compared-with-other-tools)). "Named" means the wait shows under your function in Parca. "App only" means the wait is timed and counted per app and destination port, but not tied to a function.
+Measured in this repository's lab: one test app per language with known slow functions, scored against each app's own timings ([compared with other tools](overview.md#compared-with-other-tools)). "Named" means the wait shows under your function in Parca. "App only" means the wait is timed and counted per app and destination port, but not tied to a function.
 
 | Language | Database wait | Network wait | Disk (fsync) | Async waits | Memory |
 |---|---|---|---|---|---|

@@ -267,4 +267,4 @@ The stock agent and Parca keep running. The profiles already written stay in Par
 
 ## What you get
 
-See the support matrix in the [README](../README.md#support). Every profile type starts with `prioby_` (collectors before 0.1.0 wrote `fireweave_net`, `fireweave_fsync` and `fireweave_ping`; see [upgrade.md](upgrade.md)).
+See the support matrix in the [README](overview.md#support). Every profile type starts with `prioby_` (collectors before 0.1.0 wrote `fireweave_net`, `fireweave_fsync` and `fireweave_ping`; see [upgrade.md](upgrade.md)).

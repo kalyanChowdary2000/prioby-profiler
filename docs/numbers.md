@@ -24,7 +24,7 @@ Every type starts with `prioby_`. Collectors built before 0.1.0 wrote the first 
 
 ## Exact totals, sampled stacks
 
-Since 2026-12-19. The accuracy tables in the [README](../README.md#compared-with-other-tools) were measured before this change (2026-12-14 to 2026-12-17), with every stack walked; they have not been re-measured yet.
+Since 2026-12-19. The accuracy tables in the [README](overview.md#compared-with-other-tools) were measured before this change (2026-12-14 to 2026-12-17), with every stack walked; they have not been re-measured yet.
 
 Prioby times every network round, every `fsync`, every incoming request, every Go call and wait and, with their flags, every lock wait, file read and write and run-queue wait. Every count and every summed time per process, port, kind, route and latency bucket is exact. Its numbers are totals: 1,000 database queries of 30 ms each show as about 30 s, and the `calls` value shows 1,000. Divide the two for the time per call (the compare script does this).
 
