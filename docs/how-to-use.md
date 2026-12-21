@@ -68,7 +68,7 @@ flowchart LR
     you(["You, in a browser"]) --> ui
 ```
 
-`deploy/compose.yml` starts the agent, the collector and the page (Compose project `prioby`). With `--profile parca` it also starts a Parca server for trying it out. That server keeps profiles in memory only (Parca's default, 512 MiB): they are lost when the container stops or restarts, and the oldest are dropped when the memory is full, so a busy host keeps minutes of data, not days. For longer history, use your own Parca server ([existing Parca](existing-parca.md)).
+`deploy/compose.yml` starts the agent, the collector and the page (Compose project `prioby`). With `--profile parca` it also starts a Parca server for trying it out. That server keeps profiles in memory only (Parca's default, 512 MiB): they are lost when the container stops or restarts, and all of them are dropped at once when the memory is full (every hour or two on a busy host). For longer history, turn on its storage ([install](install.md#parcas-memory-and-retention)) or use your own Parca server ([existing Parca](existing-parca.md)).
 
 ### Install
 
@@ -81,15 +81,18 @@ for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.
 # try it: also starts a Parca server on this machine
 docker compose --profile parca up -d
 
-# or: send to your own Parca server
-PARCA=10.0.0.5:7070 docker compose up -d
+# or: send to your own Parca server (one node name per host)
+PARCA=10.0.0.5:7070 NODE_NAME=$(hostname) docker compose up -d
+
+# this host already runs parca-agent: start only the collector and the page (existing-parca.md for the agent's labels)
+PARCA=10.0.0.5:7070 NODE_NAME=$(hostname) docker compose up -d prioby ui
 ```
 
 The commands below are written for a copy of this repository; in the folder with the three downloaded files, leave out `-f deploy/compose.yml`. Then:
 
 ```sh
 docker compose -f deploy/compose.yml ps                 # prioby and ui turn healthy within a minute
-docker compose -f deploy/compose.yml exec prioby /prioby -check -server http://parca:7070
+docker compose -f deploy/compose.yml run --rm prioby -check -server http://parca:7070
 ```
 
 `-check` prints one line per requirement, `ok`, `warn` or `FAIL`. A `FAIL` says what the host is missing ([troubleshooting](troubleshooting.md)). With your own Parca server, use its address after `-server`.
@@ -338,10 +341,10 @@ It exits 1 and names the functions when one got more than 25% worse per call, 2 
 - The collector keeps up to 5 minutes of data while Parca cannot be reached, and sends it when Parca is back. In the end-to-end test, Parca was stopped for 40 seconds: the collector held its windows, sent them afterwards and dropped none.
 - `prioby -check` on a host prints what it supports; the log prints `FAIL` lines at start.
 - With `-metrics :9464` (on in the Compose file and the manifest) the collector also serves Prometheus metrics on `/metrics`: [install.md](install.md#flags).
-- Upgrade: rebuild or pull the new images and restart ([upgrade.md](upgrade.md)).
+- Upgrade: take the new release's `compose.yml` and run `up -d` ([upgrade.md](upgrade.md)).
 - Something missing: [troubleshooting.md](troubleshooting.md).
 
-**Security in one paragraph**: the collector needs `hostPID` and six capabilities, not privileged mode; it reads the waits of every process on the host and sends function names, file paths and timings; no SQL text, request data, arguments or payloads. Parca, its write endpoint and the Prioby page have no login: keep them on a private network or behind an authenticating proxy. [SECURITY.md](../SECURITY.md).
+**Security in one paragraph**: the collector needs `hostPID` and six capabilities, not privileged mode; it reads the waits of every process on the host and sends function names, file paths and timings; no SQL text, request data, arguments or payloads. Parca and its write endpoint have no login, and the Prioby page has none unless `UI_USER` or `UI_TOKEN` is set: keep them on a private network or behind an authenticating proxy. [SECURITY.md](../SECURITY.md).
 
 ## 10. Remove it
 

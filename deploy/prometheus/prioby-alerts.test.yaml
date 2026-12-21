@@ -30,7 +30,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, job: prioby, instance: "down:9464" }
             exp_annotations:
-              summary: "Prioby on down:9464 dropped data: Parca was unreachable for more than 30 windows"
+              summary: "Prioby on down:9464 dropped data: Parca was unreachable for more than 30 windows, or rejected a window (4xx)"
               description: "Those windows' waits are lost. See PriobyParcaUnreachable."
   - interval: 1m
     input_series:

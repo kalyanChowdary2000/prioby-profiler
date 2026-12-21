@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Docs and Docker install:** `-check` runs with `docker compose run --rm` (works before `up` and while the collector restarts); the own-Parca commands set `NODE_NAME=$(hostname)` and show `up -d prioby ui` for hosts that already run parca-agent; new Compose settings `PRIOBY_UNIX`, `PRIOBY_SLOW`, `PARCA_SKIP_VERIFY`; `compose.parca-secure.yml` and `parca-proxy.Caddyfile` are release assets; the no-Compose and existing-Parca installs run the page image and serve `-metrics`; Kubernetes commands apply the release's files; Parca retention (the whole in-memory block is dropped at once), Parca and collector memory over time, upload volume and debug-info disk use re-measured; "Breaking in v1.1.0" in upgrade.md; SECURITY.md lists every label that leaves the host; troubleshooting rows for more log lines; the `PriobyWindowsDropped` alert also names 4xx rejections.
+
 ## v1.1.0 — 2026-12-20
 
 - **Install fixes and new install paths.** `deploy/compose.yml`, the Kubernetes manifests, the page and every SDK move to v1.1.0 together (`VERSION`, `scripts/bump-version.sh`); on main, compose.yml ran the v1.0.0 image with flags it does not have. CI now runs the built image with compose.yml's exact command line. New: a Helm chart (`deploy/helm/prioby`, [kubernetes.md](docs/kubernetes.md#helm)), the static collector binaries and a systemd unit in the release assets ([systemd.md](docs/systemd.md)), Prometheus alert rules for the collector (`deploy/prometheus/prioby-alerts.yaml`), and a tested override that puts Parca behind TLS and a bearer token with storage on a volume (`deploy/compose.parca-secure.yml`; new settings `PARCA_SCHEME`, `PARCA_INSECURE`; the agent now sends `PRIOBY_TOKEN` too).
@@ -22,10 +26,10 @@
 - **The Prioby page:** trace links from each slowest call (`TRACE_URL`); **Share of the app** over every kind of wait in your code; kinds Parca has no data for are left out instead of failing the page.
 - **Overhead benchmark** (`lab/tool-matrix/overhead.mjs`): apps' requests per second and p50/p99 without a profiler, with the agent, with Prioby's defaults and with every probe on, and what the profiler itself uses.
 - **Layer badges and sortable tables.** Each app shows **L1** (kernel, no code change) and **L3** when it sends SDK data; `/api/apps` gives `sdk`. Click any column title to sort a table.
-- **New kinds of wait** (collector flags `-lock`, `-fileio`, `-runq`, off by default): lock waits (futex), file reads and writes (`op=read|write`), and time ready to run but waiting for a CPU, per function (`prioby_lock`, `prioby_fileio`, `prioby_runq`). Short waits are summed without a stack. Go `sync.Mutex` waits are not seen (goroutines park).
+- **New kinds of wait** (collector flags `-lock`, `-fileio`, `-runq`, off by default): lock waits (futex), file reads and writes (`op=read|write`), and time ready to run but waiting for a CPU, per function (`prioby_lock`, `prioby_fileio`, `prioby_runq`). Short waits are summed without a stack.
 - **Network kinds:** every network call carries `proto` (tcp, udp, grpc, grpc-stream, http) and `reply` (none, closed, reset, refused, timeout, error). The page shows Network, Connecting, DNS, Failed calls and gRPC streams apart. Data written before this change has no `proto` and does not show under Network.
 - **Latency percentiles:** the collector counts every call in a power-of-two latency bucket (`le`); the function page shows p50, p95, p99 and the buckets (`/api/latency`).
-- **Slowest calls:** the 5 slowest calls of each process every 10 seconds, with start time, kind and destination (`prioby_slow`, `/api/slow`), on the app page and the function page.
+- **Slowest calls:** the slowest call of each process every 10 seconds (`-slow`, default 1), with start time, kind and destination (`prioby_slow`, `/api/slow`), on the app page and the function page.
 - **Go client calls:** gRPC unary calls, stream receives and `net/http` requests per caller, for PIE binaries too; stacks up to 127 frames.
 - **SDKs:** mysql2, ioredis and mongodb (Node) and JDBC (Java) hooks; database calls carry an `operation` label (`SELECT orders`); `PRIOBY_COUNT` (Node, Python) times each run exactly.
 - **The Prioby page:** a function's own time (**Its own**), bottom-up flame graphs and a box to hide frames, source links (`SOURCE_URL`, `SOURCE_STRIP`), the function page split by port, query, failure and read/write, and an **Other** column on the Functions table for the less common kinds.

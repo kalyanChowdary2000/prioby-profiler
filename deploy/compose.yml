@@ -2,8 +2,10 @@
 #
 #   Try it (also starts a Parca server to store the data; the Prioby page is http://localhost:7171):
 #     docker compose -f deploy/compose.yml --profile parca up -d
-#   Use your own Parca server (host:port of its gRPC/HTTP address, on a private network):
-#     PARCA=10.0.0.5:7070 docker compose -f deploy/compose.yml up -d
+#   Use your own Parca server (host:port of its gRPC/HTTP address, on a private network), one node name per host:
+#     PARCA=10.0.0.5:7070 NODE_NAME=$(hostname) docker compose -f deploy/compose.yml up -d
+#   This host already runs parca-agent: start only the collector and the page (docs/existing-parca.md for its labels):
+#     PARCA=10.0.0.5:7070 NODE_NAME=$(hostname) docker compose -f deploy/compose.yml up -d prioby ui
 #   Check:   docker compose -f deploy/compose.yml ps        (prioby turns "healthy" once it can write to Parca)
 #   Remove:  docker compose -f deploy/compose.yml --profile parca down
 #
@@ -16,13 +18,14 @@
 #   CPU_HZ          agent CPU samples per second                default 19
 #   PRIOBY_CALLS    native functions to count, comma-separated  default none (docs/install.md, -calls)
 #   PARCA_PORT      host port of the --profile parca server     default 7070
-#   PARCA_MEMORY    bytes the --profile parca server keeps profiles in; past it the oldest are dropped
-#                   default 536870912 (512 MiB, Parca's default; the process used about 2.7x that in the lab: docs/install.md)
+#   PARCA_MEMORY    bytes the --profile parca server keeps profiles in; when full, it drops all of them at once
+#                   default 536870912 (512 MiB, Parca's default; docs/install.md#parcas-memory-and-retention)
 #   PARCA_BIND      host address that port listens on           default 127.0.0.1 (this machine only; the
 #                   server has no login, so open it wider only on a private network)
 #   PRIOBY_TOKEN    bearer token sent with every write (collector, page and agent), for a proxy in front of Parca  default none
-#   PARCA_SCHEME    https for a Parca behind TLS (compose.parca-secure.yml)   default http
-#   PARCA_INSECURE  false makes the agent use TLS too                          default true (plain gRPC)
+#   PARCA_SKIP_VERIFY  true: the agent accepts a certificate it cannot verify (Caddy's own CA)  default false
+#   PRIOBY_UNIX     true: also time databases reached over a Unix socket (-unix)  default false
+#   PRIOBY_SLOW     slowest network calls kept per process and window (-slow)   default 1
 #   UI_PORT         host port of the Prioby page                default 7171 (on PARCA_BIND, like Parca's)
 #   UI_USER, UI_PASSWORD  a login for the Prioby page (basic auth)  default none: no login
 #   UI_USERS        more logins for the page: user:password pairs, comma-separated  default none
@@ -39,6 +42,7 @@ services:
       - --config-path=/etc/parca-agent/parca-agent.yaml
       - --remote-store-address=${PARCA:-parca:7070}
       - --remote-store-insecure=${PARCA_INSECURE:-true}
+      - --remote-store-insecure-skip-verify=${PARCA_SKIP_VERIFY:-false}
       - --off-cpu-threshold=${OFF_CPU:-0.1}
       - --profiling-cpu-sampling-frequency=${CPU_HZ:-19}
     environment: # read by the agent when set: bearer token for a proxy in front of Parca
@@ -58,7 +62,7 @@ services:
 
   prioby:
     image: ghcr.io/kalyanchowdary2000/prioby:v1.1.0
-    command: ["-server", "${PARCA_SCHEME:-http}://${PARCA:-parca:7070}", "-fsync", "-net", "-lock=${PRIOBY_LOCK:-false}", "-fileio=${PRIOBY_FILEIO:-false}", "-runq=${PRIOBY_RUNQ:-false}", "-in=${PRIOBY_IN:-false}", "-chan=${PRIOBY_CHAN:-false}", "-gc=${PRIOBY_GC:-false}", "-ruby-cpu=${PRIOBY_RUBY_CPU:-false}", "-calls=${PRIOBY_CALLS:-}", "-metrics", ":9464"] # /status for the Prioby page; not published on the host. -lock, -fileio, -runq, -in: off by default, they cost more (docs/numbers.md#overhead)
+    command: ["-server", "${PARCA_SCHEME:-http}://${PARCA:-parca:7070}", "-fsync", "-net", "-lock=${PRIOBY_LOCK:-false}", "-fileio=${PRIOBY_FILEIO:-false}", "-runq=${PRIOBY_RUNQ:-false}", "-in=${PRIOBY_IN:-false}", "-chan=${PRIOBY_CHAN:-false}", "-gc=${PRIOBY_GC:-false}", "-ruby-cpu=${PRIOBY_RUBY_CPU:-false}", "-unix=${PRIOBY_UNIX:-false}", "-slow=${PRIOBY_SLOW:-1}", "-calls=${PRIOBY_CALLS:-}", "-metrics", ":9464"] # /status for the Prioby page; not published on the host. -lock, -fileio, -runq, -in: off by default, they cost more (docs/numbers.md#overhead)
     environment:
       NODE_NAME: ${NODE_NAME:-docker-host} # the same node label as the agent
       PRIOBY_TOKEN: ${PRIOBY_TOKEN:-}
@@ -100,8 +104,9 @@ services:
   parca:
     profiles: [parca]
     image: ghcr.io/parca-dev/parca:v0.30.1
-    # Retention is memory: Parca v0.30.1 keeps profiles in --storage-active-memory and drops the oldest past it (no
-    # time-based retention flag). --enable-persistence (with a volume on --storage-path) is Parca's way to keep more.
+    # Retention is memory: Parca v0.30.1 keeps profiles in --storage-active-memory and, when that is full, drops them all
+    # at once (no retention by age). To keep history: compose.parca-secure.yml (storage on a volume). Uploaded debug info
+    # is kept in the container (/data); recreating the container clears it.
     command: [/parca, --http-address=:7070, --config-path=/etc/parca/parca.yaml, "--storage-active-memory=${PARCA_MEMORY:-536870912}"]
     ports: ["${PARCA_BIND:-127.0.0.1}:${PARCA_PORT:-7070}:7070"]
     volumes:

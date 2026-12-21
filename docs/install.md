@@ -28,12 +28,12 @@ docker compose -f deploy/compose.yml --profile parca up -d
 **Send to your own Parca server** (tested: v0.30.1). Put it on a private network: its write endpoint has no login ([SECURITY.md](../SECURITY.md)).
 
 ```sh
-PARCA=10.0.0.5:7070 docker compose -f deploy/compose.yml up -d
+PARCA=10.0.0.5:7070 NODE_NAME=$(hostname) docker compose -f deploy/compose.yml up -d
 ```
 
 The first run pulls the images. This starts three containers on the server:
 
-- **parca-agent**: the stock Parca agent (v0.52.1). It records what uses the CPU and uploads what Parca needs to name compiled code. Already set up with off-CPU recording at 0.1 and the labels the compare script needs (`container`, `container_id`, `version`; `deploy/parca-agent.yaml`). If this server already runs a `parca-agent`, stop it first: one is enough.
+- **parca-agent**: the stock Parca agent (v0.52.1). It records what uses the CPU and uploads what Parca needs to name compiled code. Already set up with off-CPU recording at 0.1 and the labels the compare script needs (`container`, `container_id`, `version`; `deploy/parca-agent.yaml`). If this server already runs a `parca-agent`, start only the other two (`... up -d prioby ui`) and give your agent the labels of [existing-parca.md](existing-parca.md#1-agent-labels): one agent per host is enough.
 - **prioby**: the collector. It records database, network and disk waits with the function that caused them.
 - **ui**: the Prioby page, http://localhost:7171 (`UI_PORT`): each app's slow functions with time per call, compare two builds, SDK data, each host's status ([ui.md](ui.md)). It only reads from Parca.
 
@@ -43,13 +43,14 @@ Optional settings go in front of the command, like `PARCA` above:
 |---|---|---|
 | `PARCA` | the Parca server of `--profile parca` | your Parca server, `host:port` |
 | `PARCA_SCHEME`, `PARCA_INSECURE` | `http`, `true` | `https` and `false` for a Parca server (or proxy) with TLS: the collector and the page use `https://`, the agent TLS |
-| `NODE_NAME` | `docker-host` | this server's name in Parca (`node` label) |
+| `NODE_NAME` | `docker-host` | this server's name in Parca (`node` label); give each host its own (`$(hostname)`) |
 | `OFF_CPU` | `0.1` | share of off-CPU events the agent records (below) |
 | `CPU_HZ` | `19` | agent CPU samples per second (below) |
 | `PRIOBY_CALLS` | none | native functions to count (`-calls`, below) |
-| `PRIOBY_LOCK`, `PRIOBY_FILEIO`, `PRIOBY_RUNQ`, `PRIOBY_IN`, `PRIOBY_CHAN`, `PRIOBY_GC`, `PRIOBY_RUBY_CPU` | `false` | `true` turns on `-lock`, `-fileio`, `-runq`, `-in`, `-chan`, `-gc`, `-ruby-cpu` (below) |
+| `PRIOBY_LOCK`, `PRIOBY_FILEIO`, `PRIOBY_RUNQ`, `PRIOBY_IN`, `PRIOBY_CHAN`, `PRIOBY_GC`, `PRIOBY_RUBY_CPU`, `PRIOBY_UNIX` | `false` | `true` turns on `-lock`, `-fileio`, `-runq`, `-in`, `-chan`, `-gc`, `-ruby-cpu`, `-unix` (below) |
+| `PRIOBY_SLOW` | `1` | slowest calls kept per process and window (`-slow`, below) |
 | `PARCA_PORT` | `7070` | web page port of the `--profile parca` server |
-| `PARCA_MEMORY` | `536870912` (512 MiB) | memory the `--profile parca` server keeps profiles in; past it the oldest are dropped ([below](#parcas-memory-and-retention)) |
+| `PARCA_MEMORY` | `536870912` (512 MiB) | memory the `--profile parca` server keeps profiles in; when full, it drops them all at once ([below](#parcas-memory-and-retention)) |
 | `PARCA_BIND` | `127.0.0.1` | address that port listens on; `0.0.0.0` opens it to the network (it has no login) |
 | `PRIOBY_TOKEN` | none | sent as `Authorization: Bearer <token>` with every write, for a proxy in front of Parca |
 | `UI_PORT` | `7171` | port of the Prioby page (on `PARCA_BIND`) |
@@ -57,7 +58,7 @@ Optional settings go in front of the command, like `PARCA` above:
 | `UI_USERS` | none | more logins for the Prioby page, one per person: `user:password` pairs, comma-separated |
 | `UI_TOKEN` | none | a bearer token for the Prioby page, for scripts and Prometheus |
 
-**Check it:** `docker compose -f deploy/compose.yml ps` shows `prioby` as `healthy` within a minute: it has written a test profile to Parca. `docker compose -f deploy/compose.yml exec prioby /prioby -check -server http://${PARCA:-parca:7070}` prints what this host supports (kernel, BTF, capabilities, the Parca server, container labels) with `ok`, `warn` or `FAIL` per line. On the Prioby page, your apps' waits appear 10 s after they do network or disk work, next to the agent's CPU profiles.
+**Check it:** `docker compose -f deploy/compose.yml ps` shows `prioby` as `healthy` within a minute: it has written a test profile to Parca. `docker compose -f deploy/compose.yml run --rm prioby -check -server http://${PARCA:-parca:7070}` prints what this host supports (kernel, BTF, capabilities, the Parca server, container labels) with `ok`, `warn` or `FAIL` per line; it works before `up` too, and while `prioby` restarts. On the Prioby page, your apps' waits appear 10 s after they do network or disk work, next to the agent's CPU profiles.
 
 **Remove:** `docker compose -f deploy/compose.yml --profile parca down`. Profiles already written stay in your own Parca server; the `--profile parca` server loses them.
 
@@ -76,7 +77,8 @@ Without Docker at all: the static binary and a systemd unit ([systemd.md](system
 Run the stock `parca-agent` as Parca documents it, with `--off-cpu-threshold=0.1` and the relabel rules of `deploy/parca-agent.yaml` (`--config-path`). Then:
 
 ```sh
-docker run -d --name prioby --restart unless-stopped \
+docker network create prioby
+docker run -d --name prioby --restart unless-stopped --network prioby \
   --pid host --cgroupns host \
   --cap-add BPF --cap-add PERFMON --cap-add SYS_PTRACE \
   --cap-add SYS_RESOURCE --cap-add SYSLOG --cap-add CHECKPOINT_RESTORE \
@@ -84,12 +86,20 @@ docker run -d --name prioby --restart unless-stopped \
   -v /sys/fs/cgroup:/sys/fs/cgroup:ro \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -e NODE_NAME=$(hostname) \
-  ghcr.io/kalyanchowdary2000/prioby:v1.1.0 -server http://<parca-host>:7070 -fsync -net
+  ghcr.io/kalyanchowdary2000/prioby:v1.1.0 -server http://<parca-host>:7070 -fsync -net -metrics :9464
 ```
 
-If the Parca server runs in Docker on the same host, add `--network <its network>` and use its container name in `-server`. The image is signed; to verify it: `cosign verify ghcr.io/kalyanchowdary2000/prioby:v1.1.0 --certificate-identity-regexp '^https://github.com/kalyanChowdary2000/prioby-profiler/' --certificate-oidc-issuer https://token.actions.githubusercontent.com`.
+The Prioby page, on the same network so it can read the collector's status:
 
-Check: `docker exec prioby /prioby -check -server http://<parca-host>:7070`, then `docker logs prioby` shows `probe fsync_wait attached` and `probe net_wait attached`, then every 60 s a `frames (...)` line. A frame type whose frames are all unnamed (`total/unnamed` equal), other than `native`, means its runtime is not being walked. Health check (writes one tiny `prioby_ping` profile): `docker exec prioby /prioby -server http://<parca-host>:7070 -ping`.
+```sh
+docker run -d --name prioby-ui --restart unless-stopped --network prioby -p 127.0.0.1:7171:7171 \
+  -e PARCA=http://<parca-host>:7070 -e PRIOBY_STATUS=prioby:9464 \
+  ghcr.io/kalyanchowdary2000/prioby-ui:v1.1.0
+```
+
+If the Parca server runs in Docker on the same host, `docker network connect prioby <its container>` and use its container name in `-server` and `PARCA`. The image is signed; to verify it: `cosign verify ghcr.io/kalyanchowdary2000/prioby:v1.1.0 --certificate-identity-regexp '^https://github.com/kalyanChowdary2000/prioby-profiler/' --certificate-oidc-issuer https://token.actions.githubusercontent.com`.
+
+Check: `docker logs prioby` shows any start-up check that is not `ok` (a `FAIL` line says what the host is missing), then `probe fsync_wait attached` and `probe net_wait attached`, then every 60 s a `frames (...)` line. A frame type whose frames are all unnamed (`total/unnamed` equal), other than `native`, means its runtime is not being walked. Health check (writes one tiny `prioby_ping` profile): `docker exec prioby /prioby -server http://<parca-host>:7070 -ping`.
 
 ## Flags
 
@@ -125,7 +135,13 @@ At start prioby runs the same checks as `-check` and logs each line that is not 
 
 When Parca cannot be reached, prioby keeps up to 30 unsent windows (5 minutes at `-flush 10s`) and sends them, oldest first, once it can; older windows are dropped and counted. A window Parca or a proxy rejects with a 4xx other than 401, 403, 408 and 429 (bad request, too large) is dropped at once and counted, so it does not hold back the newer ones; a 401 or 403 (a token being fixed or rotated) is kept and sent again like an outage. In the lab, a 46 s outage lost nothing: 199 of 200 fsync calls made during it arrived (the first call of a new process can be missed).
 
-Operator metrics (`-metrics`): `prioby_traces_total`, `prioby_net_unjoined_total`, `prioby_in_unjoined_total`, `prioby_ring_lost_total`, `prioby_go_calls_dropped_total`, `prioby_handoff_missed_total`, `prioby_lock_idle_dropped_total` and `prioby_lock_idle_dropped_seconds_total` (`-lock`: futex waits of Go's idle runtime threads left out), `prioby_sampling_shift`, `prioby_series_written_total`, `prioby_write_errors_total`, `prioby_windows_dropped_total`, `prioby_pending_windows`, `prioby_last_write_timestamp_seconds`, `prioby_build_info`.
+Operator metrics (`-metrics`), and when to worry:
+
+- `prioby_pending_windows`, `prioby_windows_dropped_total`, `prioby_write_errors_total`, `prioby_last_write_timestamp_seconds`: writes to Parca; the [alerts](#alerts) watch them. A dropped window is lost data (Parca unreachable for 30 windows, or a 4xx).
+- `prioby_ring_lost_total`: events lost to a full ring buffer. It should stay 0; if it grows, open an issue.
+- `prioby_net_unjoined_total`, `prioby_in_unjoined_total`, `prioby_handoff_missed_total`: calls whose stack never met their duration; their time is kept, under `[not unwound]` or the hand-off thread. They grow on every busy host (the lab: about 45,000 unjoined rounds in 20 hours); worry only when `[not unwound]` is a big share of an app's waits.
+- `prioby_go_calls_dropped_total`: Go calls of processes that exited before they could be read. Short-lived processes make it grow (the lab: about 12,000 in 20 hours).
+- `prioby_traces_total`, `prioby_series_written_total`, `prioby_sampling_shift`, `prioby_lock_idle_dropped_total`, `prioby_lock_idle_dropped_seconds_total` (`-lock`: futex waits of Go's idle runtime threads left out), `prioby_build_info`: for information.
 
 `-calls main.scoreOrders,score_orders` counts every call of the named functions, in every process on the host that runs a binary holding them. Name each function the way the Prioby page shows it: the exact symbol for C and Go (`main.scoreOrders`), the function's own name for Rust (`score_orders`; plain functions, not generic ones). It works only for compiled code (C, C++, Go, Rust) and needs:
 
@@ -162,9 +178,11 @@ Parca v0.30.1 has no login: anyone who reaches its port can read every profile a
 
 - **This machine only.** The `--profile parca` server listens on `127.0.0.1` (`PARCA_BIND`); the agent, the collector and the page reach it over the Compose network. From another computer: `ssh -L 7070:localhost:7070 <server>`.
 - **A private network.** Allow its port (7070, HTTP and gRPC on one port) only from the hosts that run the agent and the collector, and from the Prioby page, with your firewall or security groups. On Kubernetes, a NetworkPolicy ([kubernetes.md](kubernetes.md#protect-parca)).
-- **A reverse proxy that checks a token, with TLS**, in front of Parca. `deploy/compose.parca-secure.yml` does this with Caddy on the host that runs the `--profile parca` server, and keeps Parca's data on a volume:
+- **A reverse proxy that checks a token, with TLS**, in front of Parca. `deploy/compose.parca-secure.yml` does this with Caddy on the host that runs the `--profile parca` server, and keeps Parca's data on a volume. In the folder with the downloaded files, fetch its two files and leave out `deploy/`:
 
   ```sh
+  for f in compose.parca-secure.yml parca-proxy.Caddyfile; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.1.0/$f; done
+
   PARCA_TOKEN=<a long random token> PROXY_NAME=<this host's DNS name or IP> \
     docker compose -f deploy/compose.yml -f deploy/compose.parca-secure.yml --profile parca up -d
   ```
@@ -175,7 +193,7 @@ Parca v0.30.1 has no login: anyone who reaches its port can read every profile a
   PARCA_SCHEME=https PARCA=<PROXY_NAME>:7443 PARCA_INSECURE=false PRIOBY_TOKEN=<the token> docker compose -f deploy/compose.yml up -d
   ```
 
-  `PRIOBY_TOKEN` goes to the collector, the page and the agent (as `PARCA_BEARER_TOKEN`); `compare.mjs` reads it too. The agent's gRPC passes through the same port. TLS: by default Caddy's own CA (`PROXY_TLS=internal`), which senders do not trust yet: copy its root (`docker compose ... cp proxy:/data/caddy/pki/authorities/local/root.crt .`) and give it to the collector and page with `SSL_CERT_FILE`; the agent then needs `--remote-store-insecure-skip-verify`. For several hosts, use a certificate they trust: mount it and set `PROXY_TLS="/certs/cert.pem /certs/key.pem"`.
+  `PRIOBY_TOKEN` goes to the collector, the page and the agent (as `PARCA_BEARER_TOKEN`); `compare.mjs` reads it too. The agent's gRPC passes through the same port. TLS: by default Caddy's own CA (`PROXY_TLS=internal`), which senders do not trust yet: copy its root (`docker compose ... cp proxy:/data/caddy/pki/authorities/local/root.crt .`) and give it to the collector and page with `SSL_CERT_FILE`, and set `PARCA_SKIP_VERIFY=true` for the agent. For several hosts, use a certificate they trust: mount it and set `PROXY_TLS="/certs/cert.pem /certs/key.pem"`.
 
   Tested 2026-12-19 (Parca v0.30.1, Caddy 2.10.2, the collector over HTTPS with Caddy's root): without the token or with a wrong one, 401 for HTTP and gRPC; with it, the collector's write (`-ping`) and a read of the profile types succeeded and gRPC reached Parca's services; the profile types were still there after Parca restarted. Not tested: an agent sending through the proxy, and a certificate from a public CA.
 
@@ -183,11 +201,12 @@ The Prioby page has its own login (`UI_USER`, `UI_TOKEN`); with it, the page can
 
 ## Parca's memory and retention
 
-Parca v0.30.1 has no retention by age. It keeps profiles in memory, `--storage-active-memory` bytes (default 512 MiB; `PARCA_MEMORY` in the Compose file), and drops the oldest once that is full. Data is also lost when the server restarts. So the time you can look back is memory divided by the rate profiles arrive:
+Parca v0.30.1 has no retention by age. Without persistence it keeps profiles in one block in memory, `--storage-active-memory` bytes (default 512 MiB; `PARCA_MEMORY` in the Compose file). When the block is full, Parca drops all of it at once; a restart loses it too. So how far back you can look swings between a few minutes (right after a drop) and the block size divided by the rate profiles arrive (just before one).
 
-- In the lab (one host: 12 Online Boutique services, the demo store and Parca's own processes, all profiled), with the default 512 MiB, Parca used 1.35 GiB of RAM, and profiles from 11 hours earlier could still be read. The lab was idle for much of those hours, so that is not a measured limit. Give the process about 2.7× `PARCA_MEMORY` of RAM, as there.
-- To keep a working day of a busy host, raise it: `PARCA_MEMORY=4294967296` (4 GiB) is what the tool-matrix lab needed so it lost nothing in a run (`lab/parca/docker-compose.yml`).
-- To keep profiles across restarts and past memory, Parca has `--enable-persistence` (blocks written to the `object_storage` bucket of `parca.yaml`, with `--storage-path`); `deploy/compose.parca-secure.yml` turns it on with the WAL, on a Docker volume (profiles survived a Parca restart in the test above). It has no clean-up by age either: that volume grows until you remove old data, so watch its size. How much it holds per day was not measured.
+- Measured in the lab (one host, about 37 busy containers, 512 MiB): the block filled every 1 to 2.7 hours, and right after each drop only the last few minutes could be read. A compare against a build from before a drop finds no data (`no CPU profiles`). A bigger `PARCA_MEMORY` only spaces the drops further apart.
+- To keep history, turn on persistence: `deploy/compose.parca-secure.yml` does (`--enable-persistence` and the WAL, on a Docker volume), so full blocks stay readable, also across restarts. It has no clean-up by age: the volume grows until you remove old data. Use it for anything longer than a trial.
+- RAM: Parca used about 1.4 to 1.7 GiB at rest, but its heap reached about 8 GB while the page queried it (4.6 GiB in `docker stats` during 8 minutes of page loads). Give it several GiB; a memory limit near 2 GiB gets it killed, and without persistence that loses every profile.
+- Disk: the `--profile parca` server also keeps the debug info the agent uploads, in its container (`/data`): about 1.1 GB a day on the lab host, where builds change often. `docker compose --profile parca up -d --force-recreate parca` clears it (and the profiles); the agent uploads what it needs again.
 
 ## Alerts
 
@@ -199,10 +218,10 @@ The SDKs have no metrics endpoint: a failed upload is dropped and logged on the 
 
 Each host sends two streams to Parca:
 
-- **The collector:** one series per process and destination port with activity, every `-flush` (10 s). Its counter `prioby_series_written_total` (in `-metrics` and `/status`) gives the rate. Bytes per host ≈ series per second × the bytes of one series. Measured in the lab (the one host above, read from the collector container's network counter and its `/status`): 879 series in 10 minutes, 1.66 MB sent: 1.9 KB per series, 2.8 KB/s, about 240 MB a day; in the next 5 minutes, with the demo store under load, 795 series, 1.38 MB: 1.7 KB per series, 4.6 KB/s. The bytes include HTTP and TCP overhead (JSON with base64 pprof).
-- **The stock agent** (CPU and off-CPU at 0.1, 19 Hz, and the debuginfo of new binaries): it has no byte counter. Its container's network counter on the same host read 430 KB/s over 5 minutes and 590 KB/s over 2 minutes, while it was still uploading debuginfo (Parca's debuginfo `Upload` counter kept rising), so take that as an upper bound for a host with about 20 busy containers and many short-lived processes; its steady rate was not isolated. The agent, not Prioby, is most of a host's upload.
+- **The collector:** one series per process, port and kind with activity, every `-flush` (10 s). Its counter `prioby_series_written_total` (in `-metrics` and `/status`) gives the rate. Measured in the lab over 20 hours (one host, about 37 containers, `-fsync -net -in -gc`): about 125 series per window, about 1.2 KB each, so about 15 KB/s or 1.25 GB a day; about 45 KB/s while many containers started. Host daemons (dockerd, containerd-shim, Docker Desktop's init) and short-lived processes (each has its own `pid` label) add series; `-in` and `-gc` made about a quarter of them.
+- **The stock agent** (CPU and off-CPU at 0.1, 19 Hz, and the debug info of new binaries): on the same host, about 45 KB/s, 3.9 GB a day. The agent, not Prioby, is most of a host's upload.
 
-Budget per host: `rate(prioby_series_written_total[5m])` × 1.9 KB for the collector, plus the agent's own. The collector's part grows with the number of busy processes and ports and the depth of their stacks, not with the number of calls: a window sums every call of one stack into one sample.
+Budget per host: `rate(prioby_series_written_total[5m])` × 1.2 KB for the collector, plus the agent's own. The collector's part grows with the number of busy processes and ports, not with the number of calls: a window sums every call of one stack into one sample.
 
 ## Go's own profiles (pprof)
 
@@ -240,7 +259,7 @@ Guide: [compare.md](compare.md).
 ## Remove (without Compose)
 
 ```sh
-docker rm -f prioby
+docker rm -f prioby prioby-ui && docker network rm prioby
 ```
 
 The stock agent and Parca keep running. The profiles already written stay in Parca.

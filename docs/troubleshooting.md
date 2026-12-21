@@ -3,7 +3,7 @@
 Start with the host report. It names most problems in one line:
 
 ```sh
-docker compose -f deploy/compose.yml exec prioby /prioby -check -server http://${PARCA:-parca:7070}
+docker compose -f deploy/compose.yml run --rm prioby -check -server http://${PARCA:-parca:7070}
 docker compose -f deploy/compose.yml logs --tail 50 prioby
 ```
 
@@ -20,14 +20,16 @@ docker compose -f deploy/compose.yml logs --tail 50 prioby
 | `FAIL  CAP_… ` | a capability is missing | the six `cap_add` entries of `deploy/compose.yml` ([SECURITY.md](../SECURITY.md)) |
 | `load tracer: … system analysis request was not handled` | the node's PIDs are nested (kind, k3d, minikube with Docker, Docker in Docker) and the collector is v1.0.0 | collector v1.1.0 or later translates them; the stock agent needs `--pid-namespace-translation-mode=auto` ([kubernetes.md](kubernetes.md#kind)) |
 | `flag provided but not defined: -lock` (or `-fileio`, `-runq`, `-in`, `-chan`, `-gc`) | the Compose file is newer than the image it runs (v1.0.0 has none of these flags) | use the Compose file of the same release as the image (`deploy/compose.yml` pins it), or `docker compose pull` |
-| `probe lock_wait failed` / `fileio_wait` / `request_time`, with `-lock`, `-fileio` or `-in` | these return probes are written to tracefs `kprobe_events`; a host's AppArmor or SELinux profile for containers can deny that write | turn the flag off, or run the collector with `security_opt: [apparmor=unconfined]` (Compose) on that host; `-check` does not test this write |
 | `write: … connection refused` or `no such host` | Parca cannot be reached | check `PARCA`; from the prioby container, the server must be reachable at that address. prioby keeps 5 minutes of data and sends it once Parca is back |
 | `write: … 401` / `403` | a proxy in front of Parca wants a token (or another one) | set `PRIOBY_TOKEN`. Windows rejected with 401 or 403 are kept and sent again (up to 30), so fixing the token loses nothing; another 4xx (not 408, 429) drops the window and counts it |
-| `probe lock_wait: skipped: …`, `probe runq_wait: skipped: …` (any `skipped`) | that probe cannot load on this host; the others run | `-check`: `warn  kernel 5.15+ (for -lock)`, `warn  kernel 6.4+ (for -runq)` or `warn  tracefs kprobe_events writable` names the cause. The last one: an AppArmor or SELinux profile, or a read-only `/sys/kernel/debug`, blocks the return probes of `-lock`, `-fileio` and `-in` (untested hosts: [support](support.md)) |
+| `probe lock_wait: skipped: …`, `probe runq_wait: skipped: …` (any `skipped`) | that probe cannot load on this host; the others run | `-check`: `warn  kernel 5.15+ (for -lock)`, `warn  kernel 6.4+ (for -runq)` or `warn  tracefs kprobe_events writable` names the cause. The last one: an AppArmor or SELinux profile, or a read-only `/sys/kernel/debug`, blocks the return probes of `-lock`, `-fileio` and `-in`; run the collector with `security_opt: [apparmor=unconfined]` (Compose) on that host, or turn the flag off (untested hosts: [support](support.md)) |
 | `no probe could load (see above): running with nothing to write` | every probe asked for failed; prioby stays up (a restart would fail the same way) | the `skipped` lines above it say why |
 | `warn  agent's node label: …` (`-check`) | the agent and the collector write different `node` labels | set the same `NODE_NAME` for both (`deploy/compose.yml` does) |
-| `-server …: want a URL`, `-flush …`, `-calls …` | a flag is wrong (exit code 2) | fix the flag; `prioby -h` lists them |
-| `tracer stopped: unrecoverable error` | the eBPF tracer failed while running (exit code 1) | the container restarts; if it repeats, open an issue with the log |
+| `-server …: want a URL`, `-flush …`, `-calls …`, `-unix needs -net` | a flag is wrong (exit code 2) | fix the flag; `prioby -h` lists them |
+| `tracer stopped: unrecoverable error`, `sched monitor: …` | the eBPF tracer, or its process-exit tracepoint, failed (exit code 1) | the container restarts; if it repeats, open an issue with the log |
+| `write: … (window dropped: sending it again would fail the same way)` | Parca or a proxy rejected the window with a 4xx, often a proxy's body-size limit (413) | raise the proxy's request size limit; the alert `PriobyWindowsDropped` fires on these too |
+| `container labels: …`, repeated (at most every 15 s) | the Docker socket or the Kubernetes API cannot be read (Kubernetes: the ClusterRole) | profiles still arrive, with `container_id` but no `container` or `version`; mount the socket, or re-apply `prioby.yaml` for its role |
+| `grpc: pid N: executable not found …` | a Go process exited, or its binary was replaced, before the collector read it | nothing to do: short-lived processes; counted in `prioby_go_calls_dropped_total` |
 
 ## CPU stops for a few minutes after the collector is redeployed
 
@@ -77,7 +79,7 @@ Each SDK prints one line on start, for example `prioby: sdk 1.1.0 on, sending to
 
 ## Compare says "no CPU profiles for container …"
 
-The name or version does not match a label in Parca, or the build had no traffic in the last `--since`. Look the labels up on the Prioby page (**Explore**: the filter's value box lists the values of a label), and check that the agent has the relabel rules (`container`, `container_id`, `version`).
+The name or version does not match a label in Parca, the build had no traffic in the last `--since`, or Parca no longer has that data: without persistence it drops all its profiles at once when its memory is full ([install](install.md#parcas-memory-and-retention)); the Prioby page says where Parca's data starts. Look the labels up on the Prioby page (**Explore**: the filter's value box lists the values of a label), and check that the agent has the relabel rules (`container`, `container_id`, `version`).
 
 ## Still stuck
 

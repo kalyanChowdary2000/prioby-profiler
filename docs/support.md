@@ -1,12 +1,12 @@
 # Is my system supported?
 
-Run the check on the server first. It prints one line per requirement, `ok`, `warn` or `FAIL`, and exits 1 if something required is missing:
+Run the check on the server first, in the folder with the Compose file (it works before you start anything). It prints one line per requirement, `ok`, `warn` or `FAIL`, and exits 1 if something required is missing:
 
 ```sh
-docker compose -f deploy/compose.yml exec prioby /prioby -check -server http://parca:7070
+docker compose -f deploy/compose.yml run --rm prioby -check -server http://parca:7070
 ```
 
-Without Compose: `docker run --rm --pid host --cgroupns host --cap-add BPF --cap-add PERFMON --cap-add SYS_PTRACE --cap-add SYS_RESOURCE --cap-add SYSLOG --cap-add CHECKPOINT_RESTORE -v /sys/kernel/debug:/sys/kernel/debug prioby -check -server http://<parca>:7070`. prioby runs the same checks when it starts and stops with a clear line if one fails.
+Without Compose: `docker run --rm --pid host --cgroupns host --cap-add BPF --cap-add PERFMON --cap-add SYS_PTRACE --cap-add SYS_RESOURCE --cap-add SYSLOG --cap-add CHECKPOINT_RESTORE -v /sys/kernel/debug:/sys/kernel/debug -v /sys/fs/cgroup:/sys/fs/cgroup:ro ghcr.io/kalyanchowdary2000/prioby:v1.1.0 -check -server http://<parca>:7070`. prioby runs the same checks when it starts and stops with a clear line if one fails.
 
 ## Host
 

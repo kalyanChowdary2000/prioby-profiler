@@ -6,7 +6,12 @@
 
 Tested together: Parca server v0.30.1, parca-agent v0.52.1. Other versions have not been tested ([existing-parca.md](existing-parca.md#versions)). The SDKs carry the release's version from v1.1.0 on (they were 0.1.0 in v1.0.0).
 
-**From v1.0.0 to v1.1.0:** take the new release's `compose.yml` together with its image (the new `-lock`, `-fileio`, `-runq`, `-in`, `-chan` and `-gc` lines of the Compose file stop a v1.0.0 image at start). On Kubernetes, re-apply `prioby.yaml`: its liveness probe no longer writes to Parca.
+**Breaking in v1.1.0** (from v1.0.0):
+
+- Take the new release's `compose.yml` together with its image: its new flags stop a v1.0.0 image at start. On Kubernetes, re-apply `prioby.yaml` (its liveness probe no longer writes to Parca).
+- Network data written by v1.0.0 has no `proto` label, so the page and `compare.mjs` do not read it like v1.1.0's (Explore still shows it under `prioby_net`): do not gate a build recorded by v1.0.0 against one recorded by v1.1.0.
+- `prioby_slow` keeps the slowest call per process and window (was 5); `PRIOBY_SLOW=5` (`-slow 5`) brings back the old count.
+- Python and Ruby SDKs send memory only with `PRIOBY_MEMORY=1`, as `window_inuse_space` (was `inuse_space`): saved queries and alerts on `prioby_memory:inuse_space` need the new type.
 
 ## Upgrade
 

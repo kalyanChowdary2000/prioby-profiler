@@ -23,7 +23,7 @@ groups:
         expr: increase(prioby_windows_dropped_total[15m]) > 0
         labels: { severity: warning }
         annotations:
-          summary: "Prioby on {{ $labels.instance }} dropped data: Parca was unreachable for more than 30 windows"
+          summary: "Prioby on {{ $labels.instance }} dropped data: Parca was unreachable for more than 30 windows, or rejected a window (4xx)"
           description: "Those windows' waits are lost. See PriobyParcaUnreachable."
       - alert: PriobyNoWrites
         expr: time() - prioby_last_write_timestamp_seconds > 3600

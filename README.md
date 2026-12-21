@@ -75,8 +75,11 @@ for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.
 # try it on one machine (also starts a Parca server to store the data; the Prioby page: http://localhost:7171)
 docker compose --profile parca up -d
 
-# or send to your own Parca server
-PARCA=10.0.0.5:7070 docker compose up -d
+# or send to your own Parca server (one node name per host)
+PARCA=10.0.0.5:7070 NODE_NAME=$(hostname) docker compose up -d
+
+# this host already runs parca-agent: start only the collector and the page (docs/existing-parca.md)
+PARCA=10.0.0.5:7070 NODE_NAME=$(hostname) docker compose up -d prioby ui
 ```
 
 This runs the stock Parca agent, the Prioby collector and the Prioby page, already set up. A demo app with known slow functions and a walk-through: [quick start](docs/quickstart.md). Settings and the install without Compose: [install](docs/install.md); Kubernetes: [kubernetes](docs/kubernetes.md); with a Parca you already run: [existing Parca](docs/existing-parca.md). Something wrong: `prioby -check` and [troubleshooting](docs/troubleshooting.md).
@@ -153,7 +156,7 @@ What "Prioby" means in these tables: a full Prioby install. The Prioby collector
 | Python | −1.8% | −3.4% | −4.8% |
 | Java | +0.5% | −1.0% | −0.8% |
 
-Requests a second against no profiler at all. With no profiler, the same app already varied by 2 to 5% between rounds, so most of these are noise. The Prioby collector itself used 1.5% of one core and 232 MiB with its defaults (4.1% and 384 MiB with every probe); the Parca agent next to it used 7 to 11% and about 530 MiB.
+Requests a second against no profiler at all. With no profiler, the same app already varied by 2 to 5% between rounds, so most of these are noise. The Prioby collector itself used 1.5% of one core and 232 MiB with its defaults (4.1% and 384 MiB with every probe); the Parca agent next to it used 7 to 11% and about 530 MiB. Those are 30-second runs: after 20 hours on a busy host the collector used 440 to 550 MiB, so leave room above that in a memory limit ([numbers](docs/numbers.md#overhead)).
 
 **How it is measured.** `lab/tool-matrix/overhead.mjs` runs the same shop app in Go, Node.js, Python and Java, each capped at one CPU so that any CPU a profiler takes shows as fewer requests. Each gets the same mixed load (CPU, memory, disk writes with `fsync`, database queries, HTTP calls; 8 workers, 30 s) in four modes: no profiler, the Parca agent alone, the agent with Prioby's defaults, and the agent with every optional Prioby probe. Three rounds, each starting at a different mode; medians. `docker stats` samples the profilers every 5 s.
 

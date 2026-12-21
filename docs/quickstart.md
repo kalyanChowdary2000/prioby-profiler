@@ -10,7 +10,7 @@ cd prioby-profiler
 docker compose -f deploy/compose.yml --profile parca up -d
 ```
 
-The first run pulls the images. (Between releases, main names the next release's images: if the pull says `manifest unknown`, run `git checkout v1.0.0` first, or add `-f deploy/compose.build.yml --build` to build them.) Then check:
+The first run pulls the images. (Between releases, main names the next release's images: if the pull says `manifest unknown`, check out the last release with `git checkout $(git describe --tags --abbrev=0)`, or add `-f deploy/compose.build.yml --build` to build them.) Then check:
 
 ```sh
 docker compose -f deploy/compose.yml ps
