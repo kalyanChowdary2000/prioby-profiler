@@ -1,6 +1,6 @@
 // prioby_memory for .NET: GC AllocationTick events (one per ~100 KB allocated, with the allocating stack) from a live
 // EventPipe session on this process, resolved to method names by TraceEvent's TraceLog. Value: alloc_space (bytes).
-// PRIOBY_MEMORY=0: no EventPipe session at all (it costs ~55 MiB and idle CPU).
+// Only with PRIOBY_MEMORY=1, like Python and Ruby: the session costs ~50 MiB, and ~30% more CPU in an allocation-heavy app.
 // prioby_calls (PRIOBY_COUNT=fn1,fn2): calls and time of the app's methods with these names, wrapped by Harmony.
 // At exit, one last upload (2 s limit).
 // shortcut: async waits are not hooked: the collector already names .NET async DB/HTTP waits (NOTES P1/P7).
@@ -29,16 +29,18 @@ public static class Sdk
 
     public static void Start()
     {
-        var server = Env("PRIOBY_SERVER", "http://parca:7070");
-        var secs = double.Parse(Env("PRIOBY_FLUSH", "10"), System.Globalization.CultureInfo.InvariantCulture);
-        if (!(secs > 0 && secs <= 86400)) // Thread.Sleep throws on a negative or a huge value, which would end the app
+        var server = Env("PRIOBY_SERVER", "http://parca:7070").Trim().TrimEnd('/'); // "parca:7070/" as the collector takes it
+        if (!server.Contains("://")) server = "http://" + server;
+        // "10" or "10s"; Thread.Sleep throws on a negative or a huge value, which would end the app
+        if (!double.TryParse(Env("PRIOBY_FLUSH", "10").Trim().TrimEnd('s'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var secs) || !(secs > 0 && secs <= 86400))
         {
             Console.Error.WriteLine($"prioby: PRIOBY_FLUSH={Env("PRIOBY_FLUSH", "")} is not seconds between 0 and 86400: using 10");
             secs = 10;
         }
         var every = TimeSpan.FromSeconds(secs);
         var count = Env("PRIOBY_COUNT", "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Distinct().Order(StringComparer.Ordinal).ToArray();
-        var memory = Env("PRIOBY_MEMORY", "1") != "0";
+        var memory = Env("PRIOBY_MEMORY", "") == "1";
+        _ = JsonSerializer.Serialize(Labels("prioby_memory")); // loads the serializer now: if it cannot load, "not started", not a warning a minute
         if (memory) Memory();
         var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
         if (Env("PRIOBY_TOKEN", "") is { Length: > 0 } token) http.DefaultRequestHeaders.Authorization = new("Bearer", token);
@@ -47,18 +49,18 @@ public static class Sdk
             while (true)
             {
                 Thread.Sleep(every);
-                try { Flush(http, server); } catch (Exception e) { Warn($"writeraw: {e.Message}"); } // drop the batch
+                try { Flush(http, server); } catch (Exception e) { Warn($"writeraw: {Why(e)}"); } // drop the batch
             }
         }) { IsBackground = true, Name = "prioby-flush" }.Start();
         // the last batch (up to PRIOBY_FLUSH of data) at exit; a short limit so a stuck server barely delays shutdown
         AppDomain.CurrentDomain.ProcessExit += (_, _) =>
         {
             try { using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2)); Flush(http, server, cts.Token); }
-            catch (Exception e) { Warn($"writeraw: {e.Message}"); }
+            catch (Exception e) { Warn($"writeraw: {Why(e)}"); }
         };
         try { if (count.Length > 0) Count.Start(count); }
         catch (Exception e) { Warn($"count not started: {e.Message}"); count = []; }
-        Console.Error.WriteLine($"prioby: sdk {Version} on, sending to {server}; hooks: {(count.Length > 0 ? "count " + string.Join(' ', count) : "none")} (the collector names .NET waits); memory: {(memory ? "on" : "off (PRIOBY_MEMORY=0)")}");
+        Console.Error.WriteLine($"prioby: sdk {Version} on, sending to {server}; hooks: {(count.Length > 0 ? "count " + string.Join(' ', count) : "none")} (the collector names .NET waits); memory: {(memory ? "on" : "off")}");
     }
 
     static void Memory()
@@ -202,7 +204,7 @@ public static class Sdk
             {
                 // self-contained apps carry the framework beside the app: skip it by name as well as by folder
                 if (a.IsDynamic || a.Location.Length == 0 || a.Location.StartsWith(shared) || a == typeof(Sdk).Assembly || a == typeof(Harmony).Assembly
-                    || a.GetName().Name is "mscorlib" or "netstandard" || a.GetName().Name!.StartsWith("System.") || a.GetName().Name!.StartsWith("Microsoft.")) return;
+                    || a.GetName().Name is "mscorlib" or "netstandard" or "Prioby" || a.GetName().Name!.StartsWith("System.") || a.GetName().Name!.StartsWith("Microsoft.")) return;
                 lock (seen) if (!seen.Add(a)) return;
                 Type?[] types;
                 try { types = a.GetTypes(); } catch (ReflectionTypeLoadException e) { types = e.Types; }
@@ -280,6 +282,8 @@ public static class Sdk
         lock (Lock) return alloc.Values.Where(v => v.Frames.Any(f => f.StartsWith(under, StringComparison.Ordinal))).Sum(v => v.Bytes);
     }
 
+    // "The SSL connection could not be established, see inner exception." names the cause only in the inner one
+    static string Why(Exception e) => e.InnerException is { } i ? $"{e.Message} {Why(i)}" : e.Message;
     static string Env(string k, string d) => Environment.GetEnvironmentVariable(k) is { Length: > 0 } v ? v : d;
     static string Read(string p) { try { return File.ReadAllText(p); } catch { return ""; } }
     static void Warn(string m) { if (DateTime.UtcNow - warned < TimeSpan.FromMinutes(1)) return; warned = DateTime.UtcNow; Console.Error.WriteLine($"prioby: {m}"); }

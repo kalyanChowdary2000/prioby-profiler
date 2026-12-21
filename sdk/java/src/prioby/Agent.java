@@ -61,9 +61,12 @@ public final class Agent {
     }
 
     static void start() throws Exception {
-        String server = env("PRIOBY_SERVER", "http://parca:7070");
-        long asked = (long) (1000 * Double.parseDouble(env("PRIOBY_FLUSH", "10")));
-        if (!(asked > 0 && asked <= 86_400_000L)) // 0 or negative would spin a CPU
+        String given = env("PRIOBY_SERVER", "http://parca:7070").strip().replaceAll("/+$", ""); // "parca:7070/" as the collector takes it
+        String server = given.contains("://") ? given : "http://" + given;
+        long asked;
+        try { asked = (long) (1000 * Double.parseDouble(env("PRIOBY_FLUSH", "10").strip().replaceAll("s$", ""))); } // "10" or "10s"
+        catch (NumberFormatException x) { asked = 0; }
+        if (!(asked > 0 && asked <= 86_400_000L)) // unreadable, 0 or negative (0 would spin a CPU)
             System.err.println("prioby: PRIOBY_FLUSH=" + env("PRIOBY_FLUSH", "") + " is not seconds between 0 and 86400: using 10");
         long every = asked > 0 && asked <= 86_400_000L ? asked : 10_000;
         java.util.TreeSet<String> count = new java.util.TreeSet<>();

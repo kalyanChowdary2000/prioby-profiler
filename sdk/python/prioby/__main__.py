@@ -93,10 +93,23 @@ def _self_check():
             fh.write("raise RuntimeError('broken asyncpg')\n")
         app = ("import tracemalloc, time; tracemalloc.start(); import prioby; time.sleep(1.5)\n"
                "assert tracemalloc.is_tracing(), 'app tracemalloc stopped'\nprint('app ok')")
-        r = run(app, fake, PRIOBY_SERVER="http://127.0.0.1:1", PRIOBY_MEMORY="1")
+        r = run(app, fake, PRIOBY_SERVER=" 127.0.0.1:1/", PRIOBY_MEMORY="1", PRIOBY_FLUSH="0.5s")  # as the collector's PARCA
         assert r.returncode == 0 and "app ok" in r.stdout, f"app stopped: {r.returncode} {r.stderr}"
         assert "prioby: sdk 1.1.0 on, sending to http://127.0.0.1:1; hooks: " in r.stderr and "not hooked" in r.stderr, r.stderr
-        assert "; memory: on\n" in r.stderr, r.stderr
+        assert "; memory: on\n" in r.stderr and "PRIOBY_FLUSH" not in r.stderr, r.stderr
+        r = run("import prioby", fake, PRIOBY_FLUSH="x")
+        assert "PRIOBY_FLUSH=x is not seconds between 0 and 86400: using 10\n" in r.stderr and "prioby: sdk 1.1.0 on" in r.stderr, r.stderr
+
+        # memory: tracemalloc is off while an upload waits (a server that accepts and never answers): on 0.2 s per round
+        import socket
+        hang = socket.socket()
+        hang.bind(("127.0.0.1", 0))
+        hang.listen(8)
+        app = ("import time, tracemalloc, prioby\nn = on = 0\nt = time.time()\n"
+               "while time.time() - t < 3: n += 1; on += tracemalloc.is_tracing(); time.sleep(0.005)\nprint(on / n)")
+        r = run(app, fake, PRIOBY_SERVER=f"http://127.0.0.1:{hang.getsockname()[1]}", PRIOBY_MEMORY="1")
+        hang.close()
+        assert r.returncode == 0 and float(r.stdout) < 0.3, f"tracemalloc on during the upload: {r.stdout} {r.stderr}"
 
         # fork: the child starts its own flush thread and sends; token header and labels on every series
         got, raw = [], []
@@ -118,7 +131,7 @@ def _self_check():
         app = ("import os, time, prioby\npid = os.fork()\nkeep = []\nt = time.time()\n"
                "while time.time() - t < 2: keep.append(str(time.time())); time.sleep(0.001)\n"
                "if pid == 0: os._exit(0)\nos.waitpid(pid, 0)\nprint(pid)")
-        r = run(app, fake, PRIOBY_SERVER=f"http://127.0.0.1:{srv.server_port}", PRIOBY_TOKEN="t0k", PRIOBY_SERVICE="check", PRIOBY_MEMORY="1")
+        r = run(app, fake, PRIOBY_SERVER=f"127.0.0.1:{srv.server_port}/", PRIOBY_TOKEN="t0k", PRIOBY_SERVICE="check", PRIOBY_MEMORY="1")
         srv.shutdown()
         assert r.returncode == 0, r.stderr
         child = r.stdout.strip()
