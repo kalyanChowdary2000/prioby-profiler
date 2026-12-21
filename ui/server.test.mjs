@@ -19,8 +19,10 @@ function pprof(values, { root = "main.handler", files = {} } = {}) { // {fn: val
 // bun (ccc): a Bun app whose SDK sends JS CPU (prioby_cpu); the agent sees only kernel frames in it. shop 1.0 also
 // runs in Kubernetes namespace team-b (ddd); lonely runs on a host with no collector.
 const ID = { "1.0": "aaa", "2.0": "bbb" }, T1 = 1.7e12
+const asked = [] // every request to the fake Parca: path, query and range
 function parca(path, q) {
   const query = q.get("query") ?? q.get("merge.query") ?? ""
+  asked.push(`${path} ${query} ${q.get("start") ?? q.get("merge.start")} ${q.get("end") ?? q.get("merge.end")}`)
   const ids = Object.entries(ID).filter(([v, id]) => query.includes(`version="${v}"`) || new RegExp(`container_id=~"[^"]*${id}`).test(query)).map(([v]) => v)
   // shop by time alone (Compare's time windows): build 1.0 ran before T1, 2.0 after
   if (!ids.length && query.includes('container=~"^shop$"') && !query.includes("version=")) ids.push(Date.parse(q.get("start") ?? q.get("merge.start")) < T1 ? "1.0" : "2.0")
@@ -50,8 +52,12 @@ function parca(path, q) {
     if (query.startsWith("parca_agent") && query.endsWith("{}")) return { series: [series({ node: "n1", container_id: "aaa", container: "shop" }, 1), series({ node: "n1", container_id: "ccc", container: "bun" }, 1)] }
     if (query.startsWith("parca_agent") && query.includes('container=~"^bun$"')) return { series: [series({ container_id: "ccc", container: "bun" }, 1)] }
     if (query.startsWith("parca_agent")) return { series: ids.map((v) => series({ container_id: ID[v], version: v, container: "shop" }, 1)) }
-    if (query.startsWith("prioby_net:net_wait") && /^container,version(,namespace)?$/.test(by)) return { series: [series({ container: "shop", version: "1.0" }, 300e6)] }
-    if (query.startsWith("prioby_net:calls") && /^container,version(,namespace)?$/.test(by)) return { series: [series({ container: "shop", version: "1.0" }, 10)] }
+    if (query.startsWith("prioby_net:net_wait") && by === "container,version") return { series: [series({ container: "shop", version: "1.0" }, 300e6)] } // Explore's chart
+    if (query.startsWith("prioby_net:calls") && by === "container,version") return { series: [series({ container: "shop", version: "1.0" }, 10)] }
+    // the collector's series carry container_id, not container (it may have no Docker socket)
+    if (query.startsWith("prioby_net:net_wait") && by === "container_id") return { series: [series({ container_id: "aaa" }, 300e6)] }
+    if (query.startsWith("prioby_net:calls") && by === "container_id") return { series: [series({ container_id: "aaa" }, 10)] }
+    if (query.startsWith("prioby_net") && by === "node,container_id") return { series: [series({ node: "n1", container_id: "aaa" }, 10)] }
     if (by === "route,status,le") { // GET /orders/:id: 8 requests of 2-4 ms, 1 of 64-128 ms (a 500); POST /pay: 1 request
       const time = query.startsWith("prioby_in:request_time")
       return { series: [series({ route: "GET /orders/:id", status: "2xx", le: "4194304" }, time ? 24e6 : 8), series({ route: "GET /orders/:id", status: "5xx", le: "134217728" }, time ? 100e6 : 1), series({ route: "POST /pay", status: "2xx", le: "16777216" }, time ? 10e6 : 1)] }
@@ -64,7 +70,8 @@ function parca(path, q) {
     if (query.startsWith("prioby_async")) return { series: [series({ container_id: "aaa", service: "shop", sdk_version: "0.1.0", comm: "node", kind: "db" }, query.includes(":calls:") ? 4 : 8e6)] }
     if (query.startsWith("prioby_cpu")) return { series: [series({ container_id: "ccc", service: "bun", sdk_version: "0.1.0", comm: "bun" }, 9e8), // a Bun SDK that sends only JS CPU
       series({ container_id: "eee", prioby_version: "1.1.0", comm: "ruby" }, 5e8)] } // the collector's -ruby-cpu: not an SDK
-    if (query.startsWith("prioby_memory")) return { series: [series({ container_id: "aaa", service: "shop", sdk_version: "0.1.0", comm: "node" }, 1024)] }
+    if (query.startsWith("prioby_memory")) return { series: [series({ container_id: "aaa", service: "shop", sdk_version: "0.1.0", comm: "node" }, 1024),
+      series({ container_id: "ccc", service: "bun", sdk_version: "0.1.0", comm: "bun" }, 5e7)] } // the Bun SDK: its JS heap's total
     return { series: [] }
   }
   if (path === "/api/profiles/query") {
@@ -143,7 +150,8 @@ test("apps: one row per container and version, waits joined, host processes left
   assert.equal(s, 200)
   assert.deepEqual(apps.map((a) => `${a.namespace}/${a.container}@${a.version}`), ["/bun@", "/lonely@", "/shop@1.0", "team-b/shop@1.0", "/shop@2.0"])
   const bun = apps.shift(), lonely = apps.shift()
-  assert.equal(bun.sdk, true); assert.equal(bun.runtime, "bun") // a Bun app whose SDK sends only JS CPU: L3 too
+  assert.equal(bun.sdk, true); assert.equal(bun.runtime, "bun") // a Bun app whose SDK sends JS CPU: L3 too
+  assert.equal(bun.memBytes, 5e7); assert.equal(bun.memKind, "heap") // Bun's JS heap total, not a Python/Ruby window
   assert.equal(lonely.collector, false); assert.equal(lonely.netNs, null) // no collector on its host: not measured, not 0
   assert.equal(lonely.sdk, false) // its prioby_cpu comes from the collector's -ruby-cpu, not an SDK
   assert.equal(lonely.memBytes, 5e6); assert.equal(lonely.memKind, "go") // Go's own heap, from Parca's pprof scrape
@@ -154,6 +162,31 @@ test("apps: one row per container and version, waits joined, host processes left
   assert.equal(apps[0].memBytes, 1024); assert.equal(apps[0].memKind, "live"); assert.equal(apps[0].runtime, "node"); assert.equal(apps[1].memBytes, null)
   assert.equal(apps[0].collector, true); assert.equal(apps[1].netCalls, 0)
   assert.equal(apps[0].sdk, true); assert.equal(apps[1].sdk, false) // the L3 badge
+})
+
+test("one app page asks Parca for each merge once; readers of the same page share one run", async () => {
+  asked.length = 0
+  const url = "/api/app?container=shop&version=2.0&since=20m&match=auto"
+  const [[s1], [s2]] = await Promise.all([get(url), get(url)])
+  assert.equal(s1, 200); assert.equal(s2, 200)
+  const merges = asked.filter((x) => x.startsWith("/api/profiles/query "))
+  assert.ok(merges.length > 30, `${merges.length} merges`); assert.equal(new Set(merges).size, merges.length) // collect() and hotOf() share theirs
+  assert.ok(asked.filter((x) => x.startsWith("/api/profiles/types")).length <= 1) // the types are kept
+})
+
+test("profile types: an empty answer from a busy Parca is not kept; the next call asks again", async () => {
+  const { parcaClient } = await import("../tools/compare/compare.mjs")
+  const answers = [[], [{ name: "a", sampleType: "x" }, { name: "b", sampleType: "y" }]]
+  let n = 0
+  const srv = createServer((req, res) => { n++; res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify({ types: answers.shift() ?? [] })) })
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r))
+  try {
+    const c = parcaClient(`127.0.0.1:${srv.address().port}`)
+    assert.deepEqual(await c.types(), [])
+    assert.deepEqual((await c.types()).map((t) => t.name), ["a", "b"])
+    assert.deepEqual((await c.types()).map((t) => t.name), ["a", "b"])
+    assert.equal(n, 2) // the good answer is kept: no third question
+  } finally { srv.close() }
 })
 
 test("table sort reads the numbers as shown", async () => {
@@ -249,8 +282,8 @@ test("own-code scope for Java (the app's package) and Rust (its crate), past the
 
 test("SDK senders, joined to their container", async () => {
   const [, { senders }] = await get("/api/sdk")
-  assert.deepEqual(senders.map((s) => s.container), ["bun", "shop"]) // bun: its SDK sends only JS CPU
-  assert.equal(senders[1].db.calls, 4); assert.deepEqual(senders[1].memory, ["inuse_space"]); assert.deepEqual(senders[0].memory, [])
+  assert.deepEqual(senders.map((s) => s.container), ["bun", "shop"]) // bun: its SDK sends JS CPU and its heap total
+  assert.equal(senders[1].db.calls, 4); assert.deepEqual(senders[1].memory, ["inuse_space"]); assert.deepEqual(senders[0].memory, ["inuse_space"])
   assert.equal(senders[0].jsCpuNs, 9e8); assert.deepEqual(senders[1].grpc, { calls: 0, ns: 0 })
 })
 

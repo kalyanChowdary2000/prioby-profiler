@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The page asks Parca for about half as much** ([api.md](docs/api.md)): each merge once per request (an app page: 38, was 71), answers shared by every reader and Live mode (which waits for the last refresh to finish), at most 8 queries at a time, a 60 s limit that says what to do, `/metrics` built only when scraped, and profile types never kept from a failed or partial answer. Fixes: Network no longer counts gRPC stream waits (Parca's regular expressions match inside a value); Compare builds takes the two latest builds in order; Bun's memory tile shows its JS heap total; DNS time outside your code is shown; Health names a node-name mismatch; Apps join the collector's waits by container id (no Docker socket needed); the "Your own Parca" card starts only `prioby ui`.
+
 ## v1.1.0 — 2026-12-20
 
 - **Install fixes and new install paths.** `deploy/compose.yml`, the Kubernetes manifests, the page and every SDK move to v1.1.0 together (`VERSION`, `scripts/bump-version.sh`); on main, compose.yml ran the v1.0.0 image with flags it does not have. CI now runs the built image with compose.yml's exact command line. New: a Helm chart (`deploy/helm/prioby`, [kubernetes.md](docs/kubernetes.md#helm)), the static collector binaries and a systemd unit in the release assets ([systemd.md](docs/systemd.md)), Prometheus alert rules for the collector (`deploy/prometheus/prioby-alerts.yaml`), and a tested override that puts Parca behind TLS and a bearer token with storage on a volume (`deploy/compose.parca-secure.yml`; new settings `PARCA_SCHEME`, `PARCA_INSECURE`; the agent now sends `PRIOBY_TOKEN` too).
