@@ -212,7 +212,7 @@ test("one Bun app: CPU per function from the SDK's JS CPU, and its function page
   const [s, out] = await get("/api/app?container=bun&match=")
   assert.equal(s, 200); assert.equal(out.sides.a.jsCpu, true)
   assert.equal(out.queries.cpu, 'prioby_cpu:samples:count:cpu:nanoseconds:delta{container_id=~"ccc"}')
-  assert.deepEqual(out.cpu.map((r) => [r.fn, r.a.ns]), [["processTicksAndRejections", 1e9], ["handleOrder", 6e8], ["priceOrder", 3e8], ["map (lodash/map.js)", 1e8]]) // a generic name keyed with its file
+  assert.deepEqual(out.cpu.map((r) => [r.fn, r.a.ns]), [["processTicksAndRejections", 1e9], ["handleOrder", 6e8], ["priceOrder", 3e8], ["map (node_modules/lodash/map.js)", 1e8]]) // a generic name keyed with its file
   assert.ok(!out.cpu.some((r) => r.fn === "el0_svc")); assert.equal(out.cpuTotalNs.a, 1e9)
   const [, f] = await get(`/api/function?query=${enc(out.queries.cpu)}&fn=handleOrder&slices=4`)
   assert.equal(f.total, 6e8)
@@ -232,6 +232,19 @@ test("match=auto with no namespace in the names: the app's own source files, not
   assert.equal(out.match, "own-files"); assert.equal(out.roots[0].root, "your files")
   assert.deepEqual(out.cpu.map((r) => r.fn), ["handleOrder", "priceOrder"])
   assert.equal(out.self.cpu.handleOrder, 6e8)
+})
+
+test("match=auto: the variable in orders.get(\"/\", ...) is no package, also when the container has its name", async () => {
+  const { scopeOf } = await import("./server.mjs"), fns = { 'orders.get("/", ...) (api/src/orders.ts)': 60, "db.query": 30, "yaml.load": 5 }
+  const cpu = { total: 100, fns, files: { 'orders.get("/", ...) (api/src/orders.ts)': "/app/src/orders.ts", "db.query": "/app/src/db.py" } }
+  const s = scopeOf(new URLSearchParams({ container: "orders-api", match: "auto" }), [{ cpu, waits: {} }])
+  assert.equal(s.match.source, "own-files"); assert.deepEqual(s.roots.map((r) => r.root), ["your files", "yaml"])
+})
+
+test("match takes the plain text of a name, which may not match itself as a regular expression", async () => {
+  const { scopeOf } = await import("./server.mjs"), name = 'app.get("/orders", ...) (src/server.ts)'
+  const { match } = scopeOf(new URLSearchParams({ container: "shop", match: name }), [{ cpu: { total: 0, fns: {} }, waits: {} }])
+  assert.ok(match.test(name) && !match.test("main.go"))
 })
 
 test("hot: waits of the app's own code only, never the time of incoming requests", async () => {

@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { gzipSync } from "node:zlib"
-import { fnTotals, parseProfile, flameTree, neighbours, collect, compare, parseArgs, CPU, JS_CPU, WAITS, SAMPLE_NS } from "./compare.mjs"
+import { fnTotals, parseProfile, flameTree, neighbours, collect, compare, parseArgs, fnNames, matcher, noData, CPU, JS_CPU, WAITS, SAMPLE_NS, OWN_FILES } from "./compare.mjs"
 
 // minimal protobuf encoder for the test profile
 const varint = (n) => { const b = []; do { let x = n % 128; n = Math.floor(n / 128); if (n) x |= 128; b.push(x) } while (n); return b }
@@ -30,7 +30,7 @@ test("each sample counts once per function, inlined functions included", () => {
   for (const buf of [p, gzipSync(p)]) {
     const { total, fns } = fnTotals(buf)
     assert.equal(total, 7e10 + 105)
-    assert.deepEqual(fns, { main: 7e10 + 100, handle: 7e10 + 100, score: 7e10 + 100, query: 7e10 })
+    assert.deepEqual({ ...fns }, { main: 7e10 + 100, handle: 7e10 + 100, score: 7e10 + 100, query: 7e10 })
   }
 })
 
@@ -43,8 +43,8 @@ test("skipKernel leaves out the leaf frames with no file and no address", () => 
     field(4, msg(field(1, 1), field(4, msg(field(1, 1))))), field(4, msg(field(1, 2), field(4, msg(field(1, 2))))),
     ...st.map((s) => field(6, str(s))),
   ))
-  assert.deepEqual(fnTotals(k).fns, { tcp_sendmsg: 35, listProducts: 30 })
-  assert.deepEqual(fnTotals(k, { skipKernel: true }).fns, { tcp_sendmsg: 5, listProducts: 30 })
+  assert.deepEqual({ ...fnTotals(k).fns }, { tcp_sendmsg: 35, listProducts: 30 })
+  assert.deepEqual({ ...fnTotals(k, { skipKernel: true }).fns }, { tcp_sendmsg: 5, listProducts: 30 })
 })
 
 test("flame tree: root first, inlined frames below their caller, recursion as its own level, small nodes merged", () => {
@@ -91,13 +91,13 @@ test("collect: a Bun app's JS CPU from the SDK replaces the agent's per function
   const A = await collect(fake(["parca_agent", "prioby_cpu"], true), "^app$", null, [0, 1])
   assert.equal(A.side.jsCpu, true); assert.equal(A.side.cpuFrom, "bun-sdk"); assert.equal(A.queries.cpu, `${JS_CPU}{container_id=~"ccc"}`)
   assert.equal((await collect(fake(["parca_agent", "prioby_cpu"], true, true), "^app$", null, [0, 1])).side.cpuFrom, "ruby-collector")
-  assert.equal(A.cpu.total, 40); assert.deepEqual(A.cpu.fns, { handleOrder: 40, priceOrder: 30, tax: 30, fib: 10 }); assert.equal(A.cpu.files.tax, "/w/app.ts")
+  assert.equal(A.cpu.total, 40); assert.deepEqual({ ...A.cpu.fns }, { handleOrder: 40, priceOrder: 30, tax: 30, fib: 10 }); assert.equal(A.cpu.files.tax, "/w/app.ts")
   const tax = neighbours(parseProfile(bun), "tax")
   assert.equal(tax.file, "/w/app.ts"); assert.deepEqual(tax.lines, [[4, 30]]); assert.deepEqual(tax.callers, [["priceOrder", 30]])
   // a Node or Go app: no prioby_cpu type at all, or the type is there (a Bun app elsewhere) but not for this app
   for (const p of [fake(["parca_agent"], false), fake(["parca_agent", "prioby_cpu"], false)]) {
     const B = await collect(p, "^app$", null, [0, 1])
-    assert.equal(B.side.jsCpu, false); assert.equal(B.queries.cpu, `${CPU}{container=~"^app$"}`); assert.deepEqual(B.cpu.fns, { el0_svc: 100 })
+    assert.equal(B.side.jsCpu, false); assert.equal(B.queries.cpu, `${CPU}{container=~"^app$"}`); assert.deepEqual({ ...B.cpu.fns }, { el0_svc: 100 })
   }
   // an SDK build against one without: both sides on the agent's CPU, so the rows and the gate compare one measure
   const [X, Y] = await Promise.all([collect(fake(["parca_agent", "prioby_cpu"], true), "^app$", null, [0, 1]), collect(fake(["parca_agent"], false), "^app$", null, [0, 1])])
@@ -122,18 +122,41 @@ function profileOf(stacks) {
   return Buffer.from(msg(...out, ...strs.map((x) => field(6, str(x)))))
 }
 
-test("Bun's doubled async frames are merged, real recursion kept; generic names keyed with their file", () => {
+test("every frame of a stack is kept, same-named neighbours too; generic names keyed with their file", () => {
   const b = profileOf([
-    [[["handleOrder", "/w/app.ts", 8], ["handleOrder", "/w/app.ts", 10], ["chargePayment", "/w/app.ts", 7], ["chargePayment", "/w/app.ts", 7]], 5],
-    [[["handleOrder", "/w/app.ts", 8], ["fib", "/w/app.ts", 6], ["fib", "/w/app.ts", 6], ["fib", "/w/app.ts", 6]], 3],
+    [[["get", "/w/cached.ts", 8], ["get", "/w/cached.ts", 20], ["fib", "/w/app.ts", 6], ["fib", "/w/app.ts", 6]], 5], // two classes' get
     [[["<anonymous>", "/app/src/http/request-id.ts", 4], ["<anonymous>", "/app/src/http/request-id.ts", 9]], 2], // two closures
     [[["<anonymous>", "/app/node_modules/drizzle/session.js", 3]], 1],
-    [[["main.run", "main.go", 3], ["main.run", "main.go", 3]], 1], // Go: never merged
+    [[["<anonymous>", "/$bunfs/root/shop", 3], ["price", "/$bunfs/root/shop", 9]], 1], // compiled with bun build --compile
   ])
   const names = parseProfile(b).map((s) => s.frames.map((f) => f.fn).reverse().join(" > "))
-  assert.deepEqual(names, ["handleOrder > chargePayment", "handleOrder > fib > fib > fib", "<anonymous> (http/request-id.ts) > <anonymous> (http/request-id.ts)", "<anonymous> (drizzle/session.js)", "main.run > main.run"])
-  assert.deepEqual(parseProfile(b)[0].frames.map((f) => f.line), [7, 10]) // the inner frame's line stays: where it waits
-  assert.equal(fnTotals(b).fns["<anonymous> (drizzle/session.js)"], 1)
+  assert.deepEqual(names, ["get > get > fib > fib", "<anonymous> (src/http/request-id.ts) > <anonymous> (src/http/request-id.ts)", "<anonymous> (node_modules/drizzle/session.js)", "<anonymous> ($bunfs/root/shop) > price"])
+  assert.deepEqual(["/$bunfs/root/shop", "/w/app.ts", "/app/node_modules/pg/client.js"].map((f) => OWN_FILES.test("price", f)), [true, true, false])
+  assert.equal(fnTotals(b).fns["<anonymous> (node_modules/drizzle/session.js)"], 1)
+  const c = profileOf([[[["fetch", ""], ['router.get("/", ...)', "/w/routes/orders.ts", 4]], 5], [[["fetch", "/w/server.ts", 9], ["GET /orders/:id", "/w/server.ts", 3], ["quote", "/w/server.ts", 2]], 3], [[["printf(char const*, ...)", "io.cc", 3]], 1]])
+  assert.deepEqual(parseProfile(c).map((s) => s.frames.map((f) => f.fn).reverse().join(" > ")), ['fetch > router.get("/", ...) (w/routes/orders.ts)', "fetch (w/server.ts) > GET /orders/:id > quote", "printf(char const*, ...)"])
+})
+
+test("functions called toString or constructor are counted like any other, also when a side has no data", () => {
+  const t = fnTotals(profileOf([[[["toString", "/w/id.ts", 2]], 5], [[["constructor", "/w/id.ts", 1], ["toString", "/w/id.ts", 2]], 2]]))
+  assert.deepEqual({ ...t.fns }, { toString: 7, constructor: 2 }); assert.equal(t.files.valueOf, undefined)
+  const side = (cpu) => ({ side: { jsCpu: false }, cpu, calls: fnTotals(null), memory: {}, waits: Object.fromEntries(WAITS.map(([t]) => [t, { wait: fnTotals(null), calls: fnTotals(null) }])) })
+  assert.deepEqual(compare(side(t), side(fnTotals(null))).cpu.map((r) => [r.fn, r.a.ns, r.b.ns]), [["toString", 7, 0], ["constructor", 2, 0]])
+})
+
+test("neighbours: the file with the most time, and only its lines", () => {
+  const n = neighbours(parseProfile(profileOf([[[["main", "/w/a.ts", 1], ["list", "/w/orders.ts", 3]], 2], [[["main", "/w/a.ts", 1], ["list", "/w/users.ts", 13]], 5]])), "list")
+  assert.deepEqual([n.total, n.file, n.lines, n.callers], [7, "/w/users.ts", [[13, 5]], [["main", 7]]])
+  assert.deepEqual([neighbours([], "x").file, neighbours([], "x").lines], ["", []])
+})
+
+test("--fn and --match take a callback's name as the page shows it, and say when they match nothing", () => {
+  assert.deepEqual(fnNames('app.get("/orders", ...) (src/server.ts), main.list,Promise.all(map(...)) in all'), ['app.get("/orders", ...) (src/server.ts)', "main.list", "Promise.all(map(...)) in all"])
+  const name = 'app.get("/orders", ...) (src/server.ts)', X = sideOf({ [name]: 10 }, {}, { "main.db": [3, 1] })
+  for (const [s, fn, want] of [[name, name, true], ["$save", "$save", true], ["^main\\.", "main.db", true], ["^main\\.", "x.main.db", false], ["$save", "save", false]]) assert.equal(matcher(s).test(fn), want, s)
+  assert.equal(noData([X, X], { fns: [name, "main.db"] }), null)
+  assert.match(noData([X, X], { fns: [name, "nope", "toString"] }), /^--fn: no data on either side for nope, toString$/)
+  assert.equal(noData([X, X], { match: matcher(name) }), null); assert.match(noData([X, X], { match: matcher("nope") }), /^--match: no function matches nope$/)
 })
 
 test("compare: placeholders and unnamed stacks are reported apart, not ranked; idle kinds never gated", () => {
@@ -158,7 +181,7 @@ test("libc frames (no line info) are never rows; a stack named only by them is c
     [[["pg_main", "?"], ["epoll_wait"]], 5], // a C app's own function with no line info stays a row
   ])
   const t = fnTotals(b)
-  assert.deepEqual(t.fns, { "main.get": 10, pg_main: 5 })
+  assert.deepEqual({ ...t.fns }, { "main.get": 10, pg_main: 5 })
   assert.equal(t.runtime, 40); assert.equal(t.unnamed, 0)
 })
 

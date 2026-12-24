@@ -76,6 +76,13 @@ def _self_check():
     assert _sql_op((None, b"INSERT INTO items(a) VALUES (1)")) == "INSERT items"
     assert _sql_op((None, "  UPDATE `carts` SET n = 1")) == "UPDATE carts" and _sql_op((None, "BEGIN")) == "BEGIN"
     assert _sql_op((None,)) is None and _sql_op((None, object())) is None
+    assert _sql_op((None, "SELECT 'hello from alice@x' AS note")) == "SELECT"  # no word of a value
+    assert _sql_op((None, "SELECT extract(epoch FROM at), count(*) FILTER (WHERE title LIKE '%from bob%') FROM posts")) == "SELECT posts"
+    assert _sql_op((None, "SELECT a -- the customer's note\n, 'a gift from anna' FROM orders")) == "SELECT orders"
+    assert _sql_op((None, "SELECT /* don't */ 'a gift from anna' AS note")) == "SELECT" == _sql_op((None, "SELECT 1 # don't\n, 'a gift from anna' FROM orders"))
+    assert _sql_op((None, "SELECT b IS DISTINCT FROM 4711, substring(lower(c) from 4711) FROM ONLY größe")) == "SELECT größe"
+    rule = "-" * 60 + "\n-- open orders\n" + "-" * 60 + "\n"  # a boxed comment: a pattern that backtracks never returns
+    assert _sql_op((None, rule + "(SELECT a FROM orders) UNION (SELECT 1)")) == "SELECT orders" and _sql_op((None, rule + "?")) is None
     assert _redis_op((None, "get", "k")) == "GET" and _redis_op((None, b"CLIENT SETNAME", "x")) == "CLIENT" and _redis_op((None, 1)) is None
     sdk = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -95,10 +102,10 @@ def _self_check():
                "assert tracemalloc.is_tracing(), 'app tracemalloc stopped'\nprint('app ok')")
         r = run(app, fake, PRIOBY_SERVER=" 127.0.0.1:1/", PRIOBY_MEMORY="1", PRIOBY_FLUSH="0.5s")  # as the collector's PARCA
         assert r.returncode == 0 and "app ok" in r.stdout, f"app stopped: {r.returncode} {r.stderr}"
-        assert "prioby: sdk 1.2.0 on, sending to http://127.0.0.1:1; hooks: " in r.stderr and "not hooked" in r.stderr, r.stderr
+        assert "prioby: sdk 1.2.1 on, sending to http://127.0.0.1:1; hooks: " in r.stderr and "not hooked" in r.stderr, r.stderr
         assert "; memory: on\n" in r.stderr and "PRIOBY_FLUSH" not in r.stderr, r.stderr
         r = run("import prioby", fake, PRIOBY_FLUSH="x")
-        assert "PRIOBY_FLUSH=x is not seconds between 0 and 86400: using 10\n" in r.stderr and "prioby: sdk 1.2.0 on" in r.stderr, r.stderr
+        assert "PRIOBY_FLUSH=x is not seconds between 0 and 86400: using 10\n" in r.stderr and "prioby: sdk 1.2.1 on" in r.stderr, r.stderr
 
         # memory: tracemalloc is off while an upload waits (a server that accepts and never answers): on 0.2 s per round
         import socket
@@ -136,7 +143,7 @@ def _self_check():
         srv.shutdown()
         assert r.returncode == 0, r.stderr
         child = r.stdout.strip()
-        assert got and all(a == "Bearer t0k" and lab["service"] == "check" and lab["sdk_version"] == "1.2.0" for a, lab in got), got[:2]
+        assert got and all(a == "Bearer t0k" and lab["service"] == "check" and lab["sdk_version"] == "1.2.1" for a, lab in got), got[:2]
         assert child in {lab["pid"] for _, lab in got}, f"forked child {child} sent nothing: {[lab['pid'] for _, lab in got]}"
         assert any(lab["__name__"] == "prioby_memory" and b"window_inuse_space" in prof for lab, prof in raw), "no prioby_memory"
 

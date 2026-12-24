@@ -10,7 +10,7 @@ sh sdk/dotnet/build.sh   # builds sdk/dotnet/build/ in a .NET SDK container and 
 
 The build folder (about 15 MB) holds `Prioby.dll`, its three MIT dependencies (`Microsoft.Diagnostics.NETCore.Client` and `Microsoft.Diagnostics.Tracing.TraceEvent` from Microsoft, and the .NET libraries they use; `Lib.Harmony` (`0Harmony.dll`) for `PRIOBY_COUNT`), `LICENSE` and `THIRD-PARTY-NOTICES.txt`. Ship the whole folder: the SDK and its dependencies are loaded from the folder of `Prioby.dll` into their own load context, so they never clash with the app's versions (on .NET 8 and 9 the app's own `System.Text.Json` is older than the SDK's); the app's own dependencies are not changed.
 
-From a registry, once the release workflow has published it: `dotnet add package Prioby --version 1.1.0` puts `Prioby.dll` and its dependencies into the app's build output; set `DOTNET_STARTUP_HOOKS` to the full path of `Prioby.dll` there (not yet tested from nuget.org).
+From a registry, once the release workflow has published it: `dotnet add package Prioby --version 1.2.1` puts `Prioby.dll` and its dependencies into the app's build output; set `DOTNET_STARTUP_HOOKS` to the full path of `Prioby.dll` there (not yet tested from nuget.org).
 
 ## Turn it on
 
@@ -34,7 +34,7 @@ ENTRYPOINT ["dotnet", "Shop.dll"]
 Look for this line in the app's log:
 
 ```
-prioby: sdk 1.2.0 on, sending to http://parca:7070; hooks: none (the collector names .NET waits); memory: off
+prioby: sdk 1.2.1 on, sending to http://parca:7070; hooks: none (the collector names .NET waits); memory: off
 ```
 
 With neither `PRIOBY_MEMORY=1` nor `PRIOBY_COUNT` set, the SDK has nothing to send: the collector already names .NET waits.

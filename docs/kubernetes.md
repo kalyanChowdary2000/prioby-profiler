@@ -6,7 +6,7 @@ Prioby runs as a DaemonSet (one collector per node) next to Parca's own server a
 
 - Tested end to end in a one-node kind cluster, 2026-12-18: Parca, its agent, the collector and the page from these steps, and a demo app (Postgres, an HTTP service, fsync). The app showed in the page with its `namespace`, `pod`, `container` and `version` labels, CPU, network waits and disk flushes. kind needs collector v1.1.0 or later and one agent flag: [kind](#kind).
 - **Not yet tested on a real node.** Real nodes and VM-based clusters are expected to work like the Docker install, but that is not measured yet.
-- The manifests use the published images `ghcr.io/kalyanchowdary2000/prioby:v1.2.0` and `ghcr.io/kalyanchowdary2000/prioby-ui:v1.2.0` (amd64 and arm64). A release attaches the manifests and the Helm chart; the commands below apply them from there, so you need no copy of the repository (from a copy: `deploy/kubernetes/<file>`).
+- The manifests use the published images `ghcr.io/kalyanchowdary2000/prioby:v1.2.1` and `ghcr.io/kalyanchowdary2000/prioby-ui:v1.2.1` (amd64 and arm64). A release attaches the manifests and the Helm chart; the commands below apply them from there, so you need no copy of the repository (from a copy: `deploy/kubernetes/<file>`).
 - The [Helm chart](#helm) renders the same objects; it is checked in CI (`helm lint`, `helm template` and the Kubernetes schemas), not yet installed in a cluster.
 
 ## 1. Parca server and agent
@@ -25,7 +25,7 @@ The Parca manifest creates the namespace after the objects in it: if the first c
 The agent's own config already labels profiles with `namespace`, `pod` and `container`. Two more rules join its profiles to Prioby's: `container_id` and `version`. Replace its ConfigMap and restart it:
 
 ```sh
-R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.0
+R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.1
 kubectl apply -f $R/parca-agent-config.yaml
 kubectl -n parca rollout restart daemonset/parca-agent
 ```
@@ -65,7 +65,7 @@ kubectl -n parca rollout restart deploy/prioby-ui
 `deploy/helm/prioby` installs the same objects as steps 3 and 4 (`prioby.yaml` and `ui.yaml`), in the release's namespace. Steps 1 and 2 (Parca and its agent) stay as above.
 
 ```sh
-helm install prioby $R/prioby-1.2.0.tgz -n parca   # or deploy/helm/prioby from a copy of the repository
+helm install prioby $R/prioby-1.2.1.tgz -n parca   # or deploy/helm/prioby from a copy of the repository
 ```
 
 Values (`deploy/helm/prioby/values.yaml`): `parca` (the server URL), `args` (the collector flags after `-server`; add `-lock`, `-in` and the rest there), `image.tag` and `ui.image.tag` (default: the chart's version), `tokenSecret` (a secret with key `token`, sent as `PRIOBY_TOKEN`), `ui.loginSecret` (a secret like `prioby-ui` above), `ui.enabled`, `priorityClassName`, `resources`, `nodeSelector`, `tolerations`, `affinity`. In another namespace than `parca`: `-n <ns> --create-namespace`, and label it as in [What the manifest asks for](#what-the-manifest-asks-for). Example: `--set parca=http://parca.monitoring.svc:7070 --set 'args={-fsync,-net,-lock,-metrics,:9464}'`. Keep `-metrics :9464`: the liveness probe and the page read it.

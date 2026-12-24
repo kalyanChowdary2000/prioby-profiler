@@ -10,7 +10,7 @@ From a release's assets (`prioby-linux-amd64` or `prioby-linux-arm64`, `prioby.s
 
 ```sh
 A=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-for f in prioby-linux-$A prioby.service SHA256SUMS; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.0/$f; done
+for f in prioby-linux-$A prioby.service SHA256SUMS; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.1/$f; done
 sha256sum --ignore-missing -c SHA256SUMS
 sudo install -m 0755 prioby-linux-$A /usr/local/bin/prioby
 sudo install -m 0644 prioby.service /etc/systemd/system/prioby.service

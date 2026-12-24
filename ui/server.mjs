@@ -23,7 +23,7 @@ import { lookup } from "node:dns/promises"
 import { gzipSync } from "node:zlib"
 import { pathToFileURL } from "node:url"
 import { AsyncLocalStorage } from "node:async_hooks"
-import { parcaClient, collect, compare, fnTotals, parseProfile, flameTree, neighbours, stepOf, CPU, JS_CPU, WAITS, IDLE, MARKER, OWN_FILES, typeQuery, esc } from "../tools/compare/compare.mjs"
+import { parcaClient, collect, compare, fnTotals, parseProfile, flameTree, neighbours, stepOf, CPU, JS_CPU, WAITS, IDLE, MARKER, OWN_FILES, SRC, matcher, typeQuery, esc } from "../tools/compare/compare.mjs"
 
 const url = (s) => (/^https?:\/\//.test(s) ? s : `http://${s}`).replace(/\/$/, "")
 const PARCA = url(process.env.PARCA || "http://localhost:7070")
@@ -113,7 +113,7 @@ const samplesOf = async (query, r) => { const b = await p.pprof(query, r); retur
 // (net/http, main); Java as the agent names it ("void com.shop.Cart.add(int)"): the package, the first two parts for
 // com/org/io/net/dev; Rust (and C++): the crate, the first path segment (restate_worker in restate_worker::x::y or
 // <restate_worker::A as core::fmt::Debug>::fmt); other dotted names: the first part; none for names without one
-// (kernel, C, Python, JavaScript).
+// (kernel, C, Python, JavaScript: orders.get("/", ...) starts with a variable, not a package).
 const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 const dotted = (f) => (/^(?:com|org|io|net|dev)\.\w+/.exec(f) ?? /^\w+/.exec(f))[0]
 const rootOf = (f) => {
@@ -131,7 +131,7 @@ const RUST_LIBS = /^(?:std|core|alloc|tokio\w*|hyper\w*|h2|http\w*|tower\w*|toni
 function rootsOf(totals) {
   const by = new Map()
   for (const t of totals) for (const [f, v] of Object.entries(t.fns)) {
-    const r = rootOf(f), share = t.total ? v / t.total : 0
+    const r = SRC.test(t.files?.[f] ?? "") ? null : rootOf(f), share = t.total ? v / t.total : 0
     if (r && !(by.get(r.root)?.share >= share)) by.set(r.root, { ...r, share })
   }
   return [...by.values()].sort((x, y) => y.share - x.share)
@@ -161,6 +161,8 @@ const named = (fr) => !fr.address && !MARKER.test(fr.fn)
 // the function a stack is charged to: the deepest frame in scope (re); with none, the deepest with a source file (not
 // the kernel's or libc's), else the deepest named one
 const ownFrame = (s, re) => re ? s.frames.find((fr) => named(fr) && re.test(fr.fn, fr.file)) : s.frames.find((fr) => named(fr) && fr.file && fr.file !== "?") ?? s.frames.find(named)
+// the process of a series: Node.js 24 calls its own "MainThread"
+const commOf = (labels) => labels.comm === "MainThread" ? "node" : labels.comm ?? ""
 // kinds that are not waits of the app's code: a request's whole time, GC pauses, and waits that include idle time
 const NOT_WAITS = new Set([...IDLE, "Incoming requests", "GC pauses (Go)"])
 // Where the app really waits: each wait charged to the deepest function of the app's own code on its stack (re), not
@@ -172,7 +174,7 @@ async function hotOf(queries, re, r) {
   await Promise.all([["cpu", queries.cpu, null], ...WAITS.map(([title]) => [title, queries[title], queries[title + " calls"]])].map(async ([title, q, cq]) => {
     if (!q) return
     const [w, c] = await Promise.all([samplesOf(q, r), cq ? samplesOf(cq, r) : []])
-    const mine = self[title] = {}
+    const mine = self[title] = Object.create(null)
     for (const s of w) { const f = own(s); if (f) mine[f.fn] = (mine[f.fn] ?? 0) + s.value }
     if (title === "cpu" || !re || NOT_WAITS.has(title)) return
     for (const [list, field] of [[w, "ns"], [c, "calls"]]) for (const s of list) {
@@ -191,7 +193,7 @@ const regex = (s, name = "match") => {
   if (!s) return null
   if (s === OWN_FILES.source) return OWN_FILES
   if (s.length > 200 || /\)[+*{]/.test(s) || /\\[1-9]/.test(s)) throw new Bad(`${name}: want a pattern of at most 200 characters, with no quantifier on a group ((a+)+) and no back-references`)
-  try { return new RegExp(s) } catch (e) { throw new Bad(`${name}: ${e.message}`) }
+  try { return matcher(s) } catch (e) { throw new Bad(`${name}: ${e.message}`) }
 }
 const exact = (s) => { if (!s) throw new Bad("container is required"); return "^" + s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$" }
 const WALL = "parca_agent:wallclock:nanoseconds:samples:count:delta" // the agent's off-CPU (and on-CPU) samples
@@ -310,9 +312,9 @@ const api = {
     memTypes.forEach((t, i) => { for (const s of mem[i]) {
       const a = byId.get(s.labels.container_id), lastV = s.points.at(-1)?.[1]
       if (!a || lastV == null) continue
-      a.sdk = true; a.runtime ??= s.labels.comm || null
+      a.sdk = true; a.runtime ??= commOf(s.labels) || null
       if (t.delta) a.allocBytes = (a.allocBytes ?? 0) + s.total
-      else { a.memBytes = (a.memBytes ?? 0) + lastV; a.memKind = t.sampleType !== "inuse_space" ? "window" : /^node/.test(s.labels.comm ?? "") ? "live" : /^bun/.test(s.labels.comm ?? "") ? "heap" : "window" }
+      else { a.memBytes = (a.memBytes ?? 0) + lastV; a.memKind = t.sampleType !== "inuse_space" ? "window" : /^node/.test(commOf(s.labels)) ? "live" : /^bun/.test(commOf(s.labels)) ? "heap" : "window" }
     } })
     // Go's heap: scraped by container label (deploy/parca.yaml), not container id; the latest snapshot, on the
     // container's most recent build only, so builds added up do not count it twice
@@ -321,7 +323,7 @@ const api = {
       if (a && lastV != null && a.memBytes == null) Object.assign(a, { memBytes: lastV, memKind: "go" })
     }
     // prioby_cpu from the collector's -ruby-cpu (no sdk_version) is not SDK data
-    for (const s of [...sdkCalls, ...jsCpu.filter((x) => x.labels.sdk_version)]) { const a = byId.get(s.labels.container_id); if (a && s.total) { a.sdk = true; a.runtime ??= s.labels.comm || null } } // sdk: the app sends SDK data (layer L3)
+    for (const s of [...sdkCalls, ...jsCpu.filter((x) => x.labels.sdk_version)]) { const a = byId.get(s.labels.container_id); if (a && s.total) { a.sdk = true; a.runtime ??= commOf(s.labels) || null } } // sdk: the app sends SDK data (layer L3)
     // measured: the collector wrote any call of the app's (DNS and connects too), or wrote from its host
     const measured = new Set(colNodes.map((s) => s.labels.node))
     for (const s of colNodes) { const a = byId.get(s.labels.container_id); if (a) a.collector = true }
@@ -444,7 +446,7 @@ const api = {
     const r = range(q), { width, slices } = slicesOf(r, Math.min(30, Math.max(4, Number(q.get("slices") || 12))))
     const points = await pool(slices.map((sr) => async () => {
       const [v, c] = await Promise.all([p.pprof(query, sr), calls ? p.pprof(calls.query, sr) : null])
-      return [v ? fnTotals(v).fns : {}, c ? fnTotals(c).fns : {}]
+      return [fnTotals(v).fns, fnTotals(c).fns]
     }))
     return { unit: type.unit, from: slices[0][0], width, fns: Object.fromEntries(fns.map((f) => [f, points.map(([v, c]) => [v[f] ?? 0, calls ? c[f] ?? 0 : null])])) }
   },
@@ -492,7 +494,7 @@ const api = {
       for (const s of got[i]) {
         const l = s.labels, k = by.map((n) => l[n] ?? "").join("\u0000")
         if (what === "cpu" && !l.sdk_version) continue // the collector's -ruby-cpu, not an SDK
-        const row = rows.get(k) ?? { ...Object.fromEntries(by.map((n) => [n, l[n] ?? ""])), container: container.get(l.container_id) ?? "", db: { calls: 0, ns: 0 }, http: { calls: 0, ns: 0 }, grpc: { calls: 0, ns: 0 }, jsCpuNs: 0, memory: [], last: 0 }
+        const row = rows.get(k) ?? { ...Object.fromEntries(by.map((n) => [n, l[n] ?? ""])), comm: commOf(l), container: container.get(l.container_id) ?? "", db: { calls: 0, ns: 0 }, http: { calls: 0, ns: 0 }, grpc: { calls: 0, ns: 0 }, jsCpuNs: 0, memory: [], last: 0 }
         if (what === "calls" || what === "wait") { const kind = row[l.kind] ?? (row[l.kind] = { calls: 0, ns: 0 }); kind[what === "calls" ? "calls" : "ns"] += s.total }
         else if (what === "cpu") row.jsCpuNs += s.total
         else if (!row.memory.includes(what.slice(7))) row.memory.push(what.slice(7))

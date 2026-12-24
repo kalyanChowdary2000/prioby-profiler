@@ -1,15 +1,17 @@
 # Push a tag vX.Y.Z: builds and pushes the multi-arch collector and UI images to ghcr.io (with SBOM and provenance),
 # publishes the SDKs to their registries (jobs at the end), signs the images with cosign (keyless, GitHub OIDC), and creates the GitHub release from that version's CHANGELOG.md section.
+# A push to main publishes only the Node/Bun SDK, as a pre-release under npm's `next` tag (job npm-next).
 # Before the tag (CONTRIBUTING.md#releases): sh scripts/bump-version.sh X.Y.Z, date the '## vX.Y.Z' CHANGELOG.md heading, commit.
 #   git tag vX.Y.Z && git push origin vX.Y.Z
 # Verify an image:
-#   cosign verify ghcr.io/kalyanchowdary2000/prioby:v1.2.0 \
+#   cosign verify ghcr.io/kalyanchowdary2000/prioby:v1.2.1 \
 #     --certificate-identity-regexp '^https://github.com/kalyanChowdary2000/prioby-profiler/' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 name: Release
 
 on:
   push:
+    branches: [main] # job npm-next only
     tags: ["v*"]
 
 permissions: {}
@@ -19,8 +21,10 @@ env:
   UI_IMAGE: ghcr.io/kalyanchowdary2000/prioby-ui
 
 jobs:
-  # Every other job waits for this one: a tag whose pins or SDK versions were not bumped publishes nothing.
+  # Every job of a tag waits for this one: a tag whose pins or SDK versions were not bumped publishes nothing.
+  # On a push to main it is skipped, and so is every job that needs it.
   versions:
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -140,8 +144,10 @@ jobs:
   # "Re-run failed jobs" on the release run.
   # shortcut: a re-run trusts that the existing version is this run's; compare checksums if re-runs become common.
   # One-time setup by the owner (workflow file: release.yml, repository kalyanChowdary2000/prioby-profiler):
-  #   npm:       first publish needs a granular token in secret NPM_TOKEN (npm trusted publishing is set on an existing
-  #              package); then add the trusted publisher on npmjs.com and delete the secret.
+  #   npm:       first publish needs a granular token (read and write, "Bypass two-factor authentication" on) in secret
+  #              NPM_TOKEN (npm trusted publishing is set on an existing package); then add the trusted publisher on
+  #              npmjs.com and delete the secret. One trusted publisher covers npm and npm-next: both are in this file.
+  #              Do not re-run this job for v1.2.0: npm starts with v1.2.1, whose docs describe the package.
   #   PyPI:      a "pending publisher" for project prioby (pypi.org, Account settings > Publishing).
   #   RubyGems:  a pending trusted publisher for gem prioby; its account ID in repository variable RUBYGEMS_OWNER.
   #   NuGet:     a trusted publishing policy on nuget.org for this repository; the nuget.org user name in variable NUGET_USER.
@@ -164,7 +170,7 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
       - run: node sdk/node/index.cjs
-      - run: docker run --rm -v "$PWD/sdk/node:/w:ro" -w /w oven/bun:1.3 bun index.cjs # the same file under Bun
+      - run: for b in 1.3 1; do docker run --rm -v "$PWD/sdk/node:/w:ro" -w /w "oven/bun:$b" bun index.cjs; done # the same file under Bun: 1.3 and the newest
       - name: npm publish
         working-directory: sdk/node
         env:
@@ -176,7 +182,47 @@ jobs:
             [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && { echo "prioby $v is already on npm (re-run)"; exit 0; }
             echo "::error::prioby $v is already on npm: bump the version (scripts/bump-version.sh)"; exit 1
           fi
-          npm publish --provenance --access public
+          case $v in *-*) set -- --tag next ;; *) set -- ;; esac # npm refuses a pre-release (v1.3.0-rc1) without a tag
+          npm publish --provenance --access public "$@"
+
+  # Every push to main: the Node/Bun SDK as X.Y.(Z+1)-main.<run number>, under the dist-tag `next`. npm versions cannot
+  # be overwritten, so each push needs its own; `npm install prioby` (`latest`) stays on the last tagged release.
+  npm-next:
+    if: github.ref == 'refs/heads/main' && github.repository == 'kalyanChowdary2000/prioby-profiler' # not in forks
+    concurrency:
+      group: npm-next # one after the other, so an older push cannot move `next` back
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # trusted publishing and provenance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Version of this push
+        run: |
+          v=$(node -p 'const [a, b, c] = require("fs").readFileSync("VERSION", "utf8").trim().split("-")[0].split("."); [a, b, +c + 1].join(".")')
+          sh scripts/bump-version.sh "$v-main.$GITHUB_RUN_NUMBER"
+      - run: node sdk/node/index.cjs
+      - run: for b in 1.3 1; do docker run --rm -v "$PWD/sdk/node:/w:ro" -w /w "oven/bun:$b" bun index.cjs; done # the same file under Bun: 1.3 and the newest
+      - name: npm publish --tag next
+        working-directory: sdk/node
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          npm install -g npm@11.7.0 # trusted publishing needs npm >= 11.5.1
+          v=$(node -p 'require("./package.json").version')
+          # npm also gives `latest` to the first version ever published: that has to be a tagged release
+          npm view prioby version >/dev/null 2>&1 || { echo "::notice::prioby is not on npm yet: the first version is a tag's (job npm)"; exit 0; }
+          if npm view "prioby@$v" version >/dev/null 2>&1; then echo "prioby $v is already on npm (re-run)"; exit 0; fi
+          n=$(npm view prioby@next version 2>/dev/null || true) # a re-run of an older push must not move `next` back
+          case $n in *-main.*) [ "${n##*.}" -lt "${v##*.}" ] || { echo "next is already $n"; exit 0; } ;; esac
+          npm publish --provenance --access public --tag next
 
   pypi:
     needs: versions

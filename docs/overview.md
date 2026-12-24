@@ -2,7 +2,7 @@
 
 **Prioby names the function behind database, network and disk waits that stock Parca leaves unnamed.** It is an eBPF collector that runs alongside an unmodified [Parca](https://www.parca.dev/) server and the stock `parca-agent`. No Parca patch, no app code change.
 
-> Status: v1.1.0 is the published release (images on ghcr.io, binaries and install files on the GitHub release; the SDKs are not on their package registries yet, install them from this repository). x86_64: the probes load in CI on Ubuntu 22.04 and 24.04 runners; accuracy and overhead were measured on arm64 only ([CHANGELOG](../CHANGELOG.md), [what is still open](project/release-readiness.md)). **How to use it** (Docker, Kubernetes, SDKs, CI): [docs/how-to-use.md](how-to-use.md). All documentation: [docs/](README.md). Evidence: [docs/project/NOTES.md](project/NOTES.md).
+> Status: v1.2.1 is the published release (images on ghcr.io, binaries and install files on the GitHub release; the Node.js and Bun SDK is on npm; the other SDKs are not on their registries yet, install them from this repository). x86_64: the probes load in CI on Ubuntu 22.04 and 24.04 runners; accuracy and overhead were measured on arm64 only ([CHANGELOG](../CHANGELOG.md), [what is still open](project/release-readiness.md)). **How to use it** (Docker, Kubernetes, SDKs, CI): [docs/how-to-use.md](how-to-use.md). All documentation: [docs/](README.md). Evidence: [docs/project/NOTES.md](project/NOTES.md).
 
 ## How it works
 
@@ -70,7 +70,7 @@ On a Linux server with Docker (no build: the images are on ghcr.io, `ghcr.io/kal
 
 ```sh
 mkdir prioby && cd prioby
-for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.0/$f; done
+for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.1/$f; done
 
 # try it on one machine (also starts a Parca server to store the data; the Prioby page: http://localhost:7171)
 docker compose --profile parca up -d
@@ -181,11 +181,12 @@ environment:
   PRIOBY_SERVER: http://parca:7070
   BUN_OPTIONS: --preload=/opt/prioby/index.cjs   # loads the SDK into every bun the app starts
   BUN_JSC_useSamplingProfiler: "1"               # keeps the names of functions JavaScriptCore inlines
+  BUN_JSC_useTailCalls: "0"                      # keeps functions that end in `return other()` on the stack
 volumes:
   - ./sdk/node/index.cjs:/opt/prioby/index.cjs:ro
 ```
 
-The Prioby page then lists a Bun app's functions from `prioby_cpu`, labelled **JS CPU (Bun SDK)**, next to their waits. Measured against the main thread's own CPU time, the SDK accounted for 98 to 100% of it, and each function's share was within 4 points of its timed share. Cost, the whole SDK on against off: +2.0% server CPU per request (within the rounds' spread of about 4%) and +14 MB memory. Not named under Bun: native time with no JavaScript on the stack, `return f()` tail calls, `bun:sqlite`, timers and raw sockets. Tested with Bun 1.3.14 on Linux arm64; `bun:jsc` is an internal Bun module, so a later Bun can break it. Details: [docs/sdk/node.md](sdk/node.md#bun).
+The Prioby page then lists a Bun app's functions from `prioby_cpu`, labelled **JS CPU (Bun SDK)**, next to their waits. Measured against the main thread's own CPU time, the SDK accounted for 98 to 100% of it, and each function's share was within 4 points of its timed share. The exception is a function busy in `Math.sin`, `log` or `pow`: Bun's sampler loses it, and its caller gets the time. Cost, the whole SDK on against off: up to about 2 µs of CPU per request (2% of a request that takes 100 µs), and 14 MB (Bun 1.5.0) to 21 MB (1.3.14) of memory, more in an app with many database calls. Async arrow functions, route handlers and callbacks, which Bun gives no name, are named from the app's source. Not named under Bun: native time with no JavaScript on the stack, `bun:sqlite`, timers and raw sockets. Tested with Bun 1.3.14 to 1.5.0 on Linux arm64; `bun:jsc` is an internal Bun module, so a later Bun can break it. Details: [docs/sdk/node.md](sdk/node.md#bun).
 
 ## Support
 
@@ -205,7 +206,7 @@ Measured in this repository's lab ([compared with other tools](#compared-with-ot
 
 ## Opt-in SDKs
 
-For what the kernel cannot see (async calls, memory inside a runtime), an app can load a Prioby SDK with one line: Node and Bun, Python, Ruby, Java, .NET. Off unless `PRIOBY_SDK_ENABLED=1`; sends to the same Parca server. Not published yet; install from this repository: [docs/sdk/](sdk/README.md). Measured results: [compared with other tools](#compared-with-other-tools); cost per language: [docs/sdk](sdk/README.md#cost-measured-in-the-lab).
+For what the kernel cannot see (async calls, memory inside a runtime), an app can load a Prioby SDK with one line: Node and Bun, Python, Ruby, Java, .NET. Off unless `PRIOBY_SDK_ENABLED=1`; sends to the same Parca server. The Node and Bun SDK is on npm (`npm install prioby`); install the others from this repository: [docs/sdk/](sdk/README.md). Measured results: [compared with other tools](#compared-with-other-tools); cost per language: [docs/sdk](sdk/README.md#cost-measured-in-the-lab).
 
 ## Ours and reused
 

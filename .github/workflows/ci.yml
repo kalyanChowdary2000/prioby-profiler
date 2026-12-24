@@ -45,7 +45,7 @@ jobs:
         with:
           ruby-version: "3.3"
       # Java and .NET build and self-check inside Docker (sdk/java/build.sh, sdk/dotnet/build.sh): no setup-java needed.
-      # The Node SDK's Bun self-check runs in oven/bun:1.3 (scripts/check.sh bun_check): no setup-bun needed.
+      # The Node SDK's Bun self-check runs in oven/bun:1.3 and the newest (scripts/check.sh bun_check): no setup-bun needed.
       - run: sh scripts/check.sh sdks
 
   config:

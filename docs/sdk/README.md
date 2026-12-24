@@ -4,7 +4,7 @@ The collector names waits from the kernel. Two things are not visible from the k
 
 | Language | Page | Async DB / HTTP named | Memory |
 |---|---|---|---|
-| Node.js | [node.md](node.md) | `pg`, `mysql2`, `ioredis`, `mongodb`, node-redis 4 and 5, Prisma, `fetch`, `undici`, `http`/`https` (axios, node-fetch, ...), `@grpc/grpc-js` unary calls; file syncs (`fs` `fsync`, `fdatasync`) | live bytes |
+| Node.js | [node.md](node.md) | `pg`, `mysql2`, `ioredis`, `mongodb`, node-redis 4 to 6, Prisma 5 to 7, `drizzle-orm`, `fetch`, `undici`, `http`/`https` (axios, node-fetch, ...), `@grpc/grpc-js` unary calls; file syncs (`fs` `fsync`, `fdatasync`) | live bytes |
 | Bun | [node.md](node.md#bun) | the same as Node, plus `Bun.sql`, postgres.js, `Bun.redis`; file syncs are how Bun's disk waits get a function; also CPU per JavaScript function, which the agent cannot name under Bun | heap total only (`[JS heap]`): Bun has no sampling heap profiler, so no stacks |
 | Python | [python.md](python.md) | `asyncpg`, `psycopg` (async), `aiomysql`, `motor`, `redis.asyncio`, `aiohttp`, `httpx` (async), `grpcio` and `grpc.aio` unary calls | with `PRIOBY_MEMORY=1`: bytes allocated in 0.2 s of every 10 s and still alive |
 | Ruby | [ruby.md](ruby.md) | `pg`, `mysql2`, `trilogy`, `redis-client` (redis 5+), `Net::HTTP` | with `PRIOBY_MEMORY=1`: bytes allocated in 0.2 s of every 10 s and still alive |
@@ -13,17 +13,17 @@ The collector names waits from the kernel. Two things are not visible from the k
 
 Go and Rust have no SDK: their memory comes from their own pprof endpoints, which Parca scrapes.
 
-**Status:** version 1.1.0, named `prioby` on npm, PyPI and RubyGems, `Prioby` on NuGet and `io.github.kalyanchowdary2000:prioby` on Maven Central. The release workflow publishes them; until a registry shows the package, install from this repository. No SDK has a runtime dependency except .NET (three MIT libraries: two from Microsoft and Harmony, listed in `sdk/dotnet/THIRD-PARTY-NOTICES.txt`). Each SDK folder has the Apache-2.0 `LICENSE`.
+**Status:** version 1.2.1, named `prioby` on npm, PyPI and RubyGems, `Prioby` on NuGet and `io.github.kalyanchowdary2000:prioby` on Maven Central. The Node.js and Bun SDK is on npm (`npm install prioby`); the others are not published yet, install them from this repository. No SDK has a runtime dependency except .NET (three MIT libraries: two from Microsoft and Harmony, listed in `sdk/dotnet/THIRD-PARTY-NOTICES.txt`). Each SDK folder has the Apache-2.0 `LICENSE`.
 
 ## Is it on?
 
 Each SDK prints one line to the app's error output (stderr) when it starts:
 
 ```
-prioby: sdk 1.2.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on
+prioby: sdk 1.2.1 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on
 ```
 
-`hooks` lists the libraries the SDK actually attached to in this process; a library the app does not have is not listed. No line means the SDK was not loaded or `PRIOBY_SDK_ENABLED` is not `1`. `prioby: not started: …` means the SDK hit an error at start and switched itself off; the app runs on unchanged.
+`hooks` lists the libraries the SDK found and attached to in this process; a library the app does not have is not listed. A copy bundled into the app's own file is out of reach, even when the package is installed too and therefore listed. On Node, each worker thread prints a line of its own. No line means the SDK was not loaded or `PRIOBY_SDK_ENABLED` is not `1`. `prioby: not started: …` means the SDK hit an error at start and switched itself off; the app runs on unchanged.
 
 After that the SDK writes only when something fails, at most one line a minute, for example `prioby: writeraw: …` when the server cannot be reached. A failed upload drops that batch; it never stops, crashes or blocks the app.
 

@@ -21,6 +21,7 @@ import atexit
 import base64
 import contextvars
 import gzip
+import itertools
 import json
 import os
 import re
@@ -31,7 +32,7 @@ import tracemalloc
 import urllib.request
 
 __all__ = ["pprof"]
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 
 _inside = contextvars.ContextVar("prioby_inside", default=False)  # set while a recorded call runs: inner calls skipped
 _lock = threading.Lock()
@@ -66,8 +67,27 @@ def _add(kind, frames, t0, op=None, calls=1):
         e[1] += calls
 
 
-_SQL_VERB = re.compile(r"(?:\s|--[^\n]*\n?|/\*.*?\*/)*([A-Za-z]+)", re.S)
-_SQL_TABLE = {"SELECT": r"\bFROM\s+", "DELETE": r"\bFROM\s+", "INSERT": r"\bINTO\s+", "REPLACE": r"\bINTO\s+", "UPDATE": r"^\s*(?:ONLY\s+)?"}
+_SQL_VERB = re.compile(r"(?:[\s(;]|--[^\n]*(?:\n|\Z)|/\*(?:[^*]|\*(?!/))*\*/)*([A-Za-z]+)")  # each part ends in one way only: no backtracking
+_SQL_TABLE = {"SELECT": r"(?<!\.)\bFROM\s+(?:ONLY\s+)?", "DELETE": r"(?<!\.)\bFROM\s+(?:ONLY\s+)?", "INSERT": r"\bINTO\s+", "REPLACE": r"\bINTO\s+", "UPDATE": r"^\s*(?:ONLY\s+)?"}
+# a comment or quoted text with its end, if it has one
+_SQL_PART = re.compile(r"--[^\n]*(\n|\Z)|/\*(?s:.)*?(\*/|\Z)|'[^']*('|\Z)|\"[^\"]*(\"|\Z)|`[^`]*(`|\Z)|\$\w*\$|\bq'|#(?![>-])", re.I)
+_SQL_BRACKET = re.compile(r"\((\s*(?:SELECT|WITH)\b)?|\)", re.I)
+_SQL_OPEN = re.compile(r"'|\bDISTINCT\s*\Z", re.I)
+
+
+def _elsewhere(s):
+    """Is the FROM after this text not the statement's? It is in a comment or a quoted value ('mail from bob'), in IS DISTINCT FROM, or in the
+    brackets of a function (extract(epoch FROM x)). After a backslash, $$, q' or MySQL's # comment it cannot be told: then no table either."""
+    if "\\" in s:
+        return True
+    s = _SQL_PART.sub(lambda m: " " if m.lastindex and m.group(m.lastindex) else "'", s)
+    opened = []  # the brackets open at the end: does a query start in it?
+    for m in _SQL_BRACKET.finditer(s):
+        if m.group() != ")":
+            opened.append(m.group(1))
+        elif opened:
+            opened.pop()
+    return bool(_SQL_OPEN.search(s) or opened and not opened[-1])
 
 
 def _sql_op(args):
@@ -80,8 +100,11 @@ def _sql_op(args):
     if not m:
         return None
     verb = m.group(1).upper()
-    t = verb in _SQL_TABLE and re.search(_SQL_TABLE[verb] + r"([\w$.\"`\[\]]+)", q[m.end():], re.I)
-    return (verb + " " + re.sub(r"[\"`\[\]]", "", t.group(1)) if t else verb)[:80]
+    rest = q[m.end():]
+    for t in itertools.islice(re.finditer(_SQL_TABLE[verb] + r"([\w$.\"`\[\]]+)", rest, re.I), 9) if verb in _SQL_TABLE else ():
+        if not _elsewhere(rest[:t.start()]):
+            return (verb + " " + re.sub(r"[\"`\[\]]", "", t.group(1)))[:80]
+    return verb[:80]
 
 
 def _redis_op(args):

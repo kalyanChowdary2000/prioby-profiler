@@ -234,7 +234,7 @@ export function flameGraph(el, data, opts = {}) {
   input.addEventListener("input", () => { query = input.value; draw(); opts.onSearch?.(query) })
   reset.addEventListener("click", () => { focus = root; draw() })
   draw()
-  const ro = new ResizeObserver(() => draw())
+  const ro = new ResizeObserver(() => box.isConnected ? draw() : ro.disconnect()) // Bottom-up replaces the graph
   ro.observe(box)
   return { search(q) { query = input.value = q; draw() } }
 }

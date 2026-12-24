@@ -24,8 +24,8 @@ node compare.mjs --parca http://<parca>:7070 --container shop --a version=1.4.1 
 | `--namespace` | only this Kubernetes namespace, when the same container name runs in several (staging and prod) |
 | `--a`, `--b` | `version=<v>`: that build, searched in the last `--since`; or a time window `<from>/<to>` (ISO times or epoch ms) |
 | `--since` | how far back `version=` looks (default `1h`; `30m`, `6h`, `2d`) |
-| `--match` | show only functions whose name matches (your package, module or class name); `own-files`: the app's own JavaScript, TypeScript, Python and Ruby files, not dependencies or the runtime |
-| `--fn` | exact function names instead, as the Prioby page shows them (also finds functions the compiler inlined) |
+| `--match` | show only functions whose name matches (your package, module or class name); `own-files`: the app's own JavaScript, TypeScript, Python and Ruby files, not dependencies or the runtime. No function that matches on either side: exit 2 |
+| `--fn` | exact function names instead, comma-separated, as the Prioby page shows them (also finds functions the compiler inlined); a comma inside brackets is part of a name: `--fn 'app.get("/orders", ...),listOrders'`. A name without data on either side is an error (exit 2), so a gate never passes on a misspelt name |
 | `--top` | rows per table (default 15); the gate judges every function, not only these |
 | `--fail-over N` | exit 1 if a function got more than N% worse (below); `25` and `25%` both work |
 | `--out` | folder for the Markdown and JSON reports (default `results`) |

@@ -25,7 +25,7 @@ bun_check() { # the Node SDK under Bun: bun:jsc is internal, so a Bun release ca
   if command -v bun >/dev/null; then
     bun sdk/node/index.cjs
   else
-    docker run --rm -v "$PWD/sdk/node:/w:ro" -w /w oven/bun:1.3 bun index.cjs
+    for b in 1.3 1; do docker run --rm -v "$PWD/sdk/node:/w:ro" -w /w "oven/bun:$b" bun index.cjs || return 1; done # and the newest
   fi
 }
 compose_flags() { # compose.yml's exact collector command line, given to the image just built: an unknown flag exits 2

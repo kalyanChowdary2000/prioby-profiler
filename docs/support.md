@@ -6,7 +6,7 @@ Run the check on the server first, in the folder with the Compose file (it works
 docker compose -f deploy/compose.yml run --rm prioby -check -server http://parca:7070
 ```
 
-Without Compose: `docker run --rm --pid host --cgroupns host --cap-add BPF --cap-add PERFMON --cap-add SYS_PTRACE --cap-add SYS_RESOURCE --cap-add SYSLOG --cap-add CHECKPOINT_RESTORE -v /sys/kernel/debug:/sys/kernel/debug -v /sys/fs/cgroup:/sys/fs/cgroup:ro ghcr.io/kalyanchowdary2000/prioby:v1.2.0 -check -server http://<parca>:7070`. prioby runs the same checks when it starts and stops with a clear line if one fails.
+Without Compose: `docker run --rm --pid host --cgroupns host --cap-add BPF --cap-add PERFMON --cap-add SYS_PTRACE --cap-add SYS_RESOURCE --cap-add SYSLOG --cap-add CHECKPOINT_RESTORE -v /sys/kernel/debug:/sys/kernel/debug -v /sys/fs/cgroup:/sys/fs/cgroup:ro ghcr.io/kalyanchowdary2000/prioby:v1.2.1 -check -server http://<parca>:7070`. prioby runs the same checks when it starts and stops with a clear line if one fails.
 
 ## Host
 
@@ -78,8 +78,8 @@ Measured in this repository's lab: one test app per language with known slow fun
 | .NET, self-contained or single-file | named by Prioby (its profiler finds the runtime inside the app); the stock agent's CPU shows addresses | the same | the same | not needed | .NET SDK |
 | Python | named (blocking and asyncio) | named; gRPC (`grpcio`) only with the SDK | named | named without the SDK in the lab (asyncio); the SDK adds asyncpg, psycopg, aiomysql, motor, redis.asyncio, aiohttp, httpx, grpcio, grpc.aio | Python SDK |
 | Ruby | named | named | named | Ruby SDK | Ruby SDK |
-| Node.js | app only | app only | named | Node SDK (pg, mysql2, ioredis, mongodb, node-redis, Prisma, fetch, undici, http/https, grpc-js) | Node SDK |
-| Bun | app only | app only | counts only; named with the Node SDK (`fs` `fsync`/`fdatasync`, kind `fs`) | Node SDK under Bun (fetch, http/https, pg, ioredis, Prisma, Bun.sql, postgres.js, Bun.redis, node-redis 4 and 5) ([Bun](sdk/node.md#bun)) | heap total only, no stacks |
+| Node.js | app only | app only | named | Node SDK (pg, mysql2, ioredis, mongodb, node-redis, Prisma, drizzle-orm, fetch, undici, http/https, grpc-js) | Node SDK |
+| Bun | app only | app only | counts only; named with the Node SDK (`fs` `fsync`/`fdatasync`, kind `fs`) | Node SDK under Bun (fetch, http/https, pg, ioredis, Prisma, drizzle-orm, Bun.sql, postgres.js, Bun.redis, node-redis 4 to 6) ([Bun](sdk/node.md#bun)) | heap total only, no stacks |
 
 Client libraries that send from their own thread hide the caller: the wait shows under the library's writer thread. Prioby follows the hand-off for **StackExchange.Redis** (.NET; its socket threads are named `DefaultSocketMa`, kernel 5.16+): the Redis wait shows under the method that made the call, above a `[handed off to another thread]` frame. Other libraries with a writer thread (Lettuce, Netty) are not followed. Go's `net/http` client sends from its own `persistConn.writeLoop` goroutine too; on kernel 6.6+ Prioby times each request on the goroutine that made it instead (below), and drops the writer goroutines' rounds for that process (HTTP/1.1 `writeLoop`, HTTP/2 `doRequest`), so a request is not counted twice.
 

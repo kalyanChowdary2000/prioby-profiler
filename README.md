@@ -68,7 +68,7 @@ Languages: Java, .NET, Go, Python, Node.js, Ruby, Rust and C. Bun, and async cal
 
 ## What you need
 
-A Linux server with Docker is enough for a first try. Everything is public: the code on GitHub, the images on ghcr.io and the install files on the v1.2.0 release.
+A Linux server with Docker is enough for a first try. Everything is public: the code on GitHub, the images on ghcr.io and the install files on the v1.2.1 release.
 
 | Item | What is needed |
 | --- | --- |
@@ -91,7 +91,7 @@ This starts the Parca agent, the Prioby collector, the Prioby page and a Parca s
 
 ```sh
 mkdir prioby && cd prioby
-for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.0/$f; done
+for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.1/$f; done
 docker compose --profile parca up -d
 ```
 
@@ -130,14 +130,14 @@ Install Parca and its agent as Parca documents, then Prioby from the release fil
 ```sh
 kubectl apply -f https://github.com/parca-dev/parca/releases/download/v0.30.1/kubernetes-manifest.yaml
 kubectl apply -f https://github.com/parca-dev/parca-agent/releases/download/v0.52.1/kubernetes-manifest.yaml
-R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.0
+R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.1
 kubectl apply -f $R/parca-agent-config.yaml
 kubectl -n parca rollout restart daemonset/parca-agent
 kubectl apply -f $R/prioby.yaml -f $R/ui.yaml
 kubectl -n parca port-forward svc/prioby-ui 7171
 ```
 
-If the first command says `namespaces "parca" not found`, run it again. With Helm, `helm install prioby $R/prioby-1.2.0.tgz -n parca` replaces the two `prioby.yaml` and `ui.yaml` files. Kubernetes has been tested in kind, not yet on a production cluster: please tell us how it goes.
+If the first command says `namespaces "parca" not found`, run it again. With Helm, `helm install prioby $R/prioby-1.2.1.tgz -n parca` replaces the two `prioby.yaml` and `ui.yaml` files. Kubernetes has been tested in kind, not yet on a production cluster: please tell us how it goes.
 
 ### Option 5: no Docker (systemd)
 
@@ -145,7 +145,7 @@ A single static binary per host, sending to your Parca server:
 
 ```sh
 A=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-for f in prioby-linux-$A prioby.service SHA256SUMS; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.0/$f; done
+for f in prioby-linux-$A prioby.service SHA256SUMS; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.1/$f; done
 sha256sum --ignore-missing -c SHA256SUMS
 sudo install -m 0755 prioby-linux-$A /usr/local/bin/prioby
 sudo install -m 0644 prioby.service /etc/systemd/system/prioby.service
@@ -180,14 +180,14 @@ The Parca server started by Option 1 keeps profiles in 512 MiB of memory: about 
 
 ## Optional: SDKs for async calls and memory
 
-Start without an SDK. Add one only when an app's waits show on the Apps page but no function is named: typically Node.js, Bun and Python asyncio, where a function starts a database call and returns before the reply comes. The SDK also adds memory per function.
+Start without an SDK. Add one only when an app's waits show on the Apps page but no function is named: typically Node.js, Bun and Python asyncio, where a function starts a database call and returns before the reply comes. The SDK also adds memory per function (Bun: the heap total only).
 
-An SDK is one file or package loaded when the app starts; your code does not change. It is off unless `PRIOBY_SDK_ENABLED=1`, and it sends to the same Parca server. The packages are not on npm, PyPI and the other registries yet: take them from the repository.
+An SDK is one file or package loaded when the app starts; your code does not change. It is off unless `PRIOBY_SDK_ENABLED=1`, and it sends to the same Parca server. The Node.js and Bun SDK is on npm; the others are not on their registries yet: take them from the repository.
 
 | Language | Get it | Load it |
 | --- | --- | --- |
-| Node.js | copy `sdk/node/index.cjs` into the image | `node --require /opt/prioby/index.cjs server.js` |
-| Bun | the same file | `bun --preload /opt/prioby/index.cjs server.ts` |
+| Node.js | `npm install prioby` | `node --require prioby server.js` |
+| Bun | `bun add prioby` | `BUN_JSC_useSamplingProfiler=1 BUN_JSC_useTailCalls=0 bun --preload prioby server.ts` |
 | Python | `pip install ./sdk/python` | `prioby-run app.py`, or `python -m prioby -m uvicorn main:app` |
 | Ruby | copy the folder `sdk/ruby` | `RUBYLIB=/opt/prioby/lib ruby -rprioby app.rb` |
 | Java | `sh sdk/java/build.sh` (needs Docker) builds `prioby.jar` | `java -javaagent:/opt/prioby/prioby.jar -jar app.jar` |
@@ -202,9 +202,9 @@ PRIOBY_SERVICE=checkout                  # how the app is named on the page
 PRIOBY_VERSION=1.4.2                     # the build, to compare before and after
 ```
 
-At start the app prints one line, for example `prioby: sdk 1.2.0 on, sending to http://parca:7070; hooks: pg, fetch, http`. No line means it did not load. If anything fails, the SDK switches itself off and the app runs on unchanged.
+At start the app prints one line, for example `prioby: sdk 1.2.1 on, sending to http://parca:7070; hooks: pg, fetch, http`. No line means it did not load. If anything fails, the SDK switches itself off and the app runs on unchanged.
 
-Cost, measured in our lab as requests served with the SDK off and on: within about 2% for Node, Bun, Java, Ruby and .NET. Python costs about 5% with its default settings; Python's memory option costs much more, which is why it is off unless `PRIOBY_MEMORY=1`. Per language: [SDK guide](https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/docs/sdk/README.md).
+Cost, measured in our lab as requests served with the SDK off and on: within about 2% for Node, Java, Ruby and .NET, and about 2 µs of CPU per request for Bun (2% of a request that takes 100 µs). Python costs about 5% with its default settings; Python's memory option costs much more, which is why it is off unless `PRIOBY_MEMORY=1`. Per language: [SDK guide](https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/docs/sdk/README.md).
 
 ## Before vs after a deploy
 

@@ -31,9 +31,11 @@ IMG="s#(ghcr\.io/kalyanchowdary2000/prioby(-ui)?):v[0-9][0-9A-Za-z.-]*#\1:v$V#g"
 DL="s#(prioby-profiler/releases/download)/v[0-9][0-9A-Za-z.-]*#\1/v$V#g"
 LINE="s#(prioby: sdk )[0-9][^ ]*( on)#\1$V\2#g" # the SDKs' startup line, in docs and self-checks
 TGZ="s#(/prioby-)[0-9][0-9A-Za-z.-]*\.tgz#\1$V.tgz#g" # the Helm chart's release asset
+N='[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?' # a version in a sentence
 
 for f in README.md docs/*.md docs/sdk/*.md deploy/compose.yml deploy/kubernetes/*.yaml ui/app.js .github/workflows/release.yml; do
-  pin "$f" -e "$IMG" -e "$DL" -e "$LINE" -e "$TGZ"
+  pin "$f" -e "$IMG" -e "$DL" -e "$LINE" -e "$TGZ" -e "s#v$N( is the published release)#v$V\2#" -e "s#(install files on the )v$N( release)#\1v$V\3#" \
+    -e "s#(\*\*Status:\*\* version |the SDK's own version \(|io\.github\.kalyanchowdary2000:prioby:|dotnet add package Prioby --version )$N#\1$V#g" -e "s#(saved as .prioby-)$N(\.jar)#\1$V\3#"
 done
 pin deploy/helm/prioby/Chart.yaml -e "s#^version: .*#version: $V#" -e "s#^appVersion: .*#appVersion: \"v$V\"#"
 pin sdk/node/package.json -e "s#^(  \"version\": \")[^\"]*#\1$V#"

@@ -195,7 +195,7 @@ async function lifePanel(el, fn, trail = []) {
   const callers = new Map()
   for (const p of parts) for (const c of p.callers) callers.set(c.fn, (callers.get(c.fn) ?? 0) + c.v)
   const file = fileOf(fn, parts)
-  const crumb = [...trail, fn].map((f, i, a) => i < a.length - 1 ? `<button type="button" class="linkbtn" data-life="${i}">${H(short(f))}</button> ›` : `<b class="mono">${H(f)}</b>`).join(" ")
+  const crumb = [...trail, fn].map((f, i, a) => i < a.length - 1 ? `<button type="button" class="linkbtn" data-life="${i}" title="${H(f)}">${H(short(f))}</button> ›` : `<b class="mono">${H(f)}</b>`).join(" ")
   const { q } = route()
   el.innerHTML = `<div class="life">
     <div class="crumbs small">${crumb} · <a href="${fnHref(q.get("container"), q.get("version") ?? "", fn)}">open its own page →</a></div>
@@ -204,7 +204,7 @@ async function lifePanel(el, fn, trail = []) {
     <div class="stack">${parts.filter((p) => !dup(p)).map((p) => `<span style="--k:${p.sig.color};flex:${p.total}" title="${H(p.sig.label)}: ${amount(p.total, "nanoseconds")}">${p.total / total > 0.12 ? H(p.sig.label) + " " + pct(p.total / total) : ""}</span>`).join("")}</div>
     <ul class="says">${parts.map((p) => `<li><span class="kind" style="--k:${p.sig.color}"><i></i>${H(p.sig.label)}</span> ${say(p)}${dup(p) ? ` <span class="muted small">(the same waits as Network, seen by the SDK; not added)</span>` : ""}</li>`).join("")}</ul>
     <h3>Its steps · click one to follow it</h3>${stepsTable(parts, total, null)}
-    ${callers.size ? `<p class="small muted">Called by: ${[...callers].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([f]) => f === "(root)" ? "the thread's start" : `<button type="button" class="linkbtn" data-step="${H(f)}">${H(short(f))}</button>`).join(", ")}</p>` : ""}
+    ${callers.size ? `<p class="small muted">Called by: ${[...callers].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([f]) => f === "(root)" ? "the thread's start" : `<button type="button" class="linkbtn" data-step="${H(f)}" title="${H(f)}">${H(short(f))}</button>`).join(", ")}</p>` : ""}
     <h3>Over time</h3><div class="charts"><div class="a"></div><div class="b"></div></div></div>`
   el.querySelector(".life").addEventListener("click", (e) => {
     const s = e.target.closest("[data-step]"), back = e.target.closest("[data-life]")
@@ -218,7 +218,7 @@ async function lifePanel(el, fn, trail = []) {
     if (withC.length) timeChart(el.querySelector(".b"), { title: "Time per call", series: withC.map(([p, f]) => ({ name: p.sig.label, color: p.sig.color, points: f.points.map(([t, v, c]) => [t, c ? v / c : null]) })), format: (v) => amount(v, "nanoseconds"), from, to, onRange: setCustom })
   } catch (e) { el.querySelector(".charts").innerHTML = `<p class="err small">${H(e.message)}</p>` }
 }
-const short = (f) => f.length > 48 ? "…" + f.slice(-46) : f
+const short = (f) => f.length > 60 ? `${f.slice(0, 32)}…${f.slice(-26)}` : f // router.post("/orders/…") (routes/orders.ts): both ends tell functions apart
 // Clicking a function name in a table opens its panel in a row below it.
 function onFunctionClicks() {
   $("#main").addEventListener("click", (e) => {
@@ -250,7 +250,7 @@ const fnButton = (fn, query, calls) => `<button type="button" class="fnbtn" data
 // shortcut: by name only; a user's app named like them is hidden too (the checkbox shows it).
 const OWN_STACK = (c) => /parca|prioby/.test(c) && /(^|[-_])(parca|parca-agent|prioby|ui)(-\d+)?$/.test(c)
 // The install commands, as in README.md and docs/how-to-use.md; keep them in step.
-const REL = "https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.0"
+const REL = "https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.1"
 const SETUP = {
   docker: { title: "Get started in 3 commands", sub: "One Linux host with Docker. Parca comes with it.", lines: ["mkdir prioby && cd prioby", `for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO ${REL}/$f; done`, "docker compose --profile parca up -d"], foot: "Then open <b>http://localhost:7171</b>. Uninstall: <code>docker compose --profile parca down</code>." },
   parca: { title: "Your own Parca: 3 commands", sub: "Already run a Parca server and parca-agent? Add only Prioby: one agent per host is enough.", lines: ["mkdir prioby && cd prioby", `for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO ${REL}/$f; done`, "PARCA=10.0.0.5:7070 NODE_NAME=$(hostname) docker compose up -d prioby ui"], foot: "Use your Parca's address, and add Prioby's relabel rules to your agent: docs/existing-parca.md. No parca-agent yet? Leave out <code>prioby ui</code> to start one too." },
@@ -482,7 +482,7 @@ async function app(q) {
   for (const r of rows) { const g = byFn.get(r.fn) ?? { fn: r.fn, by: {} }; g.by[r.k] = r; byFn.set(r.fn, g) }
   // its own time: charged to it as the deepest function of the code shown, not to one it calls (server: self)
   const selfKey = { cpu: "cpu", ...Object.fromEntries(SIGNALS.map(([k], i) => [k, keys[i]])) }
-  const ownOf = (g) => measured(Object.fromEntries(Object.keys(g.by).map((k) => [k, out.self?.[selfKey[k]]?.[g.fn] ?? 0])))
+  const ownOf = (g) => measured(Object.fromEntries(Object.keys(g.by).map((k) => [k, Object.hasOwn(out.self?.[selfKey[k]] ?? {}, g.fn) ? out.self[selfKey[k]][g.fn] : 0])))
   const groups = [...byFn.values()].map((g, i) => ({ ...g, id: `ld${i}`, total: measured(g.by), own: Math.min(ownOf(g), measured(g.by)) })) // own: two queries a moment apart, never more than its total
     .sort((x, y) => y.total - x.total)
   const kinds = ["cpu", ...SIGNALS.map((s) => s[0])], present = kinds.filter((k) => rows.some((r) => r.k === k))
@@ -502,7 +502,7 @@ async function app(q) {
   h += `<h2>Functions</h2><p class="lead">Each function once, with what it spent its time on: CPU, network (databases and services), disk flushes, SDK calls. Under a time: how many round trips, flushes or calls, × the time of one. A function's time includes the functions it calls; <b>Its own</b> is the part that is not in another function shown here. <b>Click a function to trace it</b>, or <b>open ↗</b> for its own page.</p>
     <div class="toolbar"><div class="seg" id="fkind" role="group" aria-label="Show"><button type="button" data-kind="" class="on">All <span class="c">${groups.length}</span></button>${kinds.map((k) => { const n = groups.filter((g) => g.by[k]).length; return `<button type="button" data-kind="${k}"${n ? ` title="Functions with ${H(KL[k])} time, most first"` : ` disabled title="${H(why(k))}"`}>${KL[k]} <span class="c">${n}</span>${layer(layerOfKind(k))}</button>` }).join("")}<button type="button" data-kind="own" title="Functions by their own time, most first: where to look first">Its own</button></div>
     ${out.roots.length ? `<span class="muted small">Code:</span>${[...out.roots.filter((r) => r.pattern === match), ...out.roots.filter((r) => r.pattern !== match)].slice(0, 4).map((r) => `<a class="chip${r.pattern === match ? " on" : ""}" href="${href("app", { ...keep, match: r.pattern })}" title="${r.pattern === "own-files" ? "Functions in the app's own source files: not node_modules, site-packages, gems, the runtime or the standard library" : H(r.pattern)}">${H(r.root)}</a>`).join("")}<a class="chip${match ? "" : " on"}" href="${href("app", { ...keep, match: "" })}">all functions</a>` : ""}
-    <input type="search" id="fmatch" placeholder="Only functions matching (regex)" aria-label="Only functions matching" size="24" value="${H(asked ?? "")}"></div>` +
+    <input type="search" id="fmatch" placeholder="Filter: a name or a regex" aria-label="Only functions matching" size="24" value="${H(asked ?? "")}"></div>` +
     `<div id="fns">` + table([["Function"], ["Load over time"], ...cols.map((k) => [`<span class="kind" style="--k:${colorOf[k]}"><i></i>${KL[k]}</span>`, "n"]), ...(rest.length ? [[`<span title="${H(rest.map((k) => KIND_LABEL[k]).join(", "))}">Other</span>`, "n"]] : []), ["<span title=\"Time in its own code and its own calls, not in the functions it calls\">Its own</span>", "n"], ["Time measured", "n"]],
       groups.map((g) => `<tr data-kinds="${[...Object.keys(g.by), ...(g.own ? ["own"] : [])].join(" ")}" data-total="${g.total}" data-own="${g.own}"${kinds.map((k) => g.by[k] ? ` data-${k}="${g.by[k].ns}"` : "").join("")}><td class="fn">${fnButton(g.fn, Q.cpu)} <a class="open" href="${fnHref(container, version, g.fn)}" title="Open its own page">open ↗</a></td><td id="${g.id}" class="ld"><span class="muted small">…</span></td>
         ${cols.map((k) => cell(g.by[k])).join("")}${rest.length ? otherCell(g) : ""}<td class="n">${g.own ? `${amount(g.own, "nanoseconds")}<div class="small muted">${pct(g.own / g.total)}</div>` : '<span class="muted">—</span>'}</td><td class="n"><b>${amount(g.total, "nanoseconds")}</b><div class="stack mini" style="width:${Math.max(4, 120 * g.total / max).toFixed(0)}px">${kinds.filter((k) => g.by[k] && !(g.by.net && (k === "db" || k === "http"))).map((k) => `<span style="--k:${colorOf[k]};flex:${g.by[k].ns}" title="${KL[k]}: ${amount(g.by[k].ns, "nanoseconds")}"></span>`).join("")}</div></td></tr>`), "No functions in this time range.") +

@@ -339,7 +339,7 @@ Things only the owner's accounts can do. Everything on the repository side is re
 
 1. **Tag v1.1.0.** Done 2026-12-20. Rename `## v1.1.0 — not released yet (dated when tagged)` in CHANGELOG.md to `## v1.1.0 — <date>`, commit, then `git tag v1.1.0 && git push origin v1.1.0`. The `versions` job checks the pins and the date first. Until the tag, a checkout of main names images that do not exist yet (quickstart and install.md say so).
 2. **Check the release run:** images signed, GitHub release with the assets; the CI `bpf` job's results on Ubuntu 22.04/24.04 (record them in NOTES.md and support.md).
-3. **npm:** first publish of `prioby` needs a granular token in secret `NPM_TOKEN`; then add the trusted publisher on npmjs.com (repository `kalyanChowdary2000/prioby-profiler`, workflow `release.yml`) and delete the secret.
+3. **npm:** first publish of `prioby` needs a granular token (read and write, "Bypass two-factor authentication" on) in secret `NPM_TOKEN`, and has to come from a tag (npm marks the first version ever published as `latest`; pushes to `main` publish nothing until then); then add the trusted publisher on npmjs.com (repository `kalyanChowdary2000/prioby-profiler`, workflow `release.yml`) and delete the secret.
 4. **PyPI:** a pending publisher for project `prioby` (pypi.org → Account settings → Publishing; workflow `release.yml`).
 5. **RubyGems:** a pending trusted publisher for gem `prioby`; its account ID in repository variable `RUBYGEMS_OWNER`.
 6. **NuGet:** a trusted publishing policy on nuget.org for this repository; the nuget.org user name in variable `NUGET_USER`.

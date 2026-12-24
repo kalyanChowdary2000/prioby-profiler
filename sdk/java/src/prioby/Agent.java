@@ -42,7 +42,7 @@ import jdk.jfr.consumer.RecordingStream;
  * query answered faster is not seen.
  */
 public final class Agent {
-    static final String VERSION = "1.2.0"; // also in build.sh (jar manifest)
+    static final String VERSION = "1.2.1"; // also in build.sh (jar manifest)
     static final String HTTP_SEND = "jdk.internal.net.http.HttpClientImpl.send";
     static final Object LOCK = new Object();
     static final int OPS_MAX = 50; // operation labels per process (cardinality)
@@ -377,13 +377,34 @@ public final class Agent {
         return out.toByteArray();
     }
 
-    static final Pattern SQL_VERB = Pattern.compile("^(?:\\s|--[^\\n]*\\n?|/\\*[\\s\\S]*?\\*/)*([A-Za-z]+)");
+    static final Pattern SQL_VERB = Pattern.compile("^(?:[\\s(;]|--[^\\n]*+|/\\*(?:[^*]|\\*(?!/))*+\\*/)*+([A-Za-z]+)"); // possessive: no backtracking, no recursion
     static final Map<String, Pattern> SQL_TABLE = new HashMap<>();
     static {
-        String name = "([\\w$.\"`\\[\\]]+)";
-        for (String v : new String[]{"SELECT", "DELETE"}) SQL_TABLE.put(v, Pattern.compile("\\bFROM\\s+" + name, Pattern.CASE_INSENSITIVE));
+        String name = "([\\w\\p{IsAlphabetic}\\p{IsDigit}\\p{M}$.\"`\\[\\]]+)";
+        for (String v : new String[]{"SELECT", "DELETE"}) SQL_TABLE.put(v, Pattern.compile("(?<!\\.)\\bFROM\\s+(?:ONLY\\s+)?" + name, Pattern.CASE_INSENSITIVE));
         for (String v : new String[]{"INSERT", "REPLACE"}) SQL_TABLE.put(v, Pattern.compile("\\bINTO\\s+" + name, Pattern.CASE_INSENSITIVE));
         SQL_TABLE.put("UPDATE", Pattern.compile("^\\s*(?:ONLY\\s+)?" + name, Pattern.CASE_INSENSITIVE));
+    }
+
+    // a comment or quoted text with its end, if it has one
+    static final Pattern SQL_PART = Pattern.compile("--[^\\n]*+(\\n|\\z)|/\\*(?s:.)*?(\\*/|\\z)|'[^']*+('|\\z)|\"[^\"]*+(\"|\\z)|`[^`]*+(`|\\z)|\\$\\w*+\\$|\\bq'|#(?![>-])", Pattern.CASE_INSENSITIVE);
+    static final Pattern SQL_BRACKET = Pattern.compile("\\((\\s*+(?:SELECT|WITH)\\b)?|\\)", Pattern.CASE_INSENSITIVE);
+    static final Pattern SQL_OPEN = Pattern.compile("'|\\bDISTINCT\\s*+\\z", Pattern.CASE_INSENSITIVE);
+
+    /** Is the FROM after this text not the statement's? It is in a comment or a quoted value ('mail from bob'), in IS DISTINCT FROM, or in the
+     *  brackets of a function (extract(epoch FROM x)). After a backslash, $$, q' or MySQL's # comment it cannot be told: then no table either. */
+    static boolean elsewhere(String s) {
+        if (s.indexOf('\\') >= 0) return true;
+        s = SQL_PART.matcher(s).replaceAll(m -> {
+            for (int i = 1; i <= m.groupCount(); i++) if (m.group(i) != null && !m.group(i).isEmpty()) return " ";
+            return "'";
+        });
+        var open = new java.util.ArrayList<Boolean>(); // the brackets open at the end: does a query start in it?
+        for (Matcher b = SQL_BRACKET.matcher(s); b.find(); ) {
+            if (!b.group().equals(")")) open.add(b.group(1) != null);
+            else if (!open.isEmpty()) open.remove(open.size() - 1);
+        }
+        return SQL_OPEN.matcher(s).find() || (!open.isEmpty() && !open.get(open.size() - 1));
     }
 
     /** "SELECT orders": the statement's first word and the table after FROM, INTO or UPDATE (as Node and Python). No values. */
@@ -391,8 +412,10 @@ public final class Agent {
         Matcher m = SQL_VERB.matcher(q);
         if (!m.find()) return "";
         String verb = m.group(1).toUpperCase(java.util.Locale.ROOT);
-        Matcher t = SQL_TABLE.containsKey(verb) ? SQL_TABLE.get(verb).matcher(q.substring(m.end())) : null;
-        String op = t != null && t.find() ? verb + " " + t.group(1).replaceAll("[\"`\\[\\]]", "") : verb;
+        String rest = q.substring(m.end()), op = verb;
+        Matcher t = SQL_TABLE.containsKey(verb) ? SQL_TABLE.get(verb).matcher(rest) : null;
+        for (int i = 0; t != null && i < 9 && t.find(); i++)
+            if (!elsewhere(rest.substring(0, t.start()))) { op = verb + " " + t.group(1).replaceAll("[\"`\\[\\]]", ""); break; }
         return op.length() > 80 ? op.substring(0, 80) : op;
     }
 
@@ -433,7 +456,16 @@ public final class Agent {
         check(sqlOp("INSERT INTO items(a) VALUES (?)"), "INSERT items");
         check(sqlOp("  UPDATE `carts` SET n = 1"), "UPDATE carts");
         check(sqlOp("BEGIN"), "BEGIN");
+        check(sqlOp("SELECT 'hello from alice@x' AS note"), "SELECT"); // no word of a value
+        check(sqlOp("SELECT extract(epoch FROM at), count(*) FILTER (WHERE title LIKE '%from bob%') FROM posts"), "SELECT posts");
+        check(sqlOp("SELECT a -- the customer's note\n, 'a gift from anna' FROM orders"), "SELECT orders");
+        check(sqlOp("SELECT /* don't */ 'a gift from anna' AS note"), "SELECT");
+        check(sqlOp("SELECT 1 # don't\n, 'a gift from anna' FROM orders"), "SELECT");
+        check(sqlOp("SELECT b IS DISTINCT FROM 4711, substring(lower(c) from 4711) FROM ONLY gr\u00f6\u00dfe"), "SELECT gr\u00f6\u00dfe");
         check(sqlOp("{call x()}"), "");
+        String rule = "-".repeat(60) + "\n-- open orders\n/*" + " *".repeat(20_000) + "/" + "-".repeat(60) + "\n"; // a pattern that backtracks takes minutes
+        check(sqlOp(rule + "(SELECT a FROM orders) UNION (SELECT 1)"), "SELECT orders");
+        check(sqlOp(rule + "?"), "");
         if ("1".equals(System.getenv("PRIOBY_SDK_ENABLED"))) { // run by build.sh as an app with the agent on: let some uploads fail
             List<String> keep = new ArrayList<>();
             for (long t = System.currentTimeMillis(); System.currentTimeMillis() - t < 3000; ) keep.add(String.valueOf(System.nanoTime()));

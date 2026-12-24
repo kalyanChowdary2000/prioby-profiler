@@ -76,7 +76,7 @@ The Compose file and its two config files, in one folder (the images are pulled 
 
 ```sh
 mkdir prioby && cd prioby
-for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.0/$f; done
+for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.1/$f; done
 
 # try it: also starts a Parca server on this machine
 docker compose --profile parca up -d
@@ -237,8 +237,8 @@ What you get without and with an SDK, measured in this repository's lab ([suppor
 | Java | database and disk named; HTTP timed per app (the stock agent's off-CPU data names it) | async `HttpClient` calls named, memory (bytes allocated) | [Java](sdk/java.md) |
 | Python | database, network and disk named, blocking and asyncio | named `asyncpg`, `psycopg`, `redis.asyncio`, `aiohttp`, `httpx` and gRPC (`grpcio`) calls; memory with `PRIOBY_MEMORY=1` (bytes allocated in a short window and still alive) | [Python](sdk/python.md) |
 | Ruby | database, network and disk named | `pg`, `mysql2`, `trilogy`, `redis-client` and `Net::HTTP` from the SDK too, with the query or command as `operation`; memory with `PRIOBY_MEMORY=1` (bytes allocated in a short window and still alive) | [Ruby](sdk/ruby.md) |
-| Node.js | disk named; database and network timed per app and port, not per function | **database (`pg`), HTTP (`fetch`, `http`, `https`) and gRPC (`@grpc/grpc-js`) calls named**, memory (live bytes) | [Node.js](sdk/node.md) |
-| Bun | disk counted; database and network per app; CPU not named | **CPU per JavaScript function**, database (`pg`, `ioredis`, `Bun.sql`, postgres.js, `Bun.redis`, node-redis 5) and HTTP calls named (memory: heap total only) | [Bun](sdk/node.md#bun) |
+| Node.js | disk named; database and network timed per app and port, not per function | **database (`pg`, `mysql2`, `ioredis`, node-redis, `mongodb`, Prisma, drizzle-orm), HTTP (`fetch`, `undici`, `http`, `https`) and gRPC (`@grpc/grpc-js`) calls named**, memory (live bytes) | [Node.js](sdk/node.md) |
+| Bun | disk counted; database and network per app; CPU not named | **CPU per JavaScript function**, the same calls as Node.js plus `Bun.sql`, postgres.js and `Bun.redis` named (memory: heap total only) | [Bun](sdk/node.md#bun) |
 
 In short: **Node.js and Bun apps need the SDK** to see which function waits on the database or another service. **gRPC clients in Python and Node.js need it too**: the collector does not time HTTP/2 connections, because one connection carries many calls at once; Go gRPC clients are timed without an SDK. Other languages need it only for memory, or for the async calls listed.
 
@@ -246,7 +246,7 @@ The cost, measured with the same load with the SDK off and on: within ±2.3% of 
 
 ## 6. Add an SDK to your app
 
-Each SDK is off unless `PRIOBY_SDK_ENABLED=1`, and never stops your app: if it cannot start, it prints one line and the app runs on. The one exception is a start line that points to a file the image does not have (the runtime itself refuses to start), so copy the SDK into the image next to the line that loads it. The SDKs carry the release's version; until a registry shows the package, copy them from this repository ([docs/sdk/](sdk/README.md)).
+Each SDK is off unless `PRIOBY_SDK_ENABLED=1`, and never stops your app: if it cannot start, it prints one line and the app runs on. The one exception is a start line that points to a file the image does not have (the runtime itself refuses to start), so copy the SDK into the image next to the line that loads it. The SDKs carry the release's version. The Node.js and Bun SDK is also on npm (`npm install prioby`, [node.md](sdk/node.md#turn-it-on)); copy the others from this repository ([docs/sdk/](sdk/README.md)).
 
 ### Three steps
 
@@ -255,7 +255,7 @@ Each SDK is off unless `PRIOBY_SDK_ENABLED=1`, and never stops your app: if it c
 | Language | Copy into the image | Load it |
 |---|---|---|
 | Node.js | `sdk/node/index.cjs` | `NODE_OPTIONS="--require /opt/prioby/index.cjs"` |
-| Bun | `sdk/node/index.cjs` | `BUN_OPTIONS=--preload=/opt/prioby/index.cjs` (with `=`) and `BUN_JSC_useSamplingProfiler=1`; the start command stays as it is ([Bun](sdk/node.md#bun)) |
+| Bun | `sdk/node/index.cjs` | `BUN_OPTIONS=--preload=/opt/prioby/index.cjs` (with `=`), `BUN_JSC_useSamplingProfiler=1` and `BUN_JSC_useTailCalls=0`; the start command stays as it is ([Bun](sdk/node.md#bun)) |
 | Python | `sdk/python`, then `pip install /opt/prioby` | `prioby-run app.py` (or `python -m prioby -m gunicorn …`) |
 | Ruby | `sdk/ruby` | `RUBYLIB=/opt/prioby/lib RUBYOPT=-rprioby` |
 | Java | `sdk/java/build/prioby.jar` (built with `sh sdk/java/build.sh`) | `JAVA_TOOL_OPTIONS="-javaagent:/opt/prioby/prioby.jar"` |
@@ -276,7 +276,7 @@ Forking servers (gunicorn, Puma, Unicorn, PM2 cluster mode), `sitecustomize` for
 **3. Check the app's log** for the start-up line:
 
 ```
-prioby: sdk 1.2.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on
+prioby: sdk 1.2.1 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on
 ```
 
 `hooks` lists the libraries it attached to in this process. After its first upload (every 10 seconds) the app is on the page's **SDK data** list.

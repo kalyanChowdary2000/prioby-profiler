@@ -51,22 +51,23 @@ function fields(b) {
 }
 const ints = (w, v) => { if (w === 0) return [v]; const r = []; for (let i = 0; i < v.length;) { let x; [x, i] = varint(v, i); r.push(x) } return r }
 
-// JavaScriptCore (Bun) shows an async function twice in a row, the function and its resume (handleOrder:8 >
-// handleOrder:10): a JavaScript frame like the one under it (same name and file; an anonymous one also the same line)
-// is dropped, unless a third follows (real recursion: fib > fib > fib stays).
-// shortcut: a real JavaScript recursion exactly 2 deep shows as one frame; key on JSC's frame kind if the SDK ever sends it
-const JS = /\.[cm]?[jt]sx?$/
-const twin = (a, b) => !!a && !!b && a.fn === b.fn && a.file === b.file && JS.test(a.file) && (a.line === b.line || !/anonymous/.test(a.fn))
-const collapse = (fs) => fs.filter((f, i) => !(twin(fs[i - 1], f) && !twin(fs[i - 2], fs[i - 1]) && !twin(f, fs[i + 1])))
+// a JavaScript file, or an app compiled with bun build --compile (/$bunfs/root/<name>, no extension)
+const JS = /\.[cm]?[jt]sx?$|^\/\$bunfs\//
 // names this generic say nothing alone (JavaScript's <anonymous>, Python's <lambda>, execute, then): keyed with the end
-// of their file, "<anonymous> (http/request-id.ts)", so unrelated functions do not merge into one row
+// of their file, "<anonymous> (src/http/request-id.ts)", so unrelated functions do not merge into one row. Three parts:
+// src/api/orders/route.ts and src/admin/orders/route.ts, packages/a/src/index.ts and packages/b/src/index.ts
 const GENERIC = /^(?:<anonymous>|\(anonymous\)|anonymous|<lambda>|<module>|<listcomp>|<genexpr>|<dictcomp>|execute|run|call|apply|then|emit|map|next|handler|callback|wrapper|inner|__call__|default)$/
-const keyed = (f) => GENERIC.test(f.fn) && f.file ? { ...f, fn: `${f.fn} (${f.file.split("/").slice(-2).join("/")})` } : f
+// under Bun also what the SDK calls a callback (app.get("/", ...), <anonymous> in auth), a file's top level, a route
+// file's GET, and a handler named fetch, which is not the fetch the app calls
+const JS_GENERIC = /\.\.\.\)|^(?:<anonymous> in .*|\(module\)|fetch|GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/
+const keyed = (f) => f.file && (GENERIC.test(f.fn) || (JS.test(f.file) && JS_GENERIC.test(f.fn))) ? { ...f, fn: `${f.fn} (${f.file.split("/").filter(Boolean).slice(-3).join("/")})` } : f
 // the collector's placeholders for a wait with no stack, not functions (docs/numbers.md)
 // match=own-files: the app's own JavaScript, TypeScript, Python and Ruby files, not dependencies or the runtime (by the
 // frame's file; used as a pattern with test(fn, file)). The page and this CLI judge the same functions with it.
-const SRC = /\.(?:[cm]?[jt]sx?|py|rb)$/, DEP = /node_modules\/|site-packages\/|dist-packages\/|\/gems\/|\/lib\/(?:python\d|ruby\/)|^(?:node|internal|bun):|^<frozen /
+export const SRC = /\.(?:[cm]?[jt]sx?|py|rb)$|^\/\$bunfs\//, DEP = /node_modules\/|site-packages\/|dist-packages\/|\/gems\/|\/lib\/(?:python\d|ruby\/)|^(?:node|internal|bun):|^<frozen /
 export const OWN_FILES = { source: "own-files", test: (fn, file) => SRC.test(file ?? "") && !DEP.test(file) }
+// A pattern typed for function names: a regular expression, or the plain text of a name, which may read as one: app.get("/orders", ...)
+export const matcher = (s) => { const re = new RegExp(s); return { source: s, test: (fn) => re.test(fn) || fn.includes(s) } }
 export const MARKER = /^\[(?:not unwound|counted elsewhere)\]$/
 // libc and the C runtime under the app's code (file "?" or none: no line info): DNS lookups, sockets, epoll, threads,
 // futexes, sleeps. Never a row: a stack named only by these is counted apart (runtime), like the placeholders.
@@ -104,7 +105,7 @@ export function parseProfile(gz) {
     const named = loc.lines.slice().reverse().map(([fid, line]) => { const [n, f] = funcs.get(fid) ?? [0, 0]; return strings[n] ? { fn: strings[n], file: strings[f] ?? "", line } : null }).filter(Boolean)
     return named.length ? named : [{ fn: `0x${loc.address.toString(16)}`, file: "", line: 0, address: true }]
   }
-  return samples.map((s) => ({ value: s.value, frames: collapse(s.locs.flatMap(frames)).map(keyed) }))
+  return samples.map((s) => ({ value: s.value, frames: s.locs.flatMap(frames).map(keyed) }))
 }
 
 // Per function: the value of the samples whose stack holds it, each sample once (inlined functions included: every
@@ -113,10 +114,11 @@ export function parseProfile(gz) {
 // they are never the app's code, so they are left out (a stack with nothing else keeps them).
 // unnamed: the value of the samples with no named frame (only addresses: JIT code, a binary with no symbols);
 // runtime: of the samples named only by libc frames (getaddrinfo, epoll_wait, pthread_*), which are never rows
+// gz null: no data
 export function fnTotals(gz, { skipKernel = false } = {}) {
-  const fns = {}, files = {}
+  const fns = Object.create(null), files = Object.create(null) // a function may be called toString or constructor
   let total = 0, unnamed = 0, runtime = 0
-  for (const s of parseProfile(gz)) {
+  for (const s of gz ? parseProfile(gz) : []) {
     total += s.value
     const names = new Set(), i = skipKernel ? s.frames.findIndex((f) => f.file || f.address) : 0
     let lib = false
@@ -160,13 +162,14 @@ export function flameTree(samples, minShare = 0.001) {
 }
 
 // Who called a function and what it called, each sample once: the caller of its outermost frame, the callee of
-// its innermost one ("(itself)": the sample ends in the function).
+// its innermost one ("(itself)": the sample ends in the function). Functions with one name in several files are one here:
+// file is the one with the most time, lines are its lines.
 export function neighbours(samples, fn) {
-  const callers = new Map(), callees = new Map(), lines = new Map()
-  let total = 0, file = ""
+  const callers = new Map(), callees = new Map(), files = new Map()
+  let total = 0
   for (const { frames, value } of samples) {
     let outer = -1, inner = -1
-    frames.forEach((fr, i) => { if (fr.fn === fn) { if (inner < 0) inner = i; outer = i; file ||= fr.file; if (fr.line) lines.set(fr.line, (lines.get(fr.line) ?? 0) + value) } })
+    frames.forEach((fr, i) => { if (fr.fn === fn) { if (inner < 0) inner = i; outer = i; const f = files.get(fr.file) ?? { v: 0, lines: new Map() }; files.set(fr.file, f); f.v += value; if (fr.line) f.lines.set(fr.line, (f.lines.get(fr.line) ?? 0) + value) } })
     if (outer < 0) continue
     total += value
     const up = frames[outer + 1]?.fn ?? "(root)", down = inner > 0 ? frames[inner - 1].fn : "(itself)"
@@ -174,6 +177,7 @@ export function neighbours(samples, fn) {
     callees.set(down, (callees.get(down) ?? 0) + value)
   }
   const list = (m) => [...m].sort((a, b) => b[1] - a[1])
+  const [file, { lines }] = [...files].sort((a, b) => b[1].v - a[1].v)[0] ?? ["", { lines: new Map() }]
   return { total, file, lines: list(lines), callers: list(callers), callees: list(callees) }
 }
 
@@ -220,8 +224,7 @@ export function parcaClient(server = "http://localhost:7070", token = process.en
   return {
     get, types,
     async profile(query, [from, to], opts) {
-      const r = await this.pprof(query, [from, to])
-      return r ? fnTotals(r, opts) : { total: 0, fns: {} }
+      return fnTotals(await this.pprof(query, [from, to]), opts)
     },
     // the merged profile of a query in a time range, as pprof bytes (null: no data)
     async pprof(query, [from, to]) {
@@ -344,7 +347,7 @@ export function compare(A, B, { fns, match, top = 15, failOver = null } = {}) {
   }
   const cover = (t) => ({ total: t.total, unnamed: t.unnamed ?? 0, runtime: t.runtime ?? 0, notUnwound: Object.entries(t.fns).reduce((s, [f, v]) => s + (MARKER.test(f) ? v : 0), 0) })
   out.unnamed = { cpu: { a: cover(A.cpu), b: cover(B.cpu) }, ...Object.fromEntries(WAITS.map(([t]) => [t, { a: cover(A.waits[t].wait), b: cover(B.waits[t].wait) }])) }
-  const none = { total: 0, fns: {} }
+  const none = fnTotals(null)
   for (const type of new Set([...Object.keys(A.memory), ...Object.keys(B.memory)])) {
     const m = { a: A.memory[type]?.prof ?? none, b: B.memory[type]?.prof ?? none }
     // live memory (not a delta) is a series of snapshots: their sum over a window has no meaning, their shares do
@@ -407,6 +410,18 @@ export function parseArgs(argv) {
   return o
 }
 
+// --fn: names, separated by commas outside brackets: app.get("/orders", ...) is one
+export const fnNames = (s) => { let open = 0; return [...s].reduce((out, c) => { open += c === "(" ? 1 : c === ")" ? -1 : 0; c === "," && open <= 0 ? out.push("") : out[out.length - 1] += c; return out }, [""]).map((x) => x.trim()).filter(Boolean) }
+// what was asked for but is in no profile of either side: a gate on it would pass whatever happens
+export function noData(sides, { fns, match }) {
+  const all = sides.flatMap((X) => [X.cpu, X.calls, ...Object.values(X.waits).flatMap((w) => [w.wait, w.calls]), ...Object.values(X.memory).map((m) => m.prof)])
+  const missing = (fns ?? []).filter((f) => !all.some((t) => Object.hasOwn(t.fns, f)))
+  if (missing.length) return `--fn: no data on either side for ${missing.join(", ")}`
+  return match && !all.some((t) => Object.keys(t.fns).some((f) => match.test(f, t.files?.[f]))) ? `--match: no function matches ${match.source}` : null
+}
+// a function's name in the Markdown report, which a pull request shows: <anonymous>, _ and * stay as they are; cell: in a table
+const code = (s) => s.includes("`") ? `\`\` ${s} \`\`` : `\`${s}\``, cell = (s) => code(s).replaceAll("|", "\\|")
+
 async function main() {
   const argv = process.argv.slice(2)
   if (argv.includes("--help") || argv.includes("-h")) {
@@ -417,8 +432,8 @@ async function main() {
   let o
   try { o = parseArgs(argv) } catch (e) { console.error(e.message); process.exit(2) }
   const arg = (k, d) => o[k] ?? d
-  const CONTAINER = arg("container"), NS = arg("namespace", null), TOP = Number(arg("top", 15)), FNS = arg("fn")?.split(",").map((s) => s.trim()).filter(Boolean)
-  const MATCH = arg("match") === OWN_FILES.source ? OWN_FILES : arg("match") ? new RegExp(arg("match")) : null
+  const CONTAINER = arg("container"), NS = arg("namespace", null), TOP = Number(arg("top", 15)), FNS = arg("fn") && fnNames(arg("fn"))
+  const MATCH = arg("match") === OWN_FILES.source ? OWN_FILES : arg("match") ? matcher(arg("match")) : null
   const since = /^(\d+)([smhd])$/.exec(arg("since", "1h"))
   if (!since) { console.error(`--since ${arg("since")}: want e.g. 30m, 6h, 2d`); process.exit(2) }
   const now = Date.now(), back = Number(since[1]) * { s: 1e3, m: 6e4, h: 36e5, d: 864e5 }[since[2]]
@@ -442,6 +457,8 @@ async function main() {
   }
   if (S.a.version == null && S.b.version == null && S.a.range[1] + 10e3 > S.b.range[0] && S.b.range[1] + 10e3 > S.a.range[0])
     console.error("note: the two windows are less than 10 s apart; prioby writes every 10 s, so one window may count the other's calls")
+  const nothing = noData([got.a, got.b], { fns: FNS, match: MATCH })
+  if (nothing) { console.error(`${nothing}. Copy the name from the page or from a report without --fn and --match, or widen --since.`); process.exit(2) }
   const out = { container: CONTAINER, namespace: NS, ...compare(got.a, got.b, { fns: FNS, match: MATCH, top: TOP, failOver }) }
 
   // --- report ---
@@ -458,23 +475,23 @@ async function main() {
   const js = out.sides.a.jsCpu, ruby = out.sides.a.cpuFrom === "ruby-collector" // compare() puts both sides on the same CPU
   md.push("", `## ${js ? (ruby ? "Ruby CPU per function (Prioby collector -ruby-cpu" : "JS CPU per function (Bun SDK") : "CPU per function (stock agent"}${counted ? "; calls from prioby -calls" : ""}). App ${js ? (ruby ? "Ruby " : "JS ") : ""}CPU: ${arrow(out.cpuTotalNs.a, out.cpuTotalNs.b, ms)} ms`, "",
     `| function | CPU ms (A → B) | share of app CPU (A → B) | change, points |${counted ? " calls (A → B) | CPU µs per call (A → B) |" : ""}`, `|---|---|---|---|${counted ? "---|---|" : ""}`,
-    ...out.cpu.map((r) => `| ${r.fn} | ${arrow(r.a.ns, r.b.ns, ms)} | ${arrow(r.a.share, r.b.share, pct)} | ${r.deltaPoints >= 0 ? "+" : ""}${r.deltaPoints.toFixed(1)} |` +
+    ...out.cpu.map((r) => `| ${cell(r.fn)} | ${arrow(r.a.ns, r.b.ns, ms)} | ${arrow(r.a.share, r.b.share, pct)} | ${r.deltaPoints >= 0 ? "+" : ""}${r.deltaPoints.toFixed(1)} |` +
       (counted ? ` ${r.a.calls} → ${r.b.calls} | ${arrow(r.a.nsPerCall, r.b.nsPerCall, perCall)} |` : "")))
   for (const [title, rows] of Object.entries(out.waits)) {
     if (!rows.length) continue
     md.push("", `## ${title}`, "", "| function | calls (A → B) | wait ms (A → B) | ms per call (A → B) |", "|---|---|---|---|",
-      ...rows.map((r) => `| ${r.fn} | ${r.a.calls} → ${r.b.calls} | ${arrow(r.a.ns, r.b.ns, ms)} | ${arrow(r.a.nsPerCall, r.b.nsPerCall, (v) => (v == null ? "—" : (v / 1e6).toFixed(2)))} |`))
+      ...rows.map((r) => `| ${cell(r.fn)} | ${r.a.calls} → ${r.b.calls} | ${arrow(r.a.ns, r.b.ns, ms)} | ${arrow(r.a.nsPerCall, r.b.nsPerCall, (v) => (v == null ? "—" : (v / 1e6).toFixed(2)))} |`))
   }
   const empty = Object.entries(out.waits).filter(([, r]) => !r.length).map(([t]) => t.toLowerCase())
   if (empty.length) md.push("", `No data in either side: ${empty.join("; ")}.`)
   for (const [type, { live, rows }] of Object.entries(out.memory))
     md.push("", type === "window_inuse_space" ? "## Memory from sampled 0.2 s windows (Python/Ruby SDK), share per function" : live ? "## Live memory (SDK), share per function" : `## Memory allocated (SDK, ${type})`, "",
       live ? "| function | share of live memory (A → B) |" : "| function | MiB allocated (A → B) | share (A → B) |", live ? "|---|---|" : "|---|---|---|",
-      ...rows.map((r) => live ? `| ${r.fn} | ${arrow(r.shareA, r.shareB, pct)} |` : `| ${r.fn} | ${arrow(r.a, r.b, (v) => (v / 2 ** 20).toFixed(1))} | ${arrow(r.shareA, r.shareB, pct)} |`))
+      ...rows.map((r) => live ? `| ${cell(r.fn)} | ${arrow(r.shareA, r.shareB, pct)} |` : `| ${cell(r.fn)} | ${arrow(r.a, r.b, (v) => (v / 2 ** 20).toFixed(1))} | ${arrow(r.shareA, r.shareB, pct)} |`))
   if (failOver != null) {
-    md.push("", `## Gate: more than ${failOver}% worse`, "", out.regressions.length ? out.regressions.map((r) => `- ${r}`).join("\n") : "Nothing rose by more than that.", "",
+    md.push("", `## Gate: more than ${failOver}% worse`, "", out.regressions.length ? out.regressions.map((r) => `- ${code(r)}`).join("\n") : "Nothing rose by more than that.", "",
       "Every function in scope is judged, not only the rows above. Not judged: rows with fewer than 10 calls on a side, CPU rows without call counts under 1% of the app's CPU, gRPC stream and Go channel waits (idle time); disk flush and run-queue times per call are the host's, not the code's.")
-    if (out.noise.length) md.push("", "Rose by more than that, but within noise (not counted):", "", out.noise.slice(0, 10).map((r) => `- ${r}`).join("\n") + (out.noise.length > 10 ? `\n- and ${out.noise.length - 10} more (the JSON report has them all)` : ""))
+    if (out.noise.length) md.push("", "Rose by more than that, but within noise (not counted):", "", out.noise.slice(0, 10).map((r) => `- ${code(r)}`).join("\n") + (out.noise.length > 10 ? `\n- and ${out.noise.length - 10} more (the JSON report has them all)` : ""))
   }
   if (!FNS && !MATCH) md.push("", "Rows are the functions with the most time, runtime and kernel frames included. Show only your own code with --match (e.g. --match '^main\\.') or name functions with --fn.")
   const text = md.join("\n") + "\n"

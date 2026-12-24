@@ -1,19 +1,21 @@
 'use strict'
 // Prioby SDK for Node (docs/sdk/spec.md).
 // Load with `node --require prioby app.js`, or `bun --preload prioby app.ts` (memory: heap total only under Bun). Does nothing unless PRIOBY_SDK_ENABLED=1.
-// Reports prioby_async: for each async DB (pg, mysql2, ioredis, node-redis 4 and 5, mongodb, Prisma; under Bun also Bun.sql,
+// Reports prioby_async: for each async DB (pg, mysql2, ioredis, node-redis 4 to 6, mongodb, Prisma; under Bun also Bun.sql,
 // postgres.js, Bun.redis), HTTP (fetch, undici.request, http/https.request), unary gRPC (@grpc/grpc-js) or file sync
 // (fs fsync/fdatasync) call, the stack of the function that STARTED it and the time until it completed, sent to Parca's
 // WriteRaw like the collector does. DB calls also carry a bounded `operation` label ("SELECT orders", "GET", "orders.find").
 // Also reports prioby_memory (PRIOBY_MEMORY=0: off): live heap bytes by allocation stack, from V8's sampling heap profiler (in-process inspector),
 // and, with PRIOBY_COUNT, prioby_calls: calls and time of the app functions named there.
-// Under Bun, also prioby_cpu: JS CPU by stack from JSC's sampling profiler (bun:jsc) at 19 Hz, as eBPF cannot name JSC frames.
+// Under Bun, also prioby_cpu: JS CPU by stack from JSC's sampling profiler (bun:jsc) at 19 Hz, as eBPF cannot name JSC frames;
+// and the functions Bun gives no name (async arrow functions, callbacks) are named from the app's source (sourceNames).
 // Never stops the app: every failure of the SDK is caught and logged (at most once a minute).
-// shortcut: no gRPC streams, Prisma interactive or batch transactions; PRIOBY_COUNT reaches top-level function declarations only.
-const VERSION = '1.2.0'
+// shortcut: no gRPC streams; PRIOBY_COUNT reaches top-level function declarations only.
+const VERSION = '1.2.1'
 const OPS_MAX = 50 // operation labels per process (cardinality)
 const JSC_US = 52632 // Bun: JSC sampler interval, 19 Hz like Parca's agent
 const STACKS_S = 10 // stacks taken a second per kind and operation (pick()); every call is still timed and counted
+const MADE_S = 200 // the same per kind of drizzle-orm query, whose operation is not known yet when the stack is taken
 const STACKS_MAX = 2000 // different stacks kept per upload window; the calls of more are shared out like those not picked
 const NONE = [{ fn: '[not unwound]', file: '', line: 0 }] // a series with no stack taken in a window, as the collector names it
 const MEM_EVERY_MS = 60000 // heap profile at most once a minute
@@ -21,6 +23,10 @@ const MEM_PAUSE_MS = 250 // memory turns itself off before a heap profile would 
 const MEM_CELLS = 2000 // memory stacks sent; the smaller ones are summed under one frame
 // any value but 0 or false turns it on (Bun 1.3.14); without it FTL-inlined functions are credited to their caller
 const jscSampling = !!process.versions.bun && !/^(0|false)?$/i.test(process.env.BUN_JSC_useSamplingProfiler || '')
+// Bun: columns count from 1, but from 0 in an error's stack before Bun 1.4.4; before 1.4.0 they are one short after text
+// that is not ASCII on the same line
+const older = (v) => !!process.versions.bun && Bun.semver.order(Bun.version, v) < 0
+const COL0 = older('1.4.4') ? 1 : 0, SHORT = older('1.4.0')
 let warned = 0 // before start(): its hooks may warn
 // the variable starts JSC's sampler at 1 ms and its traces pile up unread: profile() stops it
 const stopJsc = () => { try { require('bun:jsc').profile(() => {}, JSC_US) } catch (e) { console.error(`prioby: JSC sampler not stopped: ${e?.message}`) } }
@@ -40,52 +46,106 @@ if (process.versions.bun && (process.env.PRIOBY_SDK_ENABLED === '1' || jscSampli
 }
 
 function start() {
+  // its own frames are told from the app's by their file: not when a bundler put both in one
+  const at = new Error().stack
+  if ((/\n +at /.test(at) && !at.includes(__filename)) || !/^\uFEFF?'use strict'\r?\n\/\/ Prioby SDK/.test(read(__filename))) console.error('prioby: the SDK is bundled into the app, so the stacks are not right: load it with --preload (Node: --require) and leave it out of the bundle')
   const gzip = require('node:util').promisify(require('node:zlib').gzip) // on the thread pool, not the app's thread
-  const server = serverUrl(process.env.PRIOBY_SERVER || 'http://parca:7070')
+  let server = serverUrl(process.env.PRIOBY_SERVER || 'http://parca:7070')
   const flushS = Number(String(process.env.PRIOBY_FLUSH || 10).trim().replace(/s$/, '')) // 10 or 10s, like the other SDKs // NaN, 0, below 0 or above 24.8 days: setInterval fires every 1 ms
   const flushMs = flushS > 0 && flushS <= 86400 ? 1000 * flushS : (console.error(`prioby: PRIOBY_FLUSH=${process.env.PRIOBY_FLUSH} is not seconds between 0 and 86400: using 10`), 10000)
   const headers = { 'content-type': 'application/json' }
+  // user:password@ in the address goes as a header: Bun 1.3's fetch leaves it out, and the address a redirect names does not have it
+  const login = /^(https?:\/\/)([^/]*)@/i.exec(server)
+  if (login) {
+    let who = login[2].includes(':') ? login[2] : `${login[2]}:`
+    try { who = decodeURIComponent(who) } catch { /* a % that is only a % */ }
+    server = login[1] + server.slice(login[0].length)
+    headers.authorization = `Basic ${Buffer.from(who).toString('base64')}`
+  }
   if (process.env.PRIOBY_TOKEN) headers.authorization = `Bearer ${process.env.PRIOBY_TOKEN}`
+  const hide = (s) => s.replace(/\/\/.*@/, '//') // no password in the log, also of an address that is none (a / in the password)
   // 1 while the synchronous part of a recorded call runs (runApp): the calls it makes are not recorded again. Not an
   // AsyncLocalStorage: on Node 20 and 22 that turns on promise hooks, which slow every await of the app 2-3x. A pool's own
   // query on its connection, made later from its callback, is caught by carry().
   let depth = 0
   const origFetch = globalThis.fetch
+  // Node: not fetch, whose socket stays open for up to 20 s after an abort when the server does not answer at all, and keeps a finished
+  // program running. The app's own modules, before they are wrapped, with an agent of their own: the limits and the proxy an app puts on
+  // http.globalAgent are for its requests (proxyEnv: Node's own proxy setting, NODE_USE_ENV_PROXY)
+  const web = {}
+  if (!process.versions.bun) for (const [k, m] of [['http:', require('node:http')], ['https:', require('node:https')]]) web[k] = { request: m.request, agent: new m.Agent({ proxyEnv: m.globalAgent?.options?.proxyEnv }) }
+  // is there nothing left to do but to connect? Standard output and errors are always there. A name not known here: no
+  const finished = () => process.getActiveResourcesInfo().every((x) => /^(ConnectWrap|GetAddrInfoReqWrap|CloseReq|PipeWrap|TTYWrap)$/.test(x))
+  const send = (to, h, body, signal, last) => process.versions.bun
+    ? origFetch(to, { method: 'POST', headers: h, body, signal, redirect: 'manual' }).then(async (r) => ({ status: r.status, to: r.headers.get('location'), text: await r.text() }))
+    : new Promise((ok, no) => {
+      const { request, agent } = web[to.protocol]
+      request(to, { method: 'POST', headers: { ...h, 'content-length': Buffer.byteLength(body) }, signal, agent }, (r) => {
+        let text = ''
+        r.setEncoding('utf8').on('data', (d) => { if (text.length < 200) text += d }).on('end', () => ok({ status: r.statusCode, to: r.headers.location, text })).on('error', no)
+      }).on('error', no).on('socket', (c) => {
+        if (!last) c.unref() // an upload every 10 s does not hold a finished program: beforeExit does, for 2 s
+        // unref does not count while it connects (an address behind a firewall that drops): a finished program is let go after 2 s there too
+        const held = () => setImmediate(() => { if (c.connecting) finished() ? stop() : c.setTimeout(500, held) })
+        c.setTimeout(2000, held)
+      }).end(body)
+    })
+  // follows a redirect, mostly from http to https: sent again as it is (fetch makes a GET of it after a 301 or 302). A 301 or 302 only to the
+  // same endpoint on the same host (others are login pages, which take anything and say 200). To another host, with 307 or 308, it goes without
+  // the token, and never with it from https to http
+  async function post(body, signal, last) {
+    let to = new URL(server + '/api/profiles/writeraw'), h = headers, r
+    for (let i = 0; i < 5; i++) {
+      r = await send(to, h, body, signal, last)
+      if (![301, 302, 307, 308].includes(r.status) || !r.to) return r
+      const next = new URL(r.to, to), same = next.hostname === to.hostname
+      r.text = `moved to ${next.origin}${next.pathname}: set PRIOBY_SERVER to the new address`
+      if (!/^https?:$/.test(next.protocol) || r.status < 307 && !(same && next.pathname.endsWith('/api/profiles/writeraw'))) return r
+      if (!same || next.protocol < to.protocol) h = { 'content-type': h['content-type'] }
+      to = next
+    }
+    return r
+  }
   let agg = new Map() // sampled calls: series key \0 stack key -> { sk, frames, ns, n }
   let tot = new Map() // every call: series key -> { kind, op, none, ns, n }, exact
-  const rate = new Map() // series key -> { s: second, n: calls in s, k: stacks taken in s, p: chance to take one }
+  const rate = new Map() // series key -> { s: second, n: calls in s, p: chance to take a call's stack }
   const ops = new Set() // operation labels used so far: the first OPS_MAX get their own, later ones are "other" (cardinality)
   let since = Date.now()
   let uploading = false // one upload at a time: an upload in flight keeps Node running, so they must not chain
+  let stop, hold // ends the upload in flight; the timer that gives it 2 s more when the program ends
+  let silent = false // the server did not answer the last upload
   let prisma = false // Prisma is timed by its own hook: the driver calls of its adapters (pg, mysql2) are not counted again
+  let maker // while a query made earlier runs (drizzle-orm): the stack of the code that made it, or null when that was not taken
 
-  function capture() { // deeper stack only here, so the app's own error stacks keep their limit
+  function capture(w = 1) { // w: how many calls the stack stands for. Deeper stack only here, so the app's own error stacks keep their limit
     const prep = Error.prepareStackTrace, limit = Error.stackTraceLimit
     try {
       Error.prepareStackTrace = (_, cs) => cs
       Error.stackTraceLimit = 64
       const o = {}
       Error.captureStackTrace(o, capture)
-      return trim(o.stack.filter((c) => c.getFileName() !== __filename) // leaf first, like pprof
-        .map((c) => ({ fn: c.getFunctionName() || c.getMethodName() || '<anonymous>', file: c.getFileName() || '', line: c.getLineNumber() || 0 })))
-    } catch (e) { warn(`stack: ${e?.message}`); return null } finally { Error.prepareStackTrace = prep; Error.stackTraceLimit = limit }
+      const frames = trim(o.stack.filter((c) => c.getFileName() !== __filename) // leaf first, like pprof
+        .map((c) => frame(c.getFunctionName() || c.getMethodName(), c.getFileName(), c.getLineNumber(), c.getColumnNumber() + COL0)))
+      frames.w = w
+      return frames
+    } catch (e) { warn(`stack: ${e?.message}`); return null } finally { try { Error.prepareStackTrace = prep; Error.stackTraceLimit = limit } catch { /* frozen (--frozen-intrinsics) */ } }
   }
 
-  // Whether to take this call's stack. Every call is timed and counted; stacks are taken to a budget, like the
-  // collector's: STACKS_S a second per series key (kind and operation, or counted function), each call by a coin
-  // weighted from the last second's rate, at most 2 * STACKS_S a second.
-  function pick(sk) {
+  // Whether to take this call's stack: 0, or how many calls it stands for. Every call is timed and counted; stacks are taken
+  // to a budget, like the collector's: `per` a second per series key (kind and operation, or counted function), each call by a
+  // chance taken from the last second's rate, falling with the calls of this second when it has more. The stack counts 1 / chance
+  // times, so a function that calls now and then keeps its share next to a burst of another's.
+  function pick(sk, per = STACKS_S) {
     try {
       const s = Math.floor(Date.now() / 1000)
       let r = rate.get(sk)
-      if (!r) rate.set(sk, r = { s, n: 0, k: 0, p: 1 })
-      if (r.s !== s) { r.p = r.s === s - 1 ? Math.min(1, STACKS_S / r.n) : 1; r.s = s; r.n = r.k = 0 }
-      r.n++
-      if (r.k >= 2 * STACKS_S || (r.p < 1 && Math.random() >= r.p)) return false
-      r.k++
-      return true
-    } catch (e) { warn(`sample: ${e?.message}`); return false }
+      if (!r) rate.set(sk, r = { s, n: 0, p: 1 })
+      if (r.s !== s) { r.p = r.s === s - 1 ? Math.min(1, per / r.n) : 1; r.s = s; r.n = 0 }
+      const p = Math.min(r.p, 2 * per / ++r.n)
+      return p >= 1 || Math.random() < p ? 1 / p : 0
+    } catch (e) { warn(`sample: ${e?.message}`); return 0 }
   }
+  const take = (sk, per) => { if (maker !== undefined) return maker; const w = pick(sk, per); return w ? capture(w) : null } // a call's stack, when it is picked
 
   // frames null: a call without its stack (not picked, or the capture failed); its time is shared out at the flush
   function add(kind, frames, t0, op = '', sk = kind + '\0' + op, none = NONE) {
@@ -95,11 +155,13 @@ function start() {
       t.ns += ns
       t.n++
       if (!frames) return
-      const key = sk + '\0' + frames.map((f) => `${f.fn}|${f.file}|${f.line}`).join('\n')
+      const w = frames.w || 1
+      if (!frames.length) frames = none // only the runtime called it (a bound function in a timer): Parca drops a sample without a stack
+      const key = sk + '\0' + stackKey(frames)
       let e = agg.get(key)
       if (!e) { if (agg.size >= STACKS_MAX) return; agg.set(key, e = { sk, frames, ns: 0, n: 0 }) } // past the cap: shared out like the others
-      e.ns += ns
-      e.n++
+      e.ns += ns * w
+      e.n += w
     } catch (e) { warn(`record: ${e?.message}`) }
   }
 
@@ -131,11 +193,11 @@ function start() {
     return function prioby(...args) {
       if (depth) return fn.apply(this, args)
       // with Prisma, its driver adapters' queries are told apart by their stack: taken for every database call
-      const all = prisma && kind === 'db'
+      const all = prisma && kind === 'db' && maker === undefined
       let frames = all ? capture() : null
-      if (frames?.some((f) => /[\\/]@prisma[\\/]adapter-/.test(f.file))) return fn.apply(this, args)
+      if (frames?.some((f) => /[\\/]@prisma[\\/]adapter-/.test(f.file))) return runApp(1, fn, this, args)
       const op = opOf ? operation(opOf, args) : ''
-      if (!all && pick(kind + '\0' + op)) frames = capture()
+      if (!all) frames = take(kind + '\0' + op)
       const t0 = process.hrtime.bigint()
       const done = () => add(kind, frames, t0, op)
       const cb = typeof args.at(-1) === 'function' ? args.length - 1 : -1
@@ -146,9 +208,9 @@ function start() {
       // an emitter (mysql2 or pg query without a callback) ends with 'end'; mysql2's has a then() that throws
       if (cb < 0 && r) {
         if (typeof r.once === 'function') r.once('end', done)
+        else if (process.versions.bun && Bun.peek.status(r) === 'rejected') done() // at once (fetch of a bad URL): Bun 1.3 does not report it when nobody handles it, and would report a new promise
         // a new promise, not a handler on the app's: a rejection the app does not handle stays unhandled
-        else if (r instanceof Promise) return r.then((v) => { done(); return v }, (e) => { done(); throw e })
-        else if (typeof r.then === 'function') r.then(done, done)
+        else if (typeof r.then === 'function') return r.then((v) => { done(); return v }, (e) => { done(); throw e })
       }
       return r
     }
@@ -157,21 +219,21 @@ function start() {
   function wrapSync(kind, fn) { // a call that blocks the thread until it returns (fs.fsyncSync)
     return function prioby(...args) {
       if (depth) return fn.apply(this, args)
-      const frames = pick(kind + '\0') ? capture() : null
+      const frames = take(kind + '\0')
       const t0 = process.hrtime.bigint()
       try { return fn.apply(this, args) } finally { add(kind, frames, t0) }
     }
   }
 
-  // a lazy query (Prisma, Bun.sql, postgres.js): made by the app's call, run when awaited. `await` calls then() from a
+  // a lazy query (Bun.sql, postgres.js): made by the app's call, run when awaited. `await` calls then() from a
   // microtask, where the stack no longer holds the app, so the stack is taken when the query is made (frames), and the
-  // time runs from its first then() to settling. Only the handlers the app passed: a rejection it does not handle stays
-  // unhandled (and untimed).
+  // time runs from its first then() to settling. A handler the app did not pass (.catch(log) passes one only) does what
+  // then() does without it, so a rejection the app does not handle stays unhandled.
   function timedThen(then, frames, op) {
     return function (ok, no) {
       const t0 = process.hrtime.bigint()
       const done = () => add('db', frames, t0, op)
-      return then.call(this, typeof ok === 'function' ? (v) => { done(); return ok(v) } : ok, typeof no === 'function' ? (e) => { done(); return no(e) } : no)
+      return then.call(this, (v) => { done(); return typeof ok === 'function' ? ok(v) : v }, (e) => { done(); if (typeof no === 'function') return no(e); throw e })
     }
   }
 
@@ -180,7 +242,7 @@ function start() {
   function wrapRequest(fn) {
     return function prioby(...args) {
       if (depth) return fn.apply(this, args)
-      const frames = pick('http\0') ? capture() : null
+      const frames = take('http\0')
       const t0 = process.hrtime.bigint()
       const req = runApp(1, fn, this, args)
       try { req.once('close', () => add('http', frames, t0)) } catch (e) { warn(`http: ${e?.message}`) }
@@ -188,11 +250,26 @@ function start() {
     }
   }
 
-  // Bun installs a package it cannot find from npm when no node_modules folder is in the cwd or above (seconds at startup,
-  // and the package then loads into the app): the app's packages are looked up only where one exists
-  const path = require('node:path')
-  const modules = !process.versions.bun || (() => { for (let d = process.cwd(); ; d = path.dirname(d)) { if (require('node:fs').existsSync(path.join(d, 'node_modules'))) return true; if (d === path.dirname(d)) return false } })()
-  const resolve = (id) => { if (!modules) throw new Error('no node_modules'); return require.resolve(id, { paths: [process.cwd()] }) }
+  // The app's packages are looked up from the entry file, the cwd, and the packages of a monorepo linked there: with pnpm and Bun's
+  // isolated installs each has its own. In Bun only where a node_modules folder is there or above: elsewhere it installs a package it
+  // cannot find from npm (seconds at startup, and the package then loads into the app)
+  const path = require('node:path'), fs = require('node:fs'), roots = []
+  const root = (dir) => {
+    let d = dir
+    while (!fs.existsSync(path.join(d, 'node_modules')) && d !== path.dirname(d)) d = path.dirname(d)
+    if (!fs.existsSync(path.join(d, 'node_modules'))) { if (process.versions.bun) return; d = dir } // Node: Yarn's PnP has none
+    if (roots.includes(d)) return
+    roots.push(d)
+    const linked = (nm) => { // the real paths of the links in a node_modules folder and its @scope folders
+      try { return fs.readdirSync(nm, { withFileTypes: true }).flatMap((e) => { const p = path.join(nm, e.name); try { return e.isSymbolicLink() ? fs.realpathSync(p) : e.name[0] === '@' ? linked(p) : [] } catch { return [] } }) } catch { return [] }
+    }
+    for (const p of linked(path.join(d, 'node_modules'))) if (!/[\\/]node_modules[\\/]/.test(p)) root(p)
+  }
+  let entry = (process.versions.bun && Bun.main) || process.argv[1] || ''
+  try { entry = fs.realpathSync(entry); if (fs.statSync(entry).isDirectory()) entry = path.join(entry, 'index.js') } catch { /* no such file: given without its extension, or bun -e */ } // `node apps/api`, or a link to the file
+  if (path.isAbsolute(entry) && !/[\\/]node_modules[\\/]/.test(entry)) root(path.dirname(entry)) // not a tool that starts the app (next, pm2)
+  root(process.cwd())
+  const resolve = (id) => { if (!roots.length) throw new Error('no node_modules'); return require.resolve(id, { paths: roots }) }
 
   const hooks = []
   try {
@@ -215,13 +292,16 @@ function start() {
     for (const C of [R, R.Cluster]) {
       const send = C?.prototype?.sendCommand
       if (!send) continue
-      const timed = wrap('db', send, (a) => String(a[0]?.name || '').toUpperCase())
+      // the time ends in the command's own resolve or reject, so the app gets ioredis's own promise: what happens to an error nobody
+      // handles stays as it is without the SDK (ioredis gives a pipeline's to exec(), and Bun before 1.5 does not report the others)
+      const timed = wrap('db', function (command, rest, done) {
+        for (const k of ['resolve', 'reject']) { const end = command[k]; command[k] = function (v) { done?.(); done = null; return end.call(this, v) } }
+        return send.call(this, command, ...rest)
+      }, (a) => String(a[0].name || '').toUpperCase())
       C.prototype.sendCommand = function (command, ...rest) {
         if (!command || typeof command !== 'object' || sent.has(command)) return send.call(this, command, ...rest)
         sent.add(command)
-        const p = timed.call(this, command, ...rest)
-        if (typeof command.callback === 'function') p?.catch?.(() => {}) // the error goes to the app's callback, which ioredis handles
-        return p
+        return timed.call(this, command, rest, () => {})
       }
     }
     hooks.push('ioredis')
@@ -231,7 +311,7 @@ function start() {
     const eo = require(path.join(resolve('mongodb'), '../operations/execute_operation.js'))
     eo.executeOperation = wrap('db', eo.executeOperation, ([, o]) => {
       const n = o.commandName || o.constructor.name.replace(/Operation$/, '').replace(/^./, (c) => c.toLowerCase())
-      const c = o.ns?.collection
+      const c = typeof o.target === 'string' ? o.target : o.ns?.collection // target: aggregate's, which countDocuments uses too
       return c && c !== '$cmd' ? `${c}.${n}` : n
     })
     hooks.push('mongodb')
@@ -244,7 +324,7 @@ function start() {
       for (const [name, d] of Object.entries(Ctor?.service || {})) {
         if (d.requestStream || d.responseStream) continue
         for (const n of new Set([name, d.originalName])) { // the reply comes to the callback, the last argument
-          if (n && typeof Ctor.prototype[n] === 'function') Ctor.prototype[n] = wrap('grpc', Ctor.prototype[n])
+          if (n && typeof Ctor.prototype[n] === 'function') Ctor.prototype[n] = Object.assign(wrap('grpc', Ctor.prototype[n]), Ctor.prototype[n]) // with its path, which OpenTelemetry reads
         }
       }
       return Ctor
@@ -264,32 +344,34 @@ function start() {
   } catch { /* app does not use undici */ }
   if (process.versions.bun) {
     // lazy queries (timedThen): the stack is taken when the query is made
-    const born = new WeakMap() // query -> frames
+    const born = new WeakMap() // query -> { op, frames }, frames null: timed, no stack
+    const make = (q, text) => { // the budget is the operation's once it has run; before, one for all: a query may be a part of another
+      const op = sqlOp(Array.isArray(text) ? text.join('?') : text)
+      born.set(q, { op, frames: take('db\0' + (ops.has(op) ? op : 'lazy')) })
+    }
     const lazyThen = (q, label) => {
-      const P = Object.getPrototypeOf(q), key = 'strings' in q ? 'strings' : Object.getOwnPropertySymbols(q).find((y) => y.description === 'strings')
+      const P = Object.getPrototypeOf(q), then = P.then
       // postgres.js: the constructor assigns its strings (`this.strings = strings`), and a setter on the prototype sees it
-      if (typeof key === 'string') Object.defineProperty(P, key, { configurable: true, set(v) {
-        Object.defineProperty(this, key, { value: v, writable: true, enumerable: true, configurable: true })
-        if (!depth) born.set(this, pick('db\0lazy') ? capture() : null)
+      if ('strings' in q) Object.defineProperty(P, 'strings', { configurable: true, set(v) {
+        Object.defineProperty(this, 'strings', { value: v, writable: true, enumerable: true, configurable: true })
+        if (!depth) make(this, v)
       } })
-      const then = P.then
       P.then = function (ok, no) {
-        if (!born.has(this)) return then.call(this, ok, no)
-        const frames = born.get(this) // null: timed, no stack
+        const b = born.get(this)
+        if (!b) return then.call(this, ok, no)
         born.delete(this) // timed once, from its first then()
-        const strs = this[key]
-        return timedThen(then, frames, operation(sqlOf, [Array.isArray(strs) ? strs.join('?') : strs])).call(this, ok, no)
+        return timedThen(then, b.frames, operation(() => b.op, [])).call(this, ok, no)
       }
       hooks.push(label)
     }
     try { // Bun.sql: its Query keeps its strings in class fields (no setter runs), so the sql functions are wrapped instead;
       // `import { sql, SQL } from "bun"` reads Bun.sql and Bun.SQL as they are when the app's import runs
-      const tag = (fn) => new Proxy(fn, {
-        apply(t, self, a) { const q = Reflect.apply(t, self, a); if (typeof q?.then === 'function' && !depth) born.set(q, pick('db\0lazy') ? capture() : null); return q },
+      const tag = (fn, file) => new Proxy(fn, {
+        apply(t, self, a) { const q = Reflect.apply(t, self, a); if (typeof q?.then === 'function' && !depth) make(q, file ? '' : a[0]); return q },
         get(t, k) {
           const v = Reflect.get(t, k)
           if (typeof v !== 'function') return v
-          if (k === 'unsafe' || k === 'file') return tag(v.bind(t))
+          if (k === 'unsafe' || k === 'file') return tag(v.bind(t), k === 'file')
           if (k === 'begin' || k === 'transaction' || k === 'savepoint') return (...a) => v.apply(t, a.map((x) => typeof x === 'function' ? (tx, ...r) => x(tag(tx), ...r) : x))
           if (k === 'reserve') return (...a) => v.apply(t, a).then(tag)
           return v
@@ -310,43 +392,106 @@ function start() {
       hooks.push('Bun.redis')
     } catch (e) { warn(`Bun.redis: ${e?.message}`) }
   }
-  try { // node-redis 5: every command goes through sendCommand(args). 4: each command method (GET and get) calls a private
+  try { // node-redis 5 and 6: every command goes through sendCommand(args). 4: each command method (GET and get) calls a private
     // send through commandsExecutor, taken when the class was made, so the methods themselves are wrapped
     const main = require.resolve('@redis/client', { paths: [path.dirname(resolve('redis'))] }), dir = path.dirname(main)
     let P = require(main).createClient({}); while (P && !Object.hasOwn(P, 'sendCommand')) P = Object.getPrototypeOf(P)
     if (P.commandsExecutor) {
       for (const k of Object.keys(require(path.join(dir, 'lib/client/commands.js')).default)) if (typeof P[k] === 'function') P[k] = wrap('db', P[k], () => k.toUpperCase())
-      P.multiExecutor = wrap('db', P.multiExecutor) // multi().exec() and pipelines
     }
+    for (const k of ['multiExecutor', '_executeMulti', '_executePipeline']) if (P[k]) P[k] = wrap('db', P[k]) // multi().exec() and pipelines: 4, then 5 and 6
     P.sendCommand = wrap('db', P.sendCommand, (a) => String(a[0]?.[0] ?? '').toUpperCase())
     hooks.push('redis')
   } catch { /* app does not use node-redis */ }
-  try { // Prisma (prisma-client-js): every model call and $queryRaw makes a lazy PrismaPromise through the client's own
-    // _createPrismaPromise, in the app's call: each new client gets a wrapped one (timedThen). Its runtime's frames go.
-    const pc = require(resolve('@prisma/client')), C = pc.PrismaClient
-    if (typeof C !== 'function') throw new Error('no PrismaClient')
-    const rt = /[\\/]@prisma[\\/]client[\\/]runtime[\\/]/
-    pc.PrismaClient = new Proxy(C, { construct(t, a, nt) {
+  try { // drizzle-orm: `await db.select()...` calls the driver from the query's then(), which a microtask runs: no app function is on
+    // that stack. So the stack is taken when the query is made, and goes under the driver call's (maker). Seen in the
+    // constructor: super() looks its class's parent up at each call, so from a class's first query on, one of ours is between.
+    const dir = path.dirname(resolve('drizzle-orm')), made = new WeakMap(), seen = new WeakSet()
+    const appOf = (frames) => { // without drizzle's own: its files, and the constructors Bun makes for its classes that have none ([source:55])
+      const out = []
+      for (let i = frames.length - 1, own = false; i >= 0; i--) {
+        own = /[\\/]drizzle-orm[\\/]/.test(frames[i].file) || (own && frames[i].file.startsWith('[source:'))
+        if (!own) out.unshift(frames[i])
+      }
+      return out.length ? Object.assign(out, { w: frames.w }) : frames // none left: drizzle's own begin and commit, when no async function awaits the transaction
+    }
+    const watch = (C) => { // C: the class of a query
+      let A = C, B = Object.getPrototypeOf(C)
+      while (Object.getPrototypeOf(B) !== Function.prototype) { A = B; B = Object.getPrototypeOf(B) } // B: the first class of all, A: the one that extends it
+      seen.add(C)
+      if (A !== C && seen.has(A)) return // ours is there already
+      const O = class extends B { constructor(...a) { super(...a); const f = take('made\0' + new.target.name, MADE_S); made.set(this, f && appOf(f)) } }
+      seen.add(O)
+      Object.setPrototypeOf(A, O)
+    }
+    for (const f of ['query-promise.js', 'query-promise.cjs']) try { // the copies that import and require() load
+      const P = require(path.join(dir, f)).QueryPromise.prototype, then = P.then
+      P.then = function (ok, no) {
+        try { if (!seen.has(this.constructor)) watch(this.constructor) } catch (e) { warn(`drizzle-orm: ${e?.message}`) }
+        const o = maker
+        maker = made.get(this)
+        try { return then.call(this, ok, no) } finally { maker = o }
+      }
+      if (!hooks.includes('drizzle-orm')) hooks.push('drizzle-orm')
+    } catch { /* Node before 20.19 cannot require() the ES module copy */ }
+  } catch { /* app does not use drizzle-orm */ }
+  try { // Prisma: every model call and $queryRaw makes a lazy PrismaPromise through the client's own _createPrismaPromise, in the
+    // app's call: each new client gets a wrapped one. The stack is taken there, without the runtime's frames; the time runs from the first then().
+    const rt = /[\\/]@prisma[\\/]client[\\/]runtime[\\/]/, known = new WeakSet()
+    const timed = (p, opOf) => { // opOf: "Order.findMany"
+      if (depth || p?.[Symbol.toStringTag] !== 'PrismaPromise' || known.has(p)) return p // known: a method of the app's on tx returns the promise of one of Prisma's
+      const frames = capture()?.filter((f) => !rt.test(f.file)) // of every call: only the stack tells the app's calls from Prisma's own
+      if (!frames?.some((f) => f.file && !/^(node|internal|bun|builtin):|^\[/.test(f.file))) return p
+      known.add(p)
+      const { then, requestTransaction: run } = p, op = opOf ? operation(opOf, []) : ''
+      const timer = () => { const t0 = process.hrtime.bigint(), done = () => add('db', frames, t0, op); return [(v) => { done(); return v }, (e) => { done(); throw e }] }
+      Object.assign(p, {
+        // timed once. The app's handlers go on the promise that comes back: V8 finds the `at async` lines of an error's stack through native handlers only
+        then(ok, no) { p.then = then; return then.call(this, ...timer()).then(ok, no) },
+        catch(no) { return this.then(undefined, no) }, // Prisma's own do not go through then()
+        finally(f) { return this.then().finally(f) },
+        requestTransaction(...a) { const t = timer(); return run.apply(this, a).then(...t) }, // in $transaction([...])
+      })
+      return p
+    }
+    // $transaction(async (tx) => ...): Prisma gives tx a _createPrismaPromise of its own, out of reach, so the calls on tx are wrapped
+    const timedTx = (tx) => new Proxy(tx, { get(_, k) {
+      const v = tx[k]
+      if (/^\$(?:query|execute)Raw/.test(String(k))) return (...a) => timed(v.apply(tx, a))
+      if (typeof v?.findMany !== 'function') return v
+      const model = Object.keys(tx._runtimeDataModel?.models || {}).find((m) => m[0].toLowerCase() + m.slice(1) === k) || k
+      // its name: Prisma's error messages give the first place on the stack whose name has no `Proxy.` in it
+      return new Proxy(v, { get(_, m, self) { const n = `Proxy.${String(m)}`; return typeof v[m] === 'function' ? { [n]: (...a) => timed(v[m].apply(self, a), () => `${model}.${String(m)}`) }[n] : v[m] } })
+    } })
+    const hooked = (C) => C.prototype.constructor = new Proxy(C, { construct(t, a, nt) {
       const c = Reflect.construct(t, a, nt) // a proxy of the client: the client is its _originalClient
       try {
-        const o = c._originalClient || c, make = o._createPrismaPromise
-        if (typeof make === 'function') o._createPrismaPromise = function (cb, meta) {
-          const p = make.call(this, cb, meta)
-          // inside Prisma (query extensions, run from its own then()) no frame is the app's: not counted again
-          // its stack is taken for every call: only the stack tells the app's calls from Prisma's own
-          const frames = depth ? null : capture()?.filter((f) => !rt.test(f.file))
-          if (!frames?.some((f) => f.file && !/^(node|internal|bun|builtin):|^\[/.test(f.file)) || typeof p?.then !== 'function') return p
-          const then = p.then, op = meta?.model && meta.action ? operation(() => `${meta.model}.${meta.action}`, []) : '' // "Order.findMany"
-          p.then = function (ok, no) { p.then = then; return timedThen(then, frames, op).call(this, ok, no) } // timed once, from its first then()
-          return p
+        const o = c._originalClient || c, make = o._createPrismaPromise, inTx = o._transactionWithCallback
+        if (typeof make === 'function') {
+          o._createPrismaPromise = function (cb, meta) { // meta: from Prisma 6 on, for model calls. A query extension's query(args) makes a promise too, with _executeRequest: a part of the call that is timed
+            const p = make.call(this, cb, meta)
+            return !meta && /_executeRequest/.test(cb) ? p : timed(p, meta?.model && meta.action ? () => `${meta.model}.${meta.action}` : undefined)
+          }
+          prisma = true
         }
+        if (typeof inTx === 'function') o._transactionWithCallback = function ({ callback, ...a }) { return inTx.call(this, { ...a, callback: (tx) => callback(timedTx(tx)) }) }
       } catch (e) { warn(`prisma: ${e?.message}`) }
       return c
     } })
-    prisma = true
-    hooks.push('prisma')
+    // The runtime's getPrismaClient makes the client's class, of a client in node_modules and of one generated into the app's source.
+    // Its exports cannot be changed, and Node's import takes them as they are once the file has run: so replaced as it loads
+    const M = require('node:module'), load = M._extensions['.js'], main = resolve('@prisma/client'), dir = path.join(path.dirname(main), 'runtime')
+    M._extensions['.js'] = function (m, file) {
+      load.call(this, m, file)
+      const make = rt.test(file) && m.exports.getPrismaClient
+      if (typeof make !== 'function') return
+      m.exports = Object.defineProperties({}, { ...Object.getOwnPropertyDescriptors(m.exports), getPrismaClient: { value: (...a) => hooked(make(...a)), enumerable: true } })
+      if (!hooks.includes('prisma')) hooks.push('prisma')
+    }
+    // Prisma 7 has one runtime, for both generators; up to 6 the client in node_modules loads the one it uses
+    try { require(fs.existsSync(path.join(dir, 'library.js')) ? main : path.join(dir, 'client.js')) } finally { M._extensions['.js'] = load }
   } catch { /* app does not use Prisma */ }
-  if (origFetch) { globalThis.fetch = wrap('http', origFetch); hooks.push('fetch') } // undici: does not go through http.request
+  if (origFetch) { globalThis.fetch = Object.assign(wrap('http', origFetch), origFetch); hooks.push('fetch') } // undici: does not go through http.request. Bun's has a property: preconnect
   for (const name of ['http', 'https']) {
     try {
       const m = require(`node:${name}`)
@@ -373,13 +518,13 @@ function start() {
   // (not node_modules) gets, for a declaration `function NAME(` at the start of a line, `NAME = timed(NAME)` put in
   // front of its first line: declared functions exist before a file's first line runs, so every caller, and every
   // route registered with the function, gets the timed one. Same line numbers: the text goes on line 1.
-  const countNames = (process.env.PRIOBY_COUNT || '').split(',').map((s) => s.trim()).filter((s) => /^[A-Za-z_$][\w$]*$/.test(s))
+  const countNames = (process.env.PRIOBY_COUNT || '').split(',').map((s) => s.trim()).filter((s) => /^[\p{ID_Start}_$][\p{ID_Continue}$]*$/u.test(s))
   // Bun: its runtime plugins load every file they match as an ES module, which breaks CommonJS files, and Node's
   // module hooks do not run
   if (countNames.length && process.versions.bun) console.error('prioby: PRIOBY_COUNT is not available under Bun')
   else if (countNames.length) {
     try {
-      globalThis[Symbol.for('prioby.count')] = (fn, name, file, line) => counted(fn, { fn: name, file, line })
+      globalThis[Symbol.for('prioby.count')] = (fn, name, file, line) => counted(fn, { fn: name, file: place(file), line })
       const M = require('node:module')
       const compile = M.prototype._compile // CommonJS
       M.prototype._compile = function (content, filename, ...rest) {
@@ -400,18 +545,20 @@ function start() {
     } catch (e) { warn(`count: ${e?.message}`) }
   }
 
+  const Native = (async () => {})().constructor // what an async function gives, also when the app has put another Promise in its place
   function counted(fn, self) {
     const call = (that, args, nt) => nt ? Reflect.construct(fn, args, nt) : fn.apply(that, args)
     const sk = `call\0${self.fn}\0${self.file}:${self.line}`, none = [self] // a call without its stack: under the function alone
     const w = function (...args) {
-      const frames = pick(sk) ? capture() : null
+      const frames = take(sk)
       frames?.unshift(self) // the stack is the caller's: the counted function is its leaf
       const t0 = process.hrtime.bigint()
       const done = () => add('call', frames, t0, '', sk, none)
       let r
       try { r = call(this, args, new.target) } catch (e) { done(); throw e }
-      // a new promise, not a handler on the app's: a rejection the app does not handle stays unhandled
-      if (r && typeof r.then === 'function') return r.then((v) => { done(); return v }, (e) => { done(); throw e })
+      // a new promise, not a handler on the app's: a rejection the app does not handle stays unhandled. Real promises only: a query builder
+      // (knex, Bun.sql) has a then() too, and calling it runs the query before the caller has finished it. With what the app put on it (cancel())
+      if (r?.constructor === Promise || r?.constructor === Native) return Object.assign(r.then((v) => { done(); return v }, (e) => { done(); throw e }), r)
       done()
       return r
     }
@@ -426,7 +573,7 @@ function start() {
   // V8 sampling heap profiler: samples one allocation per ~32 KiB and keeps only objects still alive (in-use)
   // Bun has node:inspector but not this method ("wasn't found"): memory stays off there (NOTES "P18")
   // the startup line waits for the answer: Node answers at once, Bun later
-  const announce = (memory) => console.error(`prioby: sdk ${VERSION} on, sending to ${server}; hooks: ${hooks.join(', ') || 'none'}; memory: ${memory}`)
+  const announce = (memory) => console.error(`prioby: sdk ${VERSION} on, sending to ${hide(server)}; hooks: ${hooks.join(', ') || 'none'}; memory: ${memory}`)
   let session = null
   const memory = process.env.PRIOBY_MEMORY // 0: off; 1: on whatever the pause; unset: on until a pause over MEM_PAUSE_MS
   if (memory === '0') { if (!process.versions.bun || Bun.isMainThread) announce('off') }
@@ -444,6 +591,7 @@ function start() {
       jsc.profile(() => {}, JSC_US) // sets the interval, which startSamplingProfiler keeps
       jsc.startSamplingProfiler()
       if (!jscSampling && Bun.isMainThread) console.error('prioby: BUN_JSC_useSamplingProfiler=1 is not set: inlined functions are credited to their caller')
+      if (!/^(0|false|no)$/i.test(process.env.BUN_JSC_useTailCalls || '') && Bun.isMainThread) console.error('prioby: BUN_JSC_useTailCalls=0 is not set: Bun drops a function that ends in `return other()` from the stack, so its time goes to its caller')
     } catch (e) { jsc = null; warn(`cpu: ${e?.message}`) }
   }
 
@@ -451,11 +599,18 @@ function start() {
   // the last batch, at most 2 s, when the program ends by itself, and on SIGTERM when the app handles SIGTERM itself
   // (a SIGTERM listener of ours alone would make SIGTERM wait for a busy event loop: an app stuck in a loop would
   // then wait for SIGKILL). Not on process.exit() or other signals.
+  process.once('beforeExit', () => flush(true))
   if (!process.versions.bun || Bun.isMainThread) {
-    process.once('beforeExit', () => flush(true))
-    const onTerm = () => { flush(true) }
-    if (process.listenerCount('SIGTERM')) process.once('SIGTERM', onTerm)
-    else process.on('newListener', function add(ev) { if (ev === 'SIGTERM') { process.off('newListener', add); process.once('SIGTERM', onTerm) } })
+    // ours comes first, so the app's are still there when it runs. It goes when the last of the app's does (execa and others take theirs away
+    // when done): SIGTERM then ends the program as without the SDK, also one stuck in a loop
+    const onTerm = () => { if (process.listenerCount('SIGTERM')) flush(true); else process.kill(process.pid, 'SIGTERM') }
+    let adding = false
+    const first = () => { adding = true; process.off('SIGTERM', onTerm); if (process.listenerCount('SIGTERM')) process.prependOnceListener('SIGTERM', onTerm); adding = false }
+    const alone = () => { if (!adding && process.listeners('SIGTERM').every((f) => f === onTerm)) process.off('SIGTERM', onTerm) }
+    first()
+    if (process.versions.bun) setInterval(alone, 1000).unref() // its process does not tell of a listener taken away
+    else process.on('removeListener', (ev) => { if (ev === 'SIGTERM') alone() })
+    process.on('newListener', (ev) => { if (ev === 'SIGTERM' && !adding) queueMicrotask(first) })
   }
 
   // one series per turn of the event loop (setImmediate between them), so an upload never holds the app's thread long
@@ -479,14 +634,9 @@ function start() {
     for (const e of data.values()) (taken.get(e.sk) || taken.set(e.sk, []).get(e.sk)).push(e)
     for (const [sk, t] of totals) {
       const es = taken.get(sk) || [{ frames: t.none, ns: 1, n: 1 }]
-      const sn = es.reduce((a, e) => a + e.n, 0), sns = es.reduce((a, e) => a + e.ns, 0)
-      let n = t.n, ns = t.ns // left to share: the last stack gets the rest, so the sums stay exact
+      const n = shares(t.n, es.map((e) => e.n)), ns = shares(t.ns, es.map((e) => e.ns))
       const cells = (groups[t.kind + '\0' + t.op] ||= { kind: t.kind, op: t.op, cells: [] }).cells
-      es.forEach((e, i) => {
-        const last = i === es.length - 1, en = last ? n : Math.floor(t.n * e.n / sn), ens = last ? ns : Math.floor(t.ns * e.ns / sns)
-        n -= en; ns -= ens
-        cells.push({ frames: e.frames, values: [ens, en] })
-      })
+      es.forEach((e, i) => cells.push({ frames: e.frames, values: [ns[i], n[i]] }))
     }
     return Object.values(groups)
   }
@@ -518,7 +668,7 @@ function start() {
     const cells = [], stack = [] // the stack of the node walked, root first
     const walk = (n) => {
       const c = n.callFrame, own = c.functionName !== '(root)'
-      if (own) stack.push({ fn: c.functionName || '<anonymous>', file: c.url, line: c.lineNumber + 1 })
+      if (own) stack.push({ fn: c.functionName || '<anonymous>', file: place(c.url), line: c.lineNumber + 1 })
       if (n.selfSize) cells.push({ frames: stack.slice().reverse(), values: [n.selfSize] })
       for (const k of n.children) walk(k)
       if (own) stack.pop()
@@ -537,7 +687,7 @@ function start() {
       for (const t of jsc ? jsc.samplingProfilerStackTraces().traces : []) {
         const frames = cpuFrames(t.frames)
         if (!frames) continue
-        const k = frames.map((f) => `${f.fn}|${f.file}|${f.line}`).join('\n')
+        const k = stackKey(frames)
         const c = cells.get(k) || cells.set(k, { frames, values: [0, 0] }).get(k)
         c.values[0]++
         c.values[1] += JSC_US * 1000
@@ -547,12 +697,19 @@ function start() {
   }
 
   async function flush(last) { // never rejects: a rejected promise from a timer would end the app
-    if (uploading) return // the data waits for the next flush
+    if (uploading) { if (last) hold ||= setTimeout(() => stop?.(), 2000); return } // the data waits for the next flush. At the end, the upload in flight gets 2 s more
+    if (last && silent) return // and a server that did not answer is not waited for once more
     uploading = true
     try {
       const data = agg, totals = tot, start = since, end = Date.now()
       agg = new Map(); tot = new Map(); since = end
       const cpu = cpuCells() // taken now: JSC's traces up to this flush
+      if (process.versions.bun) {
+        const found = sourceNames([...data.values(), ...cpu].flatMap((c) => c.frames))
+        await (last ? Promise.race([found, new Promise((ok) => setTimeout(ok, 100).unref())]) : found) // the last batch cannot wait for a big file
+        for (const c of data.values()) named(c.frames)
+        for (const c of cpu) c.frames = trim(named(c.frames))
+      }
       const out = []
       for (const { kind, op, cells } of waitCells(data, totals)) {
         out.push(await (kind === 'call'
@@ -564,9 +721,14 @@ function start() {
       if (mem.length) out.push(await series('prioby_memory', {}, { types: [['inuse_space', 'bytes']], period: ['space', 'bytes'], cells: mem, startMs: Date.now(), durMs: 0 }))
       if (cpu.length) out.push(await series('prioby_cpu', {}, { types: [['samples', 'count'], ['cpu', 'nanoseconds']], period: ['cpu', 'nanoseconds'], periodValue: JSC_US * 1000, cells: cpu, startMs: start, durMs: end - start }))
       if (!out.length) return
-      const r = await origFetch(server + '/api/profiles/writeraw', { method: 'POST', headers, body: JSON.stringify({ series: out }), signal: AbortSignal.timeout(last ? 2000 : 10000) })
-      if (!r.ok) warn(`writeraw: ${r.status} ${(await r.text()).slice(0, 200)}`)
-    } catch (e) { warn(`writeraw: ${fetchError(e)}`) } finally { uploading = false } // drop the batch; never block the app
+      const ctl = new AbortController(), timer = setTimeout(stop = () => { silent = true; ctl.abort(new Error('no answer from the server')) }, last ? 2000 : 10000).unref()
+      const r = await post(JSON.stringify({ series: out }), ctl.signal, last).finally(() => clearTimeout(timer))
+      silent = false
+      if (r.status > 299) warn(`writeraw: ${r.status} ${r.text.slice(0, 200)}`)
+    } catch (e) { warn(`writeraw: ${hide(fetchError(e))}`) } finally { // drop the batch; never block the app
+      uploading = false
+      if (hold) { clearTimeout(hold); hold = undefined; flush(true) } // the program has ended: its last batch
+    }
   }
 }
 
@@ -582,16 +744,68 @@ function appFrames(fr) {
   return fr.slice(i + 1).filter((f) => !sdk(f))
 }
 
-// prioby_cpu: the frames sent for one JSC trace, or null when no frame is JavaScript: native time with no JavaScript on
-// the stack (Bun's HTTP server, GC) is in the agent's CPU. JSC shows an async function twice in a row, its body over a
-// wrapper of the same name and file in another code block: the wrapper is dropped. Recursion is the same code block.
+// prioby_cpu: the frames of one JSC trace, or null when none is JavaScript: native time with no JavaScript on the stack
+// (Bun's HTTP server, GC) is in the agent's CPU
 function cpuFrames(tr) {
   const fr = appFrames(tr)
   if (!fr.some((f) => f.sourceURL)) return null
-  const block = (f) => String(f.location || '').split(':')[0]
-  return trim(fr.filter((f, i) => { const g = fr[i - 1]; return !(g && f.name && f.name === g.name && f.sourceURL === g.sourceURL && block(f) && block(f) !== block(g)) })
-    .map((f) => ({ fn: f.name || (f.sourceURL ? '<anonymous>' : '(native)'), file: f.sourceURL || '', line: f.line >= 0xffffffff ? 0 : f.line })))
+  const out = fr.map((f) => ({ ...frame(f.name || (f.sourceURL ? '' : '(native)'), f.sourceURL, f.line >= 0xffffffff ? 0 : f.line, f.column), raw: f.name, block: String(f.location || '').split(':')[0] }))
+  // one name twice in a row, in two code blocks: a function over its wrapper, or two functions? Their places tell (named)
+  out.forEach((f, i) => { const g = out[i - 1]; if (f.raw && f.raw === g?.raw && f.file && f.file === g.file && f.block !== g.block) { g.col = g.c; f.col = f.c } })
+  return out
 }
+
+// The frames of a stack (leaf first) with the names of the functions found at their places (f.at, from sourceNames), and without
+// wrappers: JSC runs an async function that has an await as two, its body over a wrapper made when it is called. The wrapper's frame,
+// the one under the body's, is dropped; every other one is a caller and stays. Without a source to read, a wrapper is a frame with the
+// body's name.
+function named(frames) {
+  const out = []
+  let called = false, whole = false // of the last frame put out: one of the app's is above it, so it is no wrapper itself; its wrapper was there
+  for (const f of frames) {
+    let at = f.at
+    const g = out.at(-1), near = !!g?.file && g.file === f.file && !(f.block && f.block === g.block), idle = !!at?.f && !at.call && !at.waited // idle: nothing is called at that place
+    if (near && idle && f.block && !g.line && g.fn === '<anonymous>' && (at.past || at.f).waits) { // an async function that just starts has no place: its wrapper has
+      out[out.length - 1] = Object.assign(f, { at: { f: at.past || at.f, body: true }, fn: (at.past || at.f).fn })
+      whole = true
+      continue
+    }
+    const x = near && (g.at?.f || (g.fn !== '<anonymous>' && around(at?.f, g.fn))) // the function that f called
+    if (near && f.block && !whole && !(g.raw && !f.raw) && (x // a wrapper has a name when the body has one
+      ? x.waits && (g.at?.body ?? true) && ((at?.f && (at.past === x || (idle && inside(at.f, x)))) || ((g.raw ? f.raw === g.raw : !f.raw || is(x, f.raw)) && (called || !at?.f)))
+      : f.raw && f.raw === g.raw && (!at?.f || at.f.waits))) {
+      if (f.raw && g.fn.startsWith('<anonymous>')) g.fn = f.raw // a name it was given as it ran
+      whole = true
+      continue
+    }
+    // A function called where it is made, in the source or because Bun moves one that is used once into its call: for its caller Bun
+    // often gives the last thing in that function that has a place. So the place of a caller inside the function it called, where
+    // nothing is called, is no place of the caller's: that is the function around it
+    if (x?.up && at && (at.tail || inside(at.f, x) || (at.end && at.f.up === x.up))) at = at.tail || x.spot || (idle && !at.text) ? { f: x.up, body: true } : at.call && at
+    else if (at?.tail || (near && idle && (at.end || (!x && !at.tag && g.fn === '<anonymous>')))) at = null
+    // right after the end of an async function is where its wrapper is (Bun 1.4 on). It can be the function around it as well at the leaf,
+    // or where that calls it
+    else if (f.block && at?.past && x !== at.past && !(at.call && g?.raw && is(at.past, g.raw))) at = idle && g?.file ? { f: at.past } : null
+    const n = (f.at = at || null)?.f
+    // own: a function JSC names itself; for a frame without a name, the place is not that function's
+    if (n && (f.fn === '<anonymous>' ? !n.own : n.fn.startsWith(f.fn + ' /') || (n.fn === 'default' && DEFAULT.test(f.fn)))) f.fn = n.fn
+    else if (f.fn.startsWith('@#')) f.fn = f.fn.slice(1) // Bun 1.5's name for a #private method with a decorator
+    called ||= !!g?.file; whole = false
+    out.push(f)
+  }
+  return out
+}
+const inside = (b, a) => b.id >= a.first && b.id <= a.last // the function b is a, or one made in it
+const around = (a, fn) => a && (is(a, fn) ? a : around(a.up, fn)) // the function that has the name fn, of a and those around it
+const is = (a, raw) => a.fn === raw || a.fn.endsWith('.' + raw) || a.fn.startsWith(raw + ' /') // the name JSC has for the function a
+
+// col: only for a frame whose function is to be looked up in the source: one with no name, with an HTTP method's, which
+// Bun.serve({ routes: { '/orders': { GET() {} } } }) gives to many, or Bun's for `export default function () {}`. Bun only: Node names
+// them itself. c: every frame's
+// a frame's file, without the source text in a data: URL and the query of an import
+function place(file) { return !file ? '' : file.startsWith('data:') ? 'data:' : file.startsWith('file:') ? file.replace(/[?#].*/s, '') : file }
+function frame(name, file, line, col) { return { fn: name || '<anonymous>', file: place(file), line: line || 0, col: process.versions.bun && (!name || HTTP.test(name) || DEFAULT.test(name)) ? col : undefined, c: col } }
+function stackKey(frames) { return frames.map((f) => `${f.fn}|${f.file}|${f.line}|${f.col ?? ''}`).join('\n') }
 
 // A stack (leaf first) without the runtime's own frames (no file, Bun's [native code] and [unknown], node: modules) when
 // it has a frame of the app's, so they do not outrank its functions. No time is lost: it stays with the frames kept. A
@@ -601,27 +815,328 @@ function trim(frames) {
   return frames.every(rt) ? frames : frames.filter((f, i) => !rt(f) || (i === 0 && f.fn !== '(native)' && f.fn !== '<anonymous>'))
 }
 
+// --- Bun: names for the functions it gives none ---
+// JavaScriptCore has no name for an async arrow function, an async function expression or a callback; the source has:
+// `const quote = async () => {`. Each position Bun gave is marked in the source, Bun's own parser prints the file back in
+// one fixed layout without types, JSX and comments, and the function around the mark is named by the text before it:
+// quote, or for a callback the call it is given to, `app.get("/orders", ...)`. It runs in the upload, not in the app's
+// calls. No name is better than a wrong one: whatever does not fit stays <anonymous>.
+const known = new Map() // file -> { at: Map of line:col -> what namesAt found, or null, next: not looked up before, bad: its text is of no use }
+let built // when the bundle that runs was written, if it is one: its source map leads to files that may have been edited since
+async function sourceNames(frames) {
+  const files = new Map()
+  frames.forEach((f, i) => { // what a nameless one called, and what is under it, may be parts of it: named() needs their places too
+    const g = frames[i - 1]
+    if (g?.file !== f.file) return
+    if (f.fn === '<anonymous>') g.col ??= g.c
+    else if (f.block && g.fn === '<anonymous>') f.col ??= f.c
+  })
+  // /$bunfs/: the code inside a `bun build --compile` executable, which it can read itself. Not file: that is code from eval() or
+  // new Function(), and the file only the one that called it
+  for (const f of frames) if (f.col !== undefined && /^(?!file:).*\.[cm]?[jt]sx?$|^\/\$bunfs\//s.test(f.file)) (files.get(f.file) || files.set(f.file, []).get(f.file)).push(f)
+  for (const [file, fs] of files) {
+    try {
+      const k = known.get(file) || known.set(file, { at: new Map() }).get(file), at = (f) => `${f.line}:${f.col}`
+      if (!k.bad) {
+        const { stat, readFile } = require('node:fs/promises'), s = await stat(file)
+        built ??= await Bun.file(Bun.main).slice(0, 200).text().then((t) => /^(?:#![^\n]*\n)?\/\/ @bun/.test(t) ? Bun.file(Bun.main).lastModified : Infinity, () => Infinity)
+        const fresh = [...new Map(fs.filter((f) => !k.at.has(at(f))).map((f) => [at(f), f])).values()]
+        if (s.ctimeMs > performance.timeOrigin || (s.mtimeMs > built && file !== Bun.main && !/[\\/]node_modules[\\/]/.test(file))) { // not the code that runs: its places are other functions'
+          k.bad = true
+          k.at.clear()
+          if (!known.told) { known.told = true; console.error(`prioby: ${file} changed after the app started${s.mtimeMs > built ? ' or after its bundle was built' : ''}: in such a file the functions that Bun gives no name show as <anonymous> until a restart${s.mtimeMs > built ? ' or a new build' : ''}`) }
+        } else if (fresh.length && !(performance.now() < k.next)) {
+          const t0 = performance.now()
+          const free = Math.min(5e8, (process.constrainedMemory?.() || Infinity) - process.memoryUsage.rss()) // parsing takes up to 25 times a file's size
+          if (s.size * 25 > Math.max(free, 5e6)) { k.bad = true; console.error(`prioby: ${file} is too big (${Math.round(s.size / 1e6)} MB) to be read for the names of its functions${free < 5e8 ? ` with ${Math.round(free / 1e6)} MB of memory left` : ''}: those that Bun gives no name show as <anonymous>`) }
+          const names = k.bad ? [] : await namesAt(await readFile(file, 'utf8'), /\.[cm]?ts$/.test(file) ? 'ts' : file.endsWith('.tsx') ? 'tsx' : 'jsx', fresh).catch(() => { k.bad = true; return [] }) // not tried again
+          fresh.forEach((f, i) => k.at.set(at(f), names[i] || null))
+          // a second in all, then at most 1% of the time: a bundle of 15 MB takes a second or more each time (and a busy app's own work, meanwhile, does not count)
+          k.next = Math.max(k.next ?? -Infinity, t0 - 1e5) + 100 * Math.min(performance.now() - t0, 20 + s.size / 1e4)
+        }
+      }
+      for (const f of fs) f.at = k.at.get(at(f))
+    } catch { /* no such file here: a source map's path */ }
+  }
+}
+
+const MARK = 'prioby$', HTTP = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/, DEFAULT = /^starDefault$|_default$/
+const PATH = /(?:\bnew )?(?:\??\.)?[\p{ID_Continue}$#]+(?:\??\.[\p{ID_Continue}$#]+)*(?:\?\.)?$/u // a.b.c at the end of a text
+const RESERVED = /^(?:async|await|break|case|catch|class|const|continue|debugger|default|delete|do|else|enum|export|extends|finally|for|function|if|in|instanceof|let|new|return|static|switch|throw|try|typeof|var|void|while|with|yield)$/
+const KEY = /^[\p{ID_Continue}$.:/ *+-]{1,80}$/u // a quoted key that reads as a name: others (an e-mail address) are not sent
+const ROUTE = /^(?:prioby\$\d+_, )?(["`])(\/(?:[^"`\\?#$]|\$(?!\{)|\\\\|\\u[\dA-F]{4}){0,150})(?:\1|[?#])/ // a string that is a path, up to its query: whole or not at all
+const pathOf = (s) => { const m = ROUTE.exec(s); return m ? JSON.parse(`"${m[2]}"`) : '' }
+
+// the place of a mark for a column (from 1) on the line that starts at `from`
+function markAt(src, from, col, raw) {
+  let i = from + col - 1
+  if (raw) { // JSC's own place: right after what is called or read
+    const word = /[\p{ID_Continue}$]+$/u.exec(src.slice(Math.max(from, i - 200), i))?.[0], m = word && markOn(src, from, i - word.length)
+    if (m) return m
+    if (src[i] === '(') return { i: i + 1, end: /^\s*\)/.test(src.slice(i + 1, i + 200)) ? '' : ',' } // (0, f)(...), f[0](...): the mark is the first argument
+  } else if (SHORT && /[^\x00-\x7f]/.test(src.slice(from, i + 1))) i++
+  return markOn(src, from, i)
+}
+// in front of the identifier at i, or of the one the keyword there is about (new Order(): Order)
+function markOn(src, from, i) {
+  const starts = (i) => i >= from && /[\p{ID_Start}$_#]/u.test(src[i] || '') && !/[\p{ID_Continue}$#]/u.test(src[i - 1] || '')
+  if (!starts(i)) {
+    if (i >= from && /["'`\d]/.test(src[i] || '') && !/[\p{ID_Continue}$]/u.test(src[i - 1] || '')) return { i, end: '+' } // handlers["a"](): a literal
+    if (src[i] === '(' && src[i - 1] === ')') i-- // (async () => {...})(): from Bun 1.5 on, the ( after it
+    if (i < from) return null
+    // the ) of a call, the { or [ of an object or a list given to one: often the place of a CPU sample. The mark is one more argument, or the first item
+    const prev = src.slice(Math.max(0, i - 200), i).trimEnd()
+    if (src[i] === ')') return { i, pre: /[(,]$/.test(prev) ? '' : ',', end: '' }
+    if (src[i] === '[' || src[i] === '{') return { i: i + 1, end: src[i] === '[' || /(?:[(,[=?:&|$]|(?:^|[^\p{ID_Continue}$.])(?:return|yield|await|typeof|in|of|const|let|var|default))$/u.test(prev) ? ',' : ';' }
+    const tag = /^<(?:>|[\p{ID_Continue}$.:-]+(?=[\s/>]))/u.exec(src.slice(i, i + 200))?.[0] // <Page a="b">: one more attribute, or child
+    return tag ? tag === '<>' ? { i: i + 2, pre: '{', end: '}' } : { i: i + tag.length, pre: ' {...', end: '} ' } : null
+  }
+  if (src[i - 1] !== '.' || src[i - 2] === '.') { // not x.delete()
+    let kw = /^(?:new(?![\p{ID_Continue}$])\s*\(*\s*|(?:await|return|throw|typeof|void|delete|yield|case|else|do|const|let|var|in|instanceof)(?![\p{ID_Continue}$])\s*|of\s+|(?:if|while|switch|for)\s*\(\s*)*/u.exec(src.slice(i, i + 200))[0]
+    if (!kw && src.startsWith('of[', i) && /\bfor\s*(?:await\s*)?\([^;]*[\s\]}]$/.test(src.slice(Math.max(from, i - 200), i))) kw = 'of' // minified: for(let x of[a,b])
+    i += kw.length
+    if (kw && (/[[(]/.test(src[i]) || (src[i] === '{' && !/(?:else|do)\s*$/.test(kw)))) return { i: i + 1, end: ',' } // return {...}: the mark is its first item
+    if (kw && /["'`\d]/.test(src[i])) return { i, end: '+' }
+    const own = /^async\s*(?:function\s*\*?\s*[\p{ID_Continue}$]*\s*)?\(/u.exec(src.slice(i, i + 200)) // an async function's own start: the mark is a parameter
+    if (own) return { i: i + own[0].length, end: ',' }
+    if (RESERVED.test(/^[\p{ID_Continue}$]*/u.exec(src.slice(i, i + 12))[0])) return null
+  }
+  if (src[i] === '#') { // this.#load(): `this` is marked, a private name has to stay one the class has
+    const m = /(?:^|[^\p{ID_Continue}$.#]|\.\.\.)([\p{ID_Continue}$]+(?:\??\.#?[\p{ID_Continue}$]+)*\??\.)$/u.exec(src.slice(Math.max(from, i - 200), i))
+    if (!m) return null
+    i -= m[1].length
+  }
+  // <Page> and </Page>: a mark would break the tag
+  return !starts(i) || (src[i - 1] === '<' && !/[\p{ID_Continue}$)\]]/u.test(src[i - 2])) || (src[i - 1] === '/' && src[i - 2] === '<') ? null : { i, end: '' }
+}
+
+// for each { line, col } of the file, what is there or undefined: { f: the function, body: not in its parameters, end: the last word in it,
+// call: it is called there, waited: what an await waits for, text: a literal, which Bun may have moved from there into x[...](), past: right after the end of this function, which has a wrapper }, or
+// { tail: true }: the end of something, where nothing can be called. A function: { fn: its name, own: it has one of its own, id: its number
+// in the file, first and last: the numbers of those in it, waits: JSC runs it under a wrapper, up: the function around it, spot: called where it is made }
+async function namesAt(src, loader, at) {
+  const raw = /^(?:#![^\n]*\n)?\/\/ @bun/.test(src) // a bundle, which Bun runs as it is
+  // the same length: without the mark of a bundle, which would make the parser return nothing, and with a macro's import as a plain
+  // one: the app's macros never run here
+  src = src.replace(/^(#![^\n]*\n)?\/\/ @bun/, '$1//  bun').replace(/\b(?:with|assert)\s*\{\s*type\s*:\s*["']macro["']\s*\}/g, (m) => m.replace(/\S/g, ' '))
+  let experimentalDecorators = true
+  const parse = (text) => new Bun.Transpiler({ loader, macro: false, deadCodeElimination: false, tsconfig: { compilerOptions: { experimentalDecorators } } }).transform(text)
+  const lines = [0], names = []
+  if (/\r(?!\n)|[\u2028\u2029]/.test(src)) for (const end = /\r\n?|[\n\u2028\u2029]/g; end.test(src);) lines.push(end.lastIndex) // these end a line too
+  else for (let i = src.indexOf('\n'); i >= 0; i = src.indexOf('\n', i + 1)) lines.push(i + 1)
+  const marks = at.map((p, k) => ({ k, ...markAt(src, lines[p.line - 1] ?? Infinity, p.col, raw) })).filter((m) => m.i !== undefined).sort((a, b) => a.i - b.i)
+  at.forEach((p, k) => { const i = (lines[p.line - 1] ?? Infinity) + p.col - 1; if (/^(?:[\]}/!~+-]|(?:return|break|continue)(?![\p{ID_Continue}$]))/u.test(src.slice(i, i + 9))) names[k] = { tail: true } })
+  for (let tries = 0; marks.length && tries < 12; tries++) { // a mark that breaks the parse is dropped, the others tried again
+    let text = '', last = 0
+    for (const m of marks) { text += `${src.slice(last, m.i)}${m.pre || ''}`; m.at = text.length; text += `${MARK}${m.k}_${m.end}`; last = m.i }
+    text += src.slice(last)
+    let js
+    try { js = await parse(text) } catch (e) {
+      if (!tries && !await parse(src).then(() => 1, () => 0)) { // the file itself cannot be parsed with the older decorators: @dec #private, accessor
+        const plain = src.replace(/\baccessor(?=[ \t]+[\p{ID_Start}$_#["'])/gu, '        ') // the same length
+        if (await parse(plain).then(() => 1, () => 0)) src = plain
+        else { experimentalDecorators = false; await parse(src) } // throws: nothing in it is named
+        continue
+      }
+      const stop = Buffer.from(text).subarray(0, (e.errors?.[0] ?? e).position?.offset ?? 0).toString().length // the parser stopped at that mark, or just after it
+      marks.splice(Math.max(0, marks.findLastIndex((m) => m.at <= stop)), 1)
+      continue
+    }
+    await scan(js, names)
+    break
+  }
+  return names
+}
+
+const CALL = /^(?:[\p{ID_Continue}$#]+(?:\??\.#?[\p{ID_Continue}$]+)*| ?\+ ?(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'))?[)\]]*(?:\?\.)?\(/u // the marked word is called
+const LAST = /^(?: ?\+ ?(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`|[\d.\w]+)|[\p{ID_Continue}$]*)[\s)\]};,]*$/u // nothing but brackets after the marked word
+
+// js, as Bun prints it: names[mark] = what the mark is in
+async function scan(js, names) {
+  const st = [{ c: '', m: [] }] // what is open: brackets (c: the closing one) and functions (fn: where one starts); m: marks not yet in a function
+  const top = () => st[st.length - 1], before = (i, n = 200) => js.slice(Math.max(0, i - n), i)
+  const route = (key, k) => { const p = HTTP.test(key) && st[k].c === '}' && pathOf(/"(?:[^"\\]|\\.)*(?=": $)/.exec(before(st[k].i, 250)) + '"'); return p ? `${key} ${p}` : key }
+  const given = (i, k) => { // the name that what starts at i, inside st[k], is given: x = , x: , export default
+    const h = before(i, 250), v = /((?:[\p{ID_Continue}$.#]|\["(?:[^"\\]|\\.)*"\])+) (?:\?\?|\|\||&&)?= $/u.exec(h)
+    if (v && [...v[1].matchAll(/\["((?:[^"\\]|\\.)*)"\]/g)].some((m) => !KEY.test(m[1]))) return ''
+    if (v) return v[1].replace(/^(?:this|undefined|null|exports|module\.exports)\.(?=.)/, '').replace(/\.prototype(?=\.)/, '') // Bun prints a module's own `this` as undefined
+    if (/\bexport default $/.test(h)) return 'default'
+    const p = /(?:("(?:[^"\\]|\\.)*")(?::| =)|([\p{ID_Continue}$#]+):) $/u.exec(h) // a ?: has a space before its colon
+    return p ? route(p[2] || pathOf(p[1]) || (KEY.test(p[1].slice(1, -1)) ? p[1].slice(1, -1) : ''), k) : ''
+  }
+  // a minifier's --keep-names (bun build, esbuild) puts a function's own name next to it: keep(async () => {...}, "list")
+  const DP = 'Object.defineProperty', KEEP = ', "name", { value'
+  let keep // its fixed part is looked for first: over a whole file the expression takes the square of the longest run of letters (data in hex or base64)
+  for (let i = -1; !keep && (i = js.indexOf(KEEP, i + 1)) >= 0;) keep = /([\w$]+) = \(([\w$]+), [\w$]+\) => \(?[\w$.]+\((?:Object\()?\2\)?$/.exec(before(i))?.[1]
+  const kept = (e, i) => { // e: a function that ends at i
+    const h = before(e.fn), m = h.endsWith(`${DP}(`) ? /^\}?, "name", \{ value: "([^"\\]+)"/ : keep && h.endsWith(`${keep}(`) && /^\}?, "([^"\\]+)"\)/
+    return m && m.exec(js.slice(i, i + 200))?.[1]
+  }
+  const path = (i) => pathOf(js.slice(i + 1, i + 250)) // of a call's strings, only a path that is its first
+  const call = (i, k) => { // the call that what starts at i is an argument of, as the source has it
+    const o = st[k], callee = o.c === ')' && /(?:\(|, )$/.test(before(i, 2)) && PATH.exec(before(o.i))?.[0]
+    if (!callee) return ''
+    if (callee === keep || callee === DP || /^__runInitializers_\w{8}$/.test(callee)) return given(o.i - callee.length, k - 1)
+    if (/^__\w+_\w{8}$/.test(callee)) return /^[^"]{0,40}"(#?[\p{ID_Continue}$]+)", /u.exec(js.slice(o.i + 1, o.i + 150))?.[1] ?? '' // Bun's own: __decorateElement_ab12cd34(init, 17, "#load", ...)
+    const text = `${callee.replace(/^\??\./, '')}(${path(o.i) ? `"${path(o.i)}", ` : ''}...)`
+    if (path(o.i)) return text
+    let s = o.i - callee.length // the start of the whole a.b(...).c(
+    for (let e; /[)\]]/.test(js[s - 1]) && (e = st[k - 1].closed?.get(s - 1)) !== undefined;) {
+      const c = PATH.exec(before(e))?.[0] ?? ''
+      if (c && js[e] === '(' && s - e < 250 && ROUTE.exec(js.slice(e + 1, s - 1))?.[0].length === s - e - 2) return `${c.replace(/^\??\./, '')}("${path(e)}").${text}` // router.route("/orders").get(...), not get("/orders", ...).post(...)
+      s = e - c.length
+    }
+    const to = given(s, k - 1), name = to === 'children' ? '' : to, outer = name ? '' : call(s, k - 1) // children: what is between two JSX tags
+    return name ? `${name}${js[s - 2] === ':' ? ':' : ' ='} ${text}` : outer ? outer.replace(/\.\.\.(\)+)$/, (_, end) => text + end) : text
+  }
+  const nameOf = (k, i) => { // the function st[k], which ends at i
+    const e = st[k], called = e.c === '}' && js[i + 1] === '(' // on the spot: what it returns is what is given
+    const own = e.name ?? (called ? '' : given(e.fn, k - 1) || kept(e, i))
+    if (own) return own
+    if (e.fn === 1 && js.startsWith('(function(exports, require, module, __filename, __dirname) {')) return '(module)' // a CommonJS bundle's own
+    e.loose = true // no name of its own: `in` the next one around it that has one, known when all is read
+    return (!called && call(e.fn, k - 1)) || '<anonymous>'
+  }
+  const spot = (k, i) => { // whether the function st[k], which ends at i, is called right there: (async () => {...})()
+    const o = st[k - 1], end = js[i] === '}' ? i + 1 : i
+    return js[end] === '(' || (o.c === ')' && /^(?:, prioby\$\d+_)*\)\(/.test(js.slice(end, end + 60)) && !/[\p{ID_Continue}$)\]]$/u.test(before(o.i, 1)))
+  }
+  const after = [], past = [] // mark -> where the text after it starts, the function that ends right in front of it
+  const loose = []
+  let gone // the function that ended last
+  const make = (e, i) => { // of the function e, the innermost one, which ends at i
+    if (e.f) return e.f
+    const cls = e.name === 'constructor' && st.at(-2).cls // JSC has its class's name for it, but not always
+    const fn = cls || nameOf(st.length - 1, i).replace(/prioby\$\d+_,? ?/g, ''), up = st.findLast((x) => x !== e && (x.fn !== undefined || x === st[0]))
+    e.f = { fn, own: e.name !== undefined && !cls, id: e.id, first: e.first, last: ids, waits: e.async && !!e.waits, spot: e.name === undefined && spot(st.length - 1, i) }
+    ;(up.kids ||= []).push(e.f)
+    if (e.loose) loose.push(e.f)
+    return e.f
+  }
+  const pop = (i) => { // the innermost one ends at i; a mark outside any function of a class body is a field's: no name
+    const e = top()
+    if (e.fn !== undefined && (e.m.length || e.kids)) {
+      const f = make(e, i)
+      e.m.forEach((k, j) => {
+        const word = before(after[k] - MARK.length - String(k).length - 1, 60) // up to the mark
+        const rest = js.slice(after[k], Math.min(i, after[k] + 1e4)), end = LAST.test(rest) && !/\bnew [\p{ID_Continue}$.]*$/u.test(word), tag = /^[\p{ID_Continue}$.]+(?=`)/u.exec(rest)?.[0]
+        // await sql`...` is more likely the last thing in a function than one that calls itself, unless it has that name
+        names[k] = { f, body: j >= e.params, end, call: CALL.test(rest) || tag === f.fn, tag, waited: !tag && /\bawait [\p{ID_Continue}$.]*$/u.test(word), text: !end && /^ ?\+/.test(rest), past: past[k] }
+      })
+      for (const k of e.kids || []) k.up = f
+    }
+    st.pop()
+    if (e.fn === undefined) { if (!e.cls) top().m.push(...e.m) } else gone = Object.assign(e, { at: i })
+    return e
+  }
+  const ended = (i) => { while (st.length > 1 && top().c === '') pop(i) } // arrow functions without braces
+  const close = (c, i) => { ended(i); if (top().c !== c || st.length < 2) throw new Error(`names: ${c}`); const e = pop(i); (top().closed ||= new Map()).set(i, e.i) }
+  const template = (i) => { // from i in a template: the index of its end, or of the { of a ${
+    for (; i < js.length; i++) { if (js[i] === '\\') i++; else if (js[i] === '`') return i; else if (js[i] === '$' && js[i + 1] === '{') { st.push({ c: '`', i: i + 1, m: [] }); return i + 1 } }
+    return i
+  }
+  let next = js.indexOf(MARK), ids = 0
+  for (let i = 0, pause = 1e5; i < js.length; i++) {
+    if (i > pause) { pause = i + 1e5; await new Promise((ok) => setImmediate(ok)) } // about 1 ms of the app's thread at a time
+    while (next >= 0 && next < i) next = js.indexOf(MARK, next + 1) // it was in a string
+    const c = js[i]
+    if (i === next) { const k = parseInt(js.slice(i + MARK.length, i + 20), 10); top().m.push(k); if (gone?.async && gone.waits && /^\}?(?:, prioby\$\d+_)*(?:, )?$/.test(js.slice(gone.at, Math.min(i, gone.at + 200)))) { st.push(gone); past[k] = make(gone, gone.at); st.pop() } i += MARK.length + String(k).length; after[k] = i + 1 }
+    else if (c === '"' || c === "'") { while (++i < js.length && js[i] !== c) if (js[i] === '\\') i++ }
+    else if (c === '`') i = template(i + 1)
+    else if (c === '/') {
+      if (js[i + 1] === '/' || js[i + 1] === '*') { const line = js[i + 1] === '/', e = js.indexOf(line ? '\n' : '*/', i + 2); i = e < 0 ? js.length : line ? e : e + 1 }
+      else if (!/(?:[\p{ID_Continue}$)\]}"'`]|\+\+|--) ?$/u.test(before(i, 3)) || /(?:^|[^\p{ID_Continue}$.])(?:return|typeof|case|in|await|yield|void|delete|throw|else|do|default) ?$/u.test(before(i, 9))) { // a regular expression, not a division
+        for (let set = false; ++i < js.length && (js[i] !== '/' || set);) { if (js[i] === '\\') i++; else if (js[i] === '[') set = true; else if (js[i] === ']') set = false }
+      }
+    }
+    else if (c === '(') st.push({ c: ')', i, m: [], first: ids + 1 })
+    else if (c === '[') st.push({ c: ']', i, m: [] })
+    else if (c === '{') {
+      const cls = /(?:^|[\s(=,:])(class(?: ([\p{ID_Continue}$]+))?(?: extends (?:[^;{}"'`]|"[^"]*")*)? )$/u.exec(before(i))
+      st.push({ c: '}', i, m: [], cls: cls && (cls[2] || given(i - cls[1].length, st.length - 1) || '<anonymous>') })
+    }
+    else if (c === ']') close(c, i)
+    else if (c === '}') { ended(i); if (top().c === '`') { pop(i); i = template(i + 1) } else close(c, i) }
+    else if (c === ')') {
+      ended(i)
+      const e = top(), h = before(e.i), arrow = js.startsWith(' => ', i + 1)
+      const f = arrow || !js.startsWith(' {', i + 1) || /\b(?:if|for|while|switch|catch|with|await) $|\bextends [\p{ID_Continue}$.]+$|\.[\p{ID_Continue}$]+$/u.test(h) ? null
+        : /(async )?function\*? ?([\p{ID_Continue}$]*)$/u.exec(h) || /(async(?: |(?=[#*"[])))?\*? ?(?:(#?[\p{ID_Continue}$]+)|"((?:[^"\\]|\\.)*)"|\])$/u.exec(h)
+      if (e.c !== ')' || (!arrow && !f)) { close(c, i); continue }
+      st.pop() // a function: its parameters are part of it
+      const async = arrow ? h.endsWith('async ') : !!f[1] && !f[0].includes('*'), start = e.i - (arrow ? (async ? 6 : 0) : f[0].length)
+      i += arrow ? 4 : 2
+      const block = !arrow || js[i + 1] === '{'
+      if (arrow && block) i++
+      st.push({ c: block ? '}' : '', i, m: e.m, kids: e.kids, params: e.m.length, id: ++ids, first: e.first, fn: start, async, name: arrow || /function\*? ?$/.test(f[0]) ? undefined : f[2] === 'input_default' ? 'default' : route(f[2] || f[3] || '', st.length - 1) }) // input_default: `export default function () {}` as Bun before 1.5 prints it
+    }
+    else if (c === 'a' && js.startsWith('await', i) && !/[\p{ID_Continue}$.]/u.test(js[i - 1]) && !/[\p{ID_Continue}$]/u.test(js[i + 5])) { const f = st.findLast((e) => e.fn !== undefined); if (f) f.waits = true; i += 4 }
+    else if (c === ',') ended(i)
+    else if (c === ';') { ended(i); top().closed = undefined }
+    else if ((c === '?' || c === ':') && js[i - 1] === ' ' && js[i + 1] === ' ') { // x ? () => a : b: the function ends at the colon
+      if (c === '?') top().q = (top().q || 0) + 1
+      else { while (!top().q && top().c === '' && st.length > 1) pop(i); if (top().q) top().q-- }
+    }
+  }
+  ended(js.length)
+  if (st.length > 1) throw new Error('names: brackets')
+  const f = { fn: '(module)', id: 0, first: 0, last: Infinity }
+  for (const k of st[0].m) names[k] = { f, body: true, call: CALL.test(js.slice(after[k], after[k] + 1e4)), past: past[k] }
+  for (const k of st[0].kids || []) k.up = f
+  const inside = loose.map((f) => { let u = f.up; while (u.fn === '<anonymous>') u = u.up; return u.up ? ` in ${u.fn}` : '' })
+  loose.forEach((f, i) => { f.fn += inside[i] })
+  for (const { f } of Object.values(names)) for (let u = f; u && u.fn.length > 200; u = u.up) u.fn = u.fn.slice(0, 199) + '…'
+}
+
+// a total in whole shares, each in proportion to its weight: the running sum is rounded, so they add up to the total and none is off by more than one
+function shares(total, weights) {
+  const all = weights.reduce((a, w) => a + w, 0) || 1
+  let seen = 0, given = 0
+  return weights.map((w, i) => {
+    seen += w
+    const n = (i === weights.length - 1 ? total : Math.round(total * seen / all)) - given
+    given += n
+    return n
+  })
+}
+
 // PRIOBY_SERVER as the collector's PARCA takes it: host:port gets http://, a trailing / goes (a // path gets a redirect)
 function serverUrl(s) { s = s.trim(); return (/^https?:\/\//i.test(s) ? s : `http://${s}`).replace(/\/+$/, '') }
 
 // fetch's own message is only "fetch failed": its cause says why (a certificate, a refused connection)
 function fetchError(e) {
   const c = e?.cause, code = c?.code || e?.code || ''
-  const why = c ? `${e.message}: ${code || c.message}` : String(e?.message)
+  const why = c ? `${e.message}: ${c.code || c.message}` : String(e?.message || code) // localhost with two addresses: only a code
   return /CERT|SIGNATURE|ISSUER/.test(code) ? `${why} (a private CA: start the app with NODE_EXTRA_CA_CERTS=/path/to/ca.pem)` : why
 }
 
 function sqlOf(args) { return sqlOp(args[0]) }
 
 // "SELECT orders": the statement's first word and the table after FROM, INTO or UPDATE. No values: no data leaves.
+const TABLE = '([\\p{ID_Continue}$."`[\\]]+)', FROM = new RegExp(`(?<!\\.)\\bFROM\\s+(?:ONLY\\s+)?${TABLE}`, 'giu'), INTO = new RegExp(`\\bINTO\\s+${TABLE}`, 'giu')
+const TABLES = { SELECT: FROM, DELETE: FROM, INSERT: INTO, REPLACE: INTO, UPDATE: new RegExp(`^\\s*(?:ONLY\\s+)?${TABLE}`, 'giu') }
+// Is the FROM after this text not the statement's? It is in a comment or a quoted value ('mail from bob'), in IS DISTINCT FROM, or in the
+// brackets of a function (extract(epoch FROM x)). After a backslash, $$, q' or MySQL's # comment it cannot be told: then no table either.
+// The same rule in the Python, Ruby and Java SDKs
+const PART = /--[^\n]*(\n|$)|\/\*[^]*?(\*\/|$)|'[^']*('|$)|"[^"]*("|$)|`[^`]*(`|$)|\$\w*\$|\bq'|#(?![>-])/gi // a comment or quoted text with its end, if it has one
+function elsewhere(s) {
+  if (s.includes('\\')) return true
+  s = s.replace(PART, (_, ...end) => end.slice(0, 5).some(Boolean) ? ' ' : "'")
+  const open = [] // the brackets open at the end: does a query start in it?
+  for (const [b, query] of s.matchAll(/\((\s*(?:SELECT|WITH)\b)?|\)/gi)) if (b === ')') open.pop(); else open.push(query)
+  return /'|\bDISTINCT\s*$/i.test(s) || (open.length > 0 && !open.at(-1))
+}
 function sqlOp(q) {
   const s = typeof q === 'string' ? q : q?.text ?? q?.sql // pg { text }, mysql2 { sql } or its Query
-  const m = typeof s === 'string' && /^(?:\s|--[^\n]*\n?|\/\*[\s\S]*?\*\/)*([A-Za-z]+)/.exec(s)
+  const m = typeof s === 'string' && /^(?:[\s(;]|--[^\n]*(?:\n|$)|\/\*(?:[^*]|\*(?!\/))*\*\/)*([A-Za-z]+)/.exec(s) // each part ends in one way only: no backtracking
   if (!m) return ''
-  const verb = m[1].toUpperCase(), rest = s.slice(m[0].length), name = '([\\w$."`[\\]]+)'
-  const re = { SELECT: `\\bFROM\\s+${name}`, DELETE: `\\bFROM\\s+${name}`, INSERT: `\\bINTO\\s+${name}`, REPLACE: `\\bINTO\\s+${name}`, UPDATE: `^\\s*(?:ONLY\\s+)?${name}` }[verb]
-  const t = re && new RegExp(re, 'i').exec(rest)
-  return (t ? `${verb} ${t[1].replace(/["`[\]]/g, '')}` : verb).slice(0, 80)
+  const verb = m[1].toUpperCase(), rest = s.slice(m[0].length)
+  let tries = 0
+  for (const t of TABLES[verb] ? rest.matchAll(TABLES[verb]) : []) {
+    if (!elsewhere(rest.slice(0, t.index))) return `${verb} ${t[1].replace(/["`[\]]/g, '')}`.slice(0, 80)
+    if (++tries > 8) break // a long text about "from": no table in the label
+  }
+  return verb.slice(0, 80)
 }
 
 // PRIOBY_COUNT: the text put on line 1 of a file that declares a listed function at the start of a line. Self-contained:
@@ -632,7 +1147,7 @@ function countSrc(src, file, names) {
     const m = new RegExp(`^(?:export\\s+(?:default\\s+)?)?(?:async\\s+)?function\\s*\\*?\\s*${n.replace(/\$/g, '\\$')}\\s*\\(`, 'm').exec(src)
     if (m) pre += `try{if(typeof ${n}==="function")${n}=globalThis[Symbol.for("prioby.count")](${n},${JSON.stringify(n)},${JSON.stringify(file)},${src.slice(0, m.index).split('\n').length})}catch{}`
   }
-  return pre ? src.replace(/^(#!.*\n)?((?:\s|\/\/.*|\/\*[\s\S]*?\*\/)*(['"])use strict\3;?)?/, (h) => `${h};${pre}`) : src
+  return pre ? src.replace(/^(#![^\n]*\n)?((?:\s|\/\/[^\n]*(?:\n|$)|\/\*(?:[^*]|\*(?!\/))*\*\/)*(['"])use strict\3;?)?/, (h) => `${h};${pre}`) : src
 }
 
 function read(p) { try { return require('node:fs').readFileSync(p, 'utf8') } catch { return '' } }
@@ -675,10 +1190,25 @@ function pprof({ types, period, periodValue = 1, cells, startMs, durMs }) {
   return out
 }
 
+// for the self-checks: a protobuf's fields as [number, varint or bytes], packed varints, and a profile's stacks (leaf first)
+function fields(b) {
+  let i = 0
+  const f = [], v = () => { let n = 0, m = 1, x; do { x = b[i++]; n += (x & 127) * m; m *= 128 } while (x & 128); return n }
+  while (i < b.length) { const k = v(), n = v(); f.push([Math.floor(k / 8), k % 8 === 2 ? b.subarray(i, (i += n)) : n]) }
+  return f
+}
+function varints(b) { const o = []; for (let i = 0; i < b.length;) { let n = 0, m = 1, x; do { x = b[i++]; n += (x & 127) * m; m *= 128 } while (x & 128); o.push(n) } return o }
+function stacksOf(b) {
+  const f = fields(b), all = (no) => f.filter(([n]) => n === no).map(([, v]) => v), get = (b, no) => fields(b).find(([n]) => n === no)?.[1]
+  const names = all(6).map((x) => Buffer.from(x).toString()), fns = new Map(all(5).map((x) => [get(x, 1), names[get(x, 2)]])), locs = new Map(all(4).map((x) => [get(x, 1), fns.get(get(get(x, 4), 1))]))
+  return all(2).map((x) => varints(get(x, 1)).map((id) => locs.get(id)).join(' < '))
+}
+
 if (require.main === module && process.versions.bun) { // self-check under Bun: bun sdk/node/index.cjs
   const assert = require('node:assert'), fs = require('node:fs'), path = require('node:path'), os = require('node:os')
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prioby-check-')) // no node_modules: no package is looked up (or installed)
   fs.writeFileSync(path.join(dir, 'app.cjs'), `const got = []
+    Math.random = () => 0 // pick(): every call's stack is taken
     const srv = Bun.serve({ port: 0, async fetch(q) { if (new URL(q.url).pathname === '/api/profiles/writeraw') got.push(...(await q.json()).series); return new Response('') } })
     process.env.PRIOBY_SERVER = '127.0.0.1:' + srv.port + '/' // no scheme, a trailing /
     if (process.env.NOREDIS) Bun.RedisClient = undefined // a hook that fails at start must not stop the others
@@ -692,29 +1222,64 @@ if (require.main === module && process.versions.bun) { // self-check under Bun: 
       const h = await require('node:fs/promises').open('disk.txt', 'w'); await h.sync(); await h.close()
     }
     saveOrder()
+    const calls = Promise.all([import(process.env.NAMES || './names.ts'), new Promise((ok) => { w.onmessage = ok })])
+    if (process.env.TOUCH) setTimeout(() => require('node:fs').appendFileSync('names.ts', '\\n'), 100)
     Bun.gc(true)
     if (process.env.PRIOBY_SDK_ENABLED !== '1') { console.log(require('bun:jsc').samplingProfilerStackTraces().traces.length); process.exit() }
-    setTimeout(() => { console.log(JSON.stringify(got)); srv.stop(true); w.terminate() }, 800)`)
+    calls.finally(() => setTimeout(() => { console.log(JSON.stringify(got)); srv.stop(true); w.terminate() }, 800))`)
   fs.writeFileSync(path.join(dir, 'lib.cjs'), 'function busyLoop() { let x = 0; for (let i = 0; i < 1e5; i++) x += Math.sqrt(i); return x }\nmodule.exports = { busyLoop }')
-  fs.writeFileSync(path.join(dir, 'worker.cjs'), 'function workerBusy() { let x = 0; for (let i = 0; i < 1e5; i++) x += Math.sqrt(i); return x }\nfor (const end = Date.now() + 1500; Date.now() < end;) workerBusy()\nsetInterval(() => {}, 1000)')
+  fs.writeFileSync(path.join(dir, 'worker.cjs'), 'function workerBusy() { let x = 0; for (let i = 0; i < 1e5; i++) x += Math.sqrt(i); return x }\nfor (const end = Date.now() + 1500; Date.now() < end;) workerBusy()\npostMessage(1)\nsetInterval(() => {}, 1000)')
+  // functions JSC gives no name: each one makes a request through hit, which only BUN_JSC_useTailCalls=0 keeps on the stack
+  fs.writeFileSync(path.join(dir, 'names.ts'), `type Id = string // a type, "a string, { and a /regex[/] must not confuse the reader
+    const hit = () => fetch('http://' + process.env.PRIOBY_SERVER)
+    const quote = async (id: Id): Promise<void> => { const re = /[/"'{(]/g, s = \`a \${id} } {\`; await hit() }
+    class Repo { find = async <T,>(x?: T) => { await hit() }; #load = async function () { await hit() }; load() { return this.#load() } }
+    const repo = { 'by-id': async () => { await hit() } }, auth = (role: string) => async () => { await hit() }
+    const app = { get: (path: string, fn: () => Promise<void>) => fn() }
+    const srv = Bun.serve({ port: 0, routes: { '/orders/:id': { GET: async () => { await hit(); return new Response('') }, POST() { hit(); return new Response('') } } } })
+    const price = async () => { let x = 0; for (const end = Date.now() + 200; Date.now() < end;) x += Math.sqrt(x + 1); return x }
+    await quote('1'); await new Repo().find(); await new Repo().load(); await repo['by-id'](); await auth('admin')(); await price()
+    await app.get('/orders', async () => { await hit() }); await Promise.all([1].map(async (n) => { await hit() }))
+    for (const method of ['GET', 'POST']) await (await fetch(srv.url + 'orders/1', { method })).text()
+    // called on the spot, a constructor, another alphabet, a path that is not ASCII, a function that gives its name to nothing
+    const onSpot = async () => { const r = (async () => { await hit() })(); await r }
+    class Order { sent: Promise<unknown>; constructor() { this.sent = hit() } }
+    const größe = async (maß: number) => { const x = maß / 2; await hit(); return x / 2 }
+    const nested = async () => { await app.get('/a/🚀?x=1', async () => { await app.get('/b', async () => { await hit() }) }) }
+    await onSpot(); await new Order().sent; await größe(2); await nested(); await (await import('./default.ts')).default()
+    await hit(); srv.stop(true)`)
+  fs.writeFileSync(path.join(dir, 'default.ts'), `export default async function () { await fetch('http://' + process.env.PRIOBY_SERVER) }`)
   const run = (env) => require('node:child_process').spawnSync(process.execPath, ['app.cjs'], { cwd: dir, encoding: 'utf8',
-    env: { ...process.env, PRIOBY_FLUSH: '0.3', BUN_JSC_useSamplingProfiler: '1', ...env } })
-  const r = run({ PRIOBY_SDK_ENABLED: '1' }), off = run({ PRIOBY_SDK_ENABLED: '0' }), noRedis = run({ PRIOBY_SDK_ENABLED: '1', NOREDIS: '1' }), memOff = run({ PRIOBY_SDK_ENABLED: '1', PRIOBY_MEMORY: '0' })
+    env: { ...process.env, PRIOBY_FLUSH: '0.3', BUN_JSC_useSamplingProfiler: '1', BUN_JSC_useTailCalls: '0', ...env } })
+  require('node:child_process').spawnSync(process.execPath, ['build', '--target=bun', 'names.ts', '--outfile=bundle.js'], { cwd: dir })
+  const bundle = run({ PRIOBY_SDK_ENABLED: '1', NAMES: './bundle.js' })
+  const r = run({ PRIOBY_SDK_ENABLED: '1' }), off = run({ PRIOBY_SDK_ENABLED: '0' }), noRedis = run({ PRIOBY_SDK_ENABLED: '1', NOREDIS: '1', BUN_JSC_useTailCalls: '1', TOUCH: '1' }), memOff = run({ PRIOBY_SDK_ENABLED: '1', PRIOBY_MEMORY: '0' })
   fs.rmSync(dir, { recursive: true })
   assert.ok(r.status === 0, `app stopped: ${r.status} ${r.stderr}`)
   assert.match(r.stderr, /hooks: Bun.sql, Bun.redis, fetch, http, https, fs; memory: heap total only/)
   assert.match(noRedis.stderr, /prioby: Bun.redis: .*\n[^]*hooks: Bun.sql, fetch, http, https, fs;/, noRedis.stderr)
   assert.doesNotMatch(r.stderr, /is not set/)
+  assert.match(noRedis.stderr, /BUN_JSC_useTailCalls=0 is not set/)
   assert.match(memOff.stderr, /; memory: off$/m)
   assert.ok(!memOff.stdout.includes('prioby_memory') && memOff.stdout.includes('prioby_cpu'), 'PRIOBY_MEMORY=0 under Bun')
+  assert.match(noRedis.stderr, /names\.ts changed after the app started/)
   const sent = (name) => { const ss = JSON.parse(r.stdout).filter((s) => s.labels.labels.some((l) => l.name === '__name__' && l.value === name)); return Buffer.concat(ss.map((s) => require('node:zlib').gunzipSync(Buffer.from(s.samples[0].rawProfile, 'base64')))) }
   const prof = sent('prioby_cpu')
   for (const fn of ['busyLoop', 'asyncBusy', 'workerBusy', 'samples']) assert.ok(prof.includes(fn), `prioby_cpu: no ${fn}`)
+  const waits = ({ stdout }) => JSON.parse(stdout).filter((s) => s.labels.labels.some((l) => l.name === 'kind' && l.value === 'http')).flatMap((s) => stacksOf(require('node:zlib').gunzipSync(Buffer.from(s.samples[0].rawProfile, 'base64'))))
+  for (const [http, what] of [[waits(r), 'Bun'], [waits(bundle), 'a bundle']]) {
+    for (const stack of ['quote < (module)', 'find < (module)', '#load < load < (module)', 'by-id < (module)', '<anonymous> in auth < (module)', 'app.get("/orders", ...) < get < (module)', 'Promise.all(map(...)) < (module)',
+      'GET /orders/:id', 'POST /orders/:id', '<anonymous> in onSpot < onSpot < (module)', 'Order < (module)', 'app.get("/b", ...) in app.get("/a/🚀", ...) < get < app.get("/a/🚀", ...) in nested < get < nested < (module)', '(module)']) {
+      assert.ok(http.includes('hit < ' + stack), `${what}: no stack hit < ${stack} in ${http.join('; ')}`)
+    }
+    if (what === 'Bun') for (const stack of ['hit < größe < (module)', 'default < (module)']) assert.ok(http.includes(stack), `no stack ${stack} in ${http.join('; ')}`) // a bundler gives them names of its own
+    assert.ok(!http.some((x) => /<anonymous>(?! in )/.test(x)), `${what}: a function without a name in ${http.join('; ')}`)
+  }
+  assert.ok(prof.includes('price'), 'prioby_cpu: no price')
   assert.ok(sent('prioby_memory').includes('[JS heap]'), 'no heap total in prioby_memory')
   const fsSeries = JSON.parse(r.stdout).filter((s) => s.labels.labels.some((l) => l.name === 'kind' && l.value === 'fs'))
   assert.ok(fsSeries.some((s) => require('node:zlib').gunzipSync(Buffer.from(s.samples[0].rawProfile, 'base64')).includes('saveOrder')), 'no kind=fs under saveOrder')
   assert.strictEqual(off.stdout.trim(), '0', `SDK off: the JSC sampler still runs: ${off.stdout} ${off.stderr}`)
-  console.log('self-check ok')
 } else if (require.main === module) { // self-check: node sdk/node/index.cjs
   const assert = require('node:assert')
   const o = []; varint(300, o); assert.deepStrictEqual(o, [0xac, 0x02])
@@ -726,14 +1291,59 @@ if (require.main === module && process.versions.bun) { // self-check under Bun: 
   assert.strictEqual(af('captureStackTrace < capture@sdk < prioby@sdk < cb@a.ts < runApp@sdk < @sdk < emit@node:events'), 'cb < emit')
   assert.strictEqual(af('join < add@sdk < done@sdk < @sdk'), '')
   // cpuFrames: JSC frames as Bun gives them (name@file:line#codeblock), leaf first
-  const cf = (s) => cpuFrames(s.split(' < ').map((x) => { const [, name, u, line, b] = /^(.*?)@(.*?):(\d+)#?(.*)$/.exec(x); return { name, sourceURL: u, line: +line, location: b && `#${b}:DFG:bc#1` } }))?.map((f) => `${f.fn}:${f.line}`).join(' < ') ?? null
-  assert.strictEqual(cf('@:4294967295'), null) // native time with no JavaScript: the agent's CPU has it
+  const cf = (s) => trim(named(cpuFrames(s.split(' < ').map((x) => { const [, name, u, line, b] = /^(.*?)@(.*?):(\d+)#?(.*)$/.exec(x); return { name, sourceURL: u, line: +line, location: b && `#${b}:DFG:bc#1` } })))).map((f) => `${f.fn}:${f.line}`).join(' < ')
+  assert.strictEqual(cpuFrames([{ name: '', line: 4294967295 }]), null) // native time with no JavaScript: the agent's CPU has it
   assert.strictEqual(cf('fib@a.ts:6#F < fib@a.ts:6#F < handleOrder@a.ts:9#B < handleOrder@a.ts:8#W < processTicksAndRejections@:0 < @:0'), 'fib:6 < fib:6 < handleOrder:9')
   assert.strictEqual(cf('fetch@:4294967295 < chargePayment@a.ts:7#C < chargePayment@a.ts:7#X < handleOrder@a.ts:10#B'), 'fetch:0 < chargePayment:7 < handleOrder:10')
   assert.strictEqual(cf('@:4294967295 < pay@a.ts:3#P'), 'pay:3') // an unnamed native leaf: its time is the caller's
   assert.strictEqual(cf('emit@node:events:5 < @:0'), 'emit:5 < (native):0') // no frame of the app's: kept whole
+  // named: "name#block" leaf first, ~ in front of the name: Bun gave it none; after /, what the source says: w (has an await: JSC
+  // runs it under a wrapper) or n, and which function of the file it is (2 and 3 are inside 1)
+  const uw = (t) => named(t.split(' < ').map((x) => { const [, no, fn, b, , w, id] = /^(~?)(.*?)#(\w+)(\/(w|n)(\d))?$/.exec(x); return { fn, raw: no ? '' : fn, file: 'a.ts', block: b, at: w ? { body: true, f: { fn, waits: w === 'w', id: +id, first: +id, last: id === '1' ? 3 : +id } } : null } })).map((f) => f.fn).join(' < ')
+  assert.strictEqual(uw('~quote#B/w1 < quote#W < ~pay#P/n2'), 'quote < pay') // a wrapper has the name of what the function is assigned to
+  assert.strictEqual(uw('hit#H < ~map(...)#B/w1 < ~map(...)#W/n1 < ~pay#P/w2 < pay#X < main#M'), 'hit < map(...) < pay < main') // or none, Bun 1.3: only the wrapper goes, not the caller too
+  assert.strictEqual(uw('~retry(...)#B/n1 < ~withRetry#C/w2 < withRetry#W < main#M'), 'retry(...) < withRetry < main') // no await, no wrapper
+  assert.strictEqual(uw('~retry(...)#W/w1 < ~withRetry#C/n4'), 'retry(...) < withRetry') // the wrapper itself on the CPU
+  assert.strictEqual(uw('~save(...)#B/w1 < ~helper#W/n2 < ~pay#P/n4'), 'save(...) < pay') // Bun 1.5: the wrapper's place, the function's end, is in the last function inside it
+  assert.strictEqual(uw('score#A/n1 < score#B/n2 < score#C/n3 < main#M'), 'score < score < score < main') // repository < service < controller
+  assert.strictEqual(uw('score#A/w1 < score#W/w1 < score#B/w2 < score#X/w2'), 'score < score')
+  assert.strictEqual(uw('score#A < score#W < main#M'), 'score < main') // no source to read
+  assert.strictEqual(uw('score#A < score#B/n2 < main#M'), 'score < score < main') // one place found: score has no await
+  assert.strictEqual(uw('@#load#B < main#M'), '#load < main') // Bun 1.5: a #private method with a decorator
+  // places that are not the function's own: [name Bun gave, block, what is at its place, line]. spot (id 2) and quote (3) are made in pay (1)
+  const pay = { fn: 'pay', id: 1, first: 1, last: 3 }, spot = { fn: '<anonymous> in pay', id: 2, first: 2, last: 2, waits: true, up: pay }, quote = { fn: 'quote', id: 3, first: 3, last: 3, waits: true, up: pay }
+  const pl = (...fr) => named(fr.map(([fn, block, at, line = 1]) => ({ fn: fn || '<anonymous>', raw: fn, file: 'a.ts', line, block, at }))).map((f) => f.fn).join(' < ')
+  assert.strictEqual(pl(['', 'B', null, 0], ['', 'W', { f: pay, past: quote }], ['', 'P', { f: pay, body: true, call: true }]), 'quote < pay') // it just starts and has no place: its wrapper's is past its end
+  assert.strictEqual(pl(['hit', 'H'], ['', 'B', { f: quote, body: true, call: true }], ['quote', 'W', { f: pay, past: quote }], ['', 'P', { f: pay, body: true, call: true }]), 'hit < quote < pay')
+  assert.strictEqual(pl(['hit', undefined], ['', undefined, { f: spot, body: true, call: true }], ['', undefined, { f: spot, body: true, end: true }]), 'hit < <anonymous> in pay < pay') // called on the spot: its caller's place is the last one in it
   // trim (prioby_async stacks under Bun): the runtime's frames go, the app's stay
   assert.deepStrictEqual(trim([{ fn: 'pay', file: '/a.ts' }, { fn: '<anonymous>', file: '[native code]' }, { fn: 'processTicksAndRejections', file: '[unknown]' }]).map((f) => f.fn), ['pay'])
+  // names from the source: a mark in a file as Bun prints it
+  const nm = (js, what = (x) => x.f.fn) => { const n = []; scan(js, n); return n.map(what).join(' | ') } // short: done before scan's first await
+  assert.strictEqual(nm('const a = async (x) => {\n  prioby$0_f(/[/"{]/g, "}", `${b(() => prioby$1_g())} {`);\n}, c = x ? () => prioby$2_h() : prioby$3_i();\n'), 'a | b(...) in a | <anonymous> | (module)')
+  assert.strictEqual(nm('r = { list: t.input(z(1)).query(async () => {\n  prioby$0_f();\n}), GET: function() {\n  prioby$1_g();\n}() };\n'), 'list: query(...) | <anonymous>')
+  // a name in any alphabet, before a division too; a method called async...; a class's constructor; Bun's name for a default export; decorators
+  assert.strictEqual(nm('const größe = (maß) => {\n  prioby$0_use(maß / 2, "/");\n  prioby$1_use(maß / 2);\n}, q = {\n  asyncLoad() {\n    prioby$2_f();\n  }\n};\n', (x) => `${x.f.fn} ${x.f.id}`), 'größe 1 | größe 1 | asyncLoad 2')
+  assert.strictEqual(nm('class Order extends Base {\n  constructor() {\n    super(() => prioby$0_g());\n    prioby$1_f();\n  }\n}\nexport default function input_default() {\n  prioby$2_f();\n}\n'), 'super(...) in Order | Order | default')
+  assert.strictEqual(nm('__decorateElement_ggs2dd8p(_init, 17, "#load", _dec, async function() {\n  prioby$0_f();\n});\n'), '#load')
+  // whether JSC runs it under a wrapper: async with an await of its own, not a generator, and not from its parameters
+  assert.strictEqual(nm('const a = async (x = prioby$0_now()) => {\n  prioby$1_f(() => prioby$2_g());\n  await x;\n}, b = async () => {\n  prioby$3_f(async () => {\n    await prioby$4_h();\n  });\n}, c = async function* () {\n  await prioby$5_f();\n};\n', (x) => `${x.f.fn} ${x.f.id} ${x.f.waits && x.body}`),
+    'a 1 false | a 1 true | f(...) in a 2 false | b 3 false | f(...) in b 4 true | c 5 false')
+  assert.strictEqual(nm('const half = (of) => {\n  prioby$0_use(of / 2, of);\n}, q = () => prioby$1_f(4 / 2);\n'), 'half | q') // a variable named of
+  assert.strictEqual(nm('router.route("/orders").get(async () => {\n  prioby$0_f();\n}).post(async () => {\n  prioby$1_f();\n});\n'), 'router.route("/orders").get(...) | router.route("/orders").post(...)')
+  assert.strictEqual(nm('t.input(z(1)).hook("onRequest", async () => {\n  prioby$0_f();\n});\napp.get("/gr\\u00F6\\u00DFe/\\uD83D\\uDE80/:id", async () => {\n  prioby$1_f();\n});\napp.get("/a\\\\d", () => prioby$2_f());\n'), 'hook(...) | app.get("/größe/🚀/:id", ...) | app.get("/a\\d", ...)')
+  assert.strictEqual(nm(`app.get("/${'x'.repeat(151)}", () => prioby$0_f());\n`), 'app.get(...)') // whole or not at all
+  // no text of the source but names, keys that read as names, and paths without their query
+  assert.strictEqual(nm('post(prioby$0_, "/hooks/a?key=secret", async () => {\n  prioby$1_f();\n});\nm = { "eve@example.com": () => prioby$2_f(), "by-id": () => prioby$3_f() };\nu["eve@example.com"] = () => prioby$4_f();\n'), '(module) | post("/hooks/a", ...) | <anonymous> | by-id | <anonymous>')
+  assert.strictEqual(nm('var k = (f, value) => (Reflect.defineProperty(Object(f), "name", { value }), f);\nvar a = k(async (x) => {\n  prioby$0_f(() => prioby$1_g());\n}, "list"), b = Object.defineProperty(async () => prioby$2_f(), "name", { value: "find" }), c = t(async () => {\n  prioby$3_f();\n}, "x");\n'), 'list | f(...) in list | find | c = t(...)') // minified, names kept
+  // a bundle runs as it is: JSC's place is the ( or ` after what is called; the name of a callback given to it is not the caller's
+  const at = (src, col) => { const m = markAt(src, 0, col, true); return m && `${src.slice(0, m.i)}^${m.end}${src.slice(m.i)}` }
+  assert.strictEqual(at('await inTx(async (tx) => {', 11), 'await ^inTx(async (tx) => {')
+  assert.strictEqual(at('(0, show)(async () => {', 10), '(0, show)(^,async () => {')
+  assert.strictEqual(at('await tx.sql`select`', 13), 'await tx.^sql`select`')
+  assert.strictEqual(at('for(let o of[a,b]){', 11), 'for(let o of[^,a,b]){')
+  assert.strictEqual(at('return a.b+c', 9), 'return ^a.b+c')
+  assert.strictEqual(nm('router.get("/orders", wrap(async (q) => {\n  prioby$0_f();\n  verify("sk_secret", () => prioby$1_g());\n}));\n'), 'router.get("/orders", wrap(...)) | verify(...) in router.get("/orders", wrap(...))')
   const p = pprof({ types: [['async_wait', 'nanoseconds'], ['calls', 'count']], period: ['calls', 'count'], cells: [{ frames: [{ fn: 'listProducts', file: 'a.ts', line: 3 }], values: [5e6, 2] }], startMs: 1000, durMs: 10000 })
   assert.ok(Buffer.from(p).includes(Buffer.from('listProducts')) && Buffer.from(p).includes(Buffer.from('async_wait')))
   // forced failures: unreachable server, a `pg` that throws on load, stack capture that throws. The app must run to the end.
@@ -759,7 +1369,7 @@ if (require.main === module && process.versions.bun) { // self-check under Bun: 
   fs.rmSync(dir, { recursive: true })
   assert.ok(r.status === 0 && r.stdout.includes('app ok'), `app stopped: ${r.status} ${r.stderr}`)
   assert.ok(r.stdout.includes('unhandled kept'), 'an unhandled fetch rejection was swallowed')
-  assert.match(r.stderr, /^prioby: sdk 1\.2\.0 on, sending to http:\/\/127\.0\.0\.1:1; hooks: fetch, http, https, fs; memory: on$/m)
+  assert.match(r.stderr, /^prioby: sdk 1\.2\.1 on, sending to http:\/\/127\.0\.0\.1:1; hooks: fetch, http, https, fs; memory: on$/m)
   assert.match(r.stderr, /prioby: writeraw: /)
   // PRIOBY_SERVER and fetch's errors as they are logged; PRIOBY_MEMORY=0
   assert.strictEqual(serverUrl(' parca:7070/ '), 'http://parca:7070')
@@ -798,13 +1408,42 @@ if (require.main === module && process.versions.bun) { // self-check under Bun: 
   assert.ok(end2.r.status === 0 && end2.sent.includes('prioby_async'), `on SIGTERM, the app's handler: ${end2.r.status} ${end2.r.signal} ${end2.r.stderr}`)
   assert.ok(end3.r.signal === 'SIGTERM' && took3 < 3500, `SIGTERM in a busy loop, no handler: ${end3.r.signal} after ${took3} ms`)
 
-  // hooks, operation labels and PRIOBY_COUNT, against fakes shaped like mysql2 3.27, ioredis 6.2, mongodb 7.10, node-redis 4.7
-  // and Prisma 6.19, and a local server that takes the uploads
+}
+if (require.main === module) { // both: hooks, operation labels and (Node) PRIOBY_COUNT, against fakes shaped like mysql2 3.27, ioredis 6.2,
+  // mongodb 7.10, node-redis 4.7 and Prisma 6.19 and 7.10, and a local server that takes the uploads
+  const assert = require('node:assert'), fs = require('node:fs'), path = require('node:path'), os = require('node:os'), bun = !!process.versions.bun
   assert.strictEqual(sqlOp('/* x */ select a from "public"."orders" where id = $1'), 'SELECT public.orders')
   assert.strictEqual(sqlOp({ text: 'INSERT INTO items(a) VALUES ($1)' }), 'INSERT items')
   assert.strictEqual(sqlOp('  UPDATE `carts` SET n = 1'), 'UPDATE carts')
   assert.strictEqual(sqlOp('BEGIN'), 'BEGIN')
+  assert.strictEqual(sqlOp('(SELECT * FROM a) UNION (SELECT 1)'), 'SELECT a')
+  assert.strictEqual(sqlOp("SELECT 'hello from alice@x' AS note"), 'SELECT') // no word of a value
+  assert.strictEqual(sqlOp("SELECT extract(epoch FROM at), count(*) FILTER (WHERE title LIKE '%from bob%') FROM posts"), 'SELECT posts')
+  assert.strictEqual(sqlOp("SELECT a -- the customer's note\n, 'a gift from anna' FROM orders"), 'SELECT orders')
+  assert.strictEqual(sqlOp("SELECT /* don't */ 'a gift from anna' AS note"), 'SELECT')
+  assert.strictEqual(sqlOp("SELECT 1 # don't\n, 'a gift from anna' FROM orders"), 'SELECT')
+  assert.strictEqual(sqlOp('SELECT b IS DISTINCT FROM 4711, substring(lower(c) from 4711) FROM ONLY größe'), 'SELECT größe')
+  assert.deepStrictEqual(['file:///app/a.mjs?token=x', 'data:text/javascript,secret', '/app/a?b.js'].map((f) => frame('f', f, 1, 1).file), ['file:///app/a.mjs', 'data:', '/app/a?b.js'])
+  assert.deepStrictEqual([shares(3, [1, 1, 1, 1, 1, 1]), shares(100, [1, 2, 1]), shares(5, [0, 0])], [[1, 0, 1, 0, 1, 0], [25, 50, 25], [0, 5]])
+  const boxed = performance.now() // a comment drawn as a box, or never closed: no time to be lost over it
+  assert.strictEqual(sqlOp('-'.repeat(48)), '') // the rule of 1.2.0 took 20 s for these
+  assert.strictEqual(sqlOp(`/${'*'.repeat(1e5)}\n${'-- x\n'.repeat(1e4)}`), '')
+  assert.ok(performance.now() - boxed < 5000, 'sqlOp: slow on a long comment')
+  assert.strictEqual(countSrc("'use strict';\r\nfunction a() {}\r\n", 'x.js', ['a']).split('\r\n')[0].replace(/try\{.*/, 'try'), "'use strict';;try") // CRLF
   const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'prioby-check-'))
+  // shaped like Prisma's: lazy promises with a tag, whose catch() and finally() do not go through then(); an export that cannot be changed
+  const prismaRuntime = `const lazy = (cb) => { let p; const run = () => p ??= cb(); return { then: (a, b) => run().then(a, b), catch: (b) => run().catch(b), finally: (f) => run().finally(f), requestTransaction: () => run(), [Symbol.toStringTag]: 'PrismaPromise' } }
+    class PrismaClient { _originalClient = this; _createPrismaPromise = lazy
+      constructor() { const c = this, call = (action, cb) => (args) => c._createPrismaPromise(cb || (() => c._request()), { action, model: 'Order', args }); this.order = { findMany: call('findMany'), delete: call('delete', async () => { await 0; throw new Error('no order') }) }; return new Proxy(this, {}) }
+      _request() { return new Promise((ok) => setTimeout(() => ok([]), 3)) }
+      _executeRequest() { return this._request() }
+      _runtimeDataModel = { models: { Order: {} } }
+      _transactionWithCallback({ callback }) { return callback(new Proxy({}, { get: (_, k) => k === 'order' ? { findMany: () => lazy(() => this._request()), create: () => lazy(() => this._request()), draft() { return this.create() } } : this[k] })) }
+      $transaction(a) { return Array.isArray(a) ? Promise.all(a.map((p) => p.requestTransaction())) : this._transactionWithCallback({ callback: a }) }
+      $extends(all) { const c = this; return { order: { findMany: (args) => c._createPrismaPromise(() => all({ args, query: () => c._createPrismaPromise(() => c._executeRequest()) }), { action: 'findMany', model: 'Order', args }) } } }
+      $queryRawUnsafe(q) { return this._createPrismaPromise(() => this._request()) } }
+    const define = Object.defineProperty; define(exports, 'getPrismaClient', { get: () => () => PrismaClient, enumerable: true })
+    0 && (module.exports = { getPrismaClient })` // as esbuild writes it: Node's import finds the names in the text
   const files = {
     'node_modules/mysql2/index.js': `const E = require('node:events')
       class Connection { query(sql, values, cb) {
@@ -825,12 +1464,17 @@ if (require.main === module && process.versions.bun) { // self-check under Bun: 
     'node_modules/mysql2/package.json': '{"main": "index.js", "exports": {".": "./index.js", "./promise": "./promise.js"}}',
     'node_modules/mysql2/promise.js': `const core = require('./index.js')
       exports.createConnection = async () => { const c = new core.Connection(); return { query: (s, v) => new Promise((ok, no) => c.query(s, v, (e, r) => e ? no(e) : ok([r]))) } }`,
-    'node_modules/ioredis/index.js': `class Command { constructor(name) { this.name = name; this.promise = new Promise((ok) => { this.resolve = ok }) } }
+    'node_modules/ioredis/index.js': `class Command { constructor(name) { this.name = name; this.promise = new Promise((ok, no) => { this.resolve = ok; this.reject = no }) } }
       class Redis { // commands sent before the connection is up wait in a queue and are sent again from the connect event
         constructor() { this.queue = []; setTimeout(() => { this.up = true; for (const c of this.queue) this.sendCommand(c) }, 20) }
-        sendCommand(c) { if (!this.up) this.queue.push(c); else setTimeout(() => c.resolve('OK'), 3); return c.promise }
-        get(k) { return this.sendCommand(new Command('get')) } }
+        sendCommand(c) { if (!this.up) this.queue.push(c); else setTimeout(() => c.name === 'bad' ? c.reject(new Error('ERR')) : c.resolve('OK'), 3); return c.promise }
+        exec() { const c = new Command('bad'), out = c.promise.catch((e) => e.message); this.sendCommand(c); return out } // a pipeline takes its commands' errors itself
+        get(k) { const c = new Command('get'), p = this.sendCommand(c); if (p !== c.promise) throw new Error("not ioredis's own promise"); return p } }
       module.exports = Redis`,
+    'node_modules/@grpc/grpc-js/build/src/make-client.js': `exports.makeClientConstructor = (service) => { class C {} C.service = service
+      for (const [n, d] of Object.entries(service)) C.prototype[n] = Object.assign((m, cb) => { setTimeout(() => cb(null, m), 3) }, d)
+      return C }
+      exports.loadPackageDefinition = (d) => d`,
     'node_modules/undici/index.js': `class Dispatcher { request(opts, cb) { if (!cb) return new Promise((ok, no) => this.request(opts, (e, d) => e ? no(e) : ok(d))); setTimeout(() => cb(null, { statusCode: 200 }), 3) } }
       class Pool extends Dispatcher {}
       exports.Dispatcher = Dispatcher; exports.Pool = Pool
@@ -842,50 +1486,69 @@ if (require.main === module && process.versions.bun) { // self-check under Bun: 
       class RedisClient { // node-redis 4: each command method calls commandsExecutor, taken when the class was made
         async commandsExecutor(command, args) { return this.#send(args) }
         sendCommand(args) { return this.#send(args) }
+        _executeMulti(commands) { return this.#send(commands) } // 5 and 6
         #send(args) { return new Promise((ok) => setTimeout(() => ok('OK'), 3)) } }
       const executor = RedisClient.prototype.commandsExecutor
       for (const name of Object.keys(commands)) RedisClient.prototype[name] = function (...args) { return executor.call(this, commands[name], args, name) }
       exports.createClient = () => new RedisClient()`,
+    'node_modules/drizzle-orm/package.json': '{"main": "index.cjs"}',
+    'node_modules/drizzle-orm/query-promise.cjs': `exports.QueryPromise = class QueryPromise { then(ok, no) { return this.execute().then(ok, no) } catch(no) { return this.then(undefined, no) } }`,
+    'node_modules/drizzle-orm/index.cjs': `const { QueryPromise } = require('./query-promise.cjs')
+      class Typed {}
+      class SelectBase extends Typed { client; constructor(client, table) { super(); this.client = client; this.table = table } }
+      class Select extends SelectBase { execute() { return this.table === 'nowhere' ? Promise.reject(new Error('no table')) : this.client.query('SELECT * FROM ' + this.table) } }
+      for (const k of ['then', 'catch']) Object.defineProperty(Select.prototype, k, Object.getOwnPropertyDescriptor(QueryPromise.prototype, k)) // drizzle's applyMixins
+      class Insert extends QueryPromise { constructor(client) { super(); this.client = client } execute() { return this.client.query('INSERT INTO drizzled') } }
+      exports.drizzle = (client) => ({ select: () => ({ from: (t) => new Select(client, t) }), insert: () => new Insert(client), transaction: async () => { await null; await new Insert(client) } })`,
     'node_modules/@prisma/client/package.json': '{"main": "default.js"}',
     'node_modules/@prisma/client/default.js': `module.exports = { ...require('./generated.js') }`,
     'node_modules/@prisma/client/generated.js': `exports.PrismaClient = require('./runtime/library.js').getPrismaClient()`,
-    'node_modules/@prisma/client/runtime/library.js': `const lazy = (cb) => { let p; return { then: (a, b) => (p ??= cb()).then(a, b) } }
-      class PrismaClient { _originalClient = this; _createPrismaPromise = lazy
-        constructor() { const c = this; this.order = { findMany: (args) => c._createPrismaPromise(() => c._request(), { action: 'findMany', model: 'Order', args }) }; return new Proxy(this, {}) }
-        _request() { return new Promise((ok) => setTimeout(() => ok([]), 3)) }
-        $queryRawUnsafe(q) { return this._createPrismaPromise(() => this._request()) } }
-      exports.getPrismaClient = () => PrismaClient`,
+    'node_modules/@prisma/client/runtime/library.js': prismaRuntime,
+    'seven/node_modules/@prisma/client/package.json': '{"main": "default.js"}',
+    'seven/node_modules/@prisma/client/default.js': `throw new Error('no client in node_modules')`,
+    'seven/node_modules/@prisma/client/runtime/client.js': prismaRuntime,
+    'seven/generated.mjs': `import * as runtime from '@prisma/client/runtime/client.js'
+      export const PrismaClient = runtime.getPrismaClient()`,
+    'seven/app.mjs': `import { PrismaClient } from './generated.mjs'
+      async function sevenOrders() { await new PrismaClient().order.findMany({}) }
+      await sevenOrders()`,
     'node_modules/@prisma/adapter-mariadb/index.js': `exports.run = (conn) => new Promise((ok) => conn.query('SELECT * FROM adapter', ok))`,
     'node_modules/mongodb/package.json': '{"main": "lib/index.js"}',
     'node_modules/mongodb/lib/operations/execute_operation.js': `exports.executeOperation = async (client, op) => { await new Promise((ok) => setTimeout(ok, 3)); return [] }`,
     'node_modules/mongodb/lib/index.js': `const eo = require('./operations/execute_operation.js')
       class FindOperation { constructor(c) { this.ns = { db: 'shop', collection: c } } get commandName() { return 'find' } }
       class InsertOneOperation { constructor(c) { this.ns = { db: 'shop', collection: c } } }
+      class AggregateOperation { constructor(c) { this.ns = { db: 'shop' }; this.target = c } get commandName() { return 'aggregate' } }
       class Collection { constructor(n) { this.n = n }
         find() { return (0, eo.executeOperation)(null, new FindOperation(this.n)) }
-        async insertOne() { return (0, eo.executeOperation)(null, new InsertOneOperation(this.n)) } }
+        async insertOne() { return (0, eo.executeOperation)(null, new InsertOneOperation(this.n)) }
+        async countDocuments() { return (0, eo.executeOperation)(null, new AggregateOperation(this.n)) } }
       exports.Collection = Collection`,
     'lib.cjs': `// header
       'use strict'
       function priced(n) { return n * 2 }
       async function slowTotal(n) { await new Promise((ok) => setTimeout(ok, 20)); return n }
       function onError(err, req, res, next) {}
+      function deco() { const p = new Promise((ok) => setTimeout(ok, 20)); p.cancel = () => 'cancelled'; return p }
+      function unfinished() { return { where: () => 1, then() { throw new Error('the query ran before its where()') } } }
       const strict = (function () { return this })() === undefined
-      module.exports = { priced, slowTotal, onError, strict }`,
+      module.exports = { priced, slowTotal, onError, deco, unfinished, strict }`,
     'app.mjs': `import lib from './lib.cjs'
       import mysql from 'mysql2'
       import mysqlp from 'mysql2/promise'
       import Redis from 'ioredis'
+      import grpc from '@grpc/grpc-js/build/src/make-client.js'
       import { Collection } from 'mongodb'
       import { request, Pool } from 'undici'
       import pg from 'pg'
       import { createClient } from 'redis'
       import { PrismaClient } from '@prisma/client'
       import adapter from '@prisma/adapter-mariadb'
+      import { drizzle } from 'drizzle-orm'
       import { openSync, closeSync, fsyncSync, fdatasync } from 'node:fs'
       import { open } from 'node:fs/promises'
       export function shipQuote() { return 1 }
-      if (lib.onError.length !== 4 || !lib.strict) throw new Error('count changed the function')
+      if (lib.onError.length !== 4 || !lib.strict || lib.unfinished().where() !== 1) throw new Error('count changed the function')
       const conn = new mysql.Connection(), pool = new mysql.Pool()
       function cbOrders() { return new Promise((ok) => conn.query('SELECT * FROM orders WHERE id = ?', [1], () => conn.query('UPDATE orders SET n = 1', ok))) }
       await cbOrders()
@@ -902,56 +1565,92 @@ if (require.main === module && process.versions.bun) { // self-check under Bun: 
       const redis = new Redis()
       async function cartRedis() { await Promise.all([redis.get('a'), redis.get('b')]) } // queued, sent again at connect
       await cartRedis()
+      if (await redis.exec() !== 'ERR') throw new Error('a pipeline lost its error') // and nothing is left unhandled: that would end the app
+      const Greeter = grpc.makeClientConstructor({ sayHello: { path: '/shop/SayHello' } })
+      async function grpcHello() { await new Promise((ok) => new Greeter().sayHello(1, ok)) }
+      await grpcHello()
+      if (Greeter.prototype.sayHello.path !== '/shop/SayHello') throw new Error('the gRPC method lost its path')
       const orders = new Collection('orders')
-      async function mongoOrders() { await orders.find(); await orders.insertOne({}) }
+      async function mongoOrders() { await orders.find(); await orders.insertOne({}); await orders.countDocuments() }
       await mongoOrders()
       async function searchUndici() { await request('http://search/'); await new Promise((ok) => new Pool().request({ path: '/' }, ok)) }
-      await searchUndici()
-      async function cartRedis4() { const c = createClient(); await c.hGetAll('a'); await c.HGETALL('b'); await c.sendCommand(['SET', 'k', 'v']) }
+      if (!process.versions.bun) await searchUndici() // Bun has an undici of its own
+      async function cartRedis4() { const c = createClient(); await c.hGetAll('a'); await c.HGETALL('b'); await c.sendCommand(['SET', 'k', 'v']); await c._executeMulti([]) }
       await cartRedis4()
       class Db extends PrismaClient {}
       const db = new Db()
       async function prismaOrders() { const q = db.order.findMany({}); await q; await q; await db.$queryRawUnsafe('SELECT 1') }
       await prismaOrders()
+      async function prismaBatch() { await db.$transaction([db.order.findMany({}), db.order.findMany({})]) }
+      await prismaBatch()
+      async function prismaTx() { await db.$transaction(async (tx) => { await tx.order.create({}); await tx.order.draft(); return tx }) }
+      await prismaTx()
+      async function prismaChained() { await db.order.findMany({}).catch(() => {}); await db.order.findMany({}).finally(() => {}) }
+      await prismaChained()
+      const logged = db.$extends(function everyQuery({ args, query }) { return query(args) }) // its query(args) is a part of the app's call
+      async function prismaExtended() { await logged.order.findMany({}) }
+      await prismaExtended()
+      async function prismaFails() { await db.order.delete({}) }
+      const at = await prismaFails().catch((e) => e.stack)
+      if (!process.versions.bun && !/at async prismaFails/.test(at)) throw new Error("the stack of Prisma's error lost its caller: " + at)
+      if (db.order.findMany({}).then.name !== 'then' || new PrismaClient().constructor !== PrismaClient) throw new Error('Prisma looks changed')
+      const dz = drizzle(new pg.Client())
+      async function drizzled() { for (let i = 0; i < 3; i++) { await dz.select().from('drizzled'); await dz.insert() } } // from its own stack from the second query of a kind on
+      await drizzled()
+      await dz.insert().catch(() => { throw new Error('not rejected') })
+      await new Promise((ok) => dz.transaction().then(() => ok())) // no function of the app is on the stack of drizzle's own query
+      await new Promise((ok) => setTimeout(conn.query.bind(conn), 1, 'SELECT * FROM timer', ok)) // nor here: only the runtime's
+      if (await dz.select().from('nowhere').catch((e) => e.message) !== 'no table') throw new Error('.catch() of a lazy query was not called')
       await adapter.run(conn) // Prisma's driver adapter: its query is Prisma's, not counted again
+      await adapter.run(pool)
       async function saveOrder() {
         const fd = openSync('disk.txt', 'w'); fsyncSync(fd); await new Promise((ok) => fdatasync(fd, ok)); closeSync(fd)
         const h = await open('disk.txt', 'w'); await h.sync(); await h.datasync(); await h.close()
       }
       await saveOrder()
       lib.priced(1); lib.priced(2); lib.priced(3); await lib.slowTotal(1); shipQuote(); shipQuote()
+      const given = lib.deco(); if (given.cancel?.() !== 'cancelled') throw new Error('count took what the app put on its promise'); await given
+      const P = globalThis.Promise; globalThis.Promise = class extends P {}; const mine = lib.slowTotal(1); globalThis.Promise = P; await mine // an app's own Promise
       for (let i = 0; i < 60; i++) await new Promise((ok) => conn.query('SELECT * FROM t' + i, ok)) // more than 50 operations`,
   }
   for (const [f, src] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir2, f)), { recursive: true }); fs.writeFileSync(path.join(dir2, f), src.replace(/^\s+/gm, '')) }
-  const runner = `const got = []
-    const srv = require('node:http').createServer((q, s) => { let b = ''; q.on('data', (c) => { b += c }); q.on('end', () => { if (q.url === '/api/profiles/writeraw') got.push(...JSON.parse(b).series); s.end() }) })
+  const runner = `const got = [], http = require('node:http')
+    const moves = [[301, '/again/api/profiles/writeraw'], [308, 'http://localhost:']], tokens = [] // the first upload is sent on twice: on the same host, then to another
+    const srv = http.createServer((q, s) => { let b = ''; q.on('data', (c) => { b += c }); q.on('end', () => {
+      if (tokens.length < 3) tokens.push(q.headers.authorization || 'none')
+      const [status, to] = moves.shift() || []
+      if (to) s.writeHead(status, { location: to[0] === '/' ? to : to + srv.address().port + q.url }); else got.push(...JSON.parse(b).series)
+      s.end() }) })
     srv.listen(0, async () => {
       process.env.PRIOBY_SERVER = '127.0.0.1:' + srv.address().port + '/' // as the collector's PARCA: no scheme; a trailing /
+      const https = require('node:https'); https.globalAgent = Object.assign(new https.Agent(), { protocol: 'http:' }) // as https-proxy-agent's, set before the SDK
       require(${JSON.stringify(__filename)})
-      await import('./app.mjs')
-      setTimeout(() => { console.log(JSON.stringify(got)); srv.close() }, 1200)
+      http.globalAgent.addRequest = () => { throw new Error('an upload took the agent of the app') }
+      await import('./app.mjs?token=zqx')
+      setTimeout(() => { if (tokens.join() !== 'Bearer t,Bearer t,none') { console.error('tokens: ' + tokens); process.exitCode = 3 } console.log(JSON.stringify(got)); srv.close() }, 1200)
     })`
-  const r2 = require('node:child_process').spawnSync(process.execPath, ['-e', runner], { cwd: dir2, encoding: 'utf8',
-    env: { ...process.env, PRIOBY_SDK_ENABLED: '1', PRIOBY_FLUSH: '0.3', PRIOBY_COUNT: 'priced,slowTotal,onError,shipQuote,nothere' } })
+  const run = (cwd) => { // what the app in this folder sent: "name kind operation" -> { strings, value, calls }, summed over uploads
+    const r = require('node:child_process').spawnSync(process.execPath, ['-e', runner], { cwd, encoding: 'utf8',
+      env: { ...process.env, PRIOBY_SDK_ENABLED: '1', PRIOBY_FLUSH: '0.3', PRIOBY_TOKEN: 't', ...(bun ? { BUN_JSC_useTailCalls: '0' } : { PRIOBY_COUNT: 'priced,slowTotal,onError,shipQuote,deco,unfinished,nothere' }) } })
+    assert.ok(r.status === 0, `app stopped: ${r.status} ${r.stderr}`)
+    const got = {}
+    for (const s of JSON.parse(r.stdout)) {
+      const l = Object.fromEntries(s.labels.labels.map((x) => [x.name, x.value]))
+      const f = fields(require('node:zlib').gunzipSync(Buffer.from(s.samples[0].rawProfile, 'base64')))
+      const g = got[`${l.__name__} ${l.kind || ''} ${l.operation || ''}`.trim()] ||= { strings: new Set(), value: 0, calls: 0 }
+      for (const [n, b] of f) if (n === 6) g.strings.add(Buffer.from(b).toString())
+      assert.ok(![...g.strings].some((x) => x.includes('zqx')), `the query of an import: ${JSON.stringify(l)}`)
+      for (const [n, b] of f) if (n === 2) assert.ok(fields(b).some(([k, v]) => k === 1 && v.length), `a sample without a stack: ${JSON.stringify(l)}`)
+      for (const [n, b] of f) if (n === 2) { const [value, calls] = varints(fields(b).find(([k]) => k === 2)[1]); g.value += value; g.calls += calls }
+    }
+    return { got, log: r.stderr }
+  }
+  const { got, log } = run(dir2), seven = run(path.join(dir2, 'seven')) // Prisma 7: no client in node_modules, one generated into the app's source
   fs.rmSync(dir2, { recursive: true })
-  assert.ok(r2.status === 0, `app stopped: ${r2.status} ${r2.stderr}`)
-  assert.match(r2.stderr, /on, sending to http:\/\/127\.0\.0\.1:\d+; hooks: pg, mysql2, ioredis, mongodb, undici, redis, prisma, fetch, http, https, fs, count priced slowTotal onError shipQuote nothere;/)
-  const pb = (b) => { // protobuf fields: [number, varint or bytes]
-    let i = 0; const f = []
-    const v = () => { let n = 0, m = 1, x; do { x = b[i++]; n += (x & 127) * m; m *= 128 } while (x & 128); return n }
-    while (i < b.length) { const k = v(), n = v(); f.push([Math.floor(k / 8), k % 8 === 2 ? b.subarray(i, (i += n)) : n]) }
-    return f
-  }
-  const varints = (b) => { const o = []; for (let i = 0; i < b.length;) { let n = 0, m = 1, x; do { x = b[i++]; n += (x & 127) * m; m *= 128 } while (x & 128); o.push(n) } return o }
-  const got = {} // "name kind operation" -> { strings, value, calls }, summed over uploads
-  for (const s of JSON.parse(r2.stdout)) {
-    const l = Object.fromEntries(s.labels.labels.map((x) => [x.name, x.value]))
-    const f = pb(require('node:zlib').gunzipSync(Buffer.from(s.samples[0].rawProfile, 'base64')))
-    const g = got[`${l.__name__} ${l.kind || ''} ${l.operation || ''}`.trim()] ||= { strings: new Set(), value: 0, calls: 0 }
-    for (const [n, b] of f) if (n === 6) g.strings.add(Buffer.from(b).toString())
-    for (const [n, b] of f) if (n === 2) { const [value, calls] = varints(pb(b).find(([k]) => k === 2)[1]); g.value += value; g.calls += calls }
-  }
-  const has = (k, fn, calls) => { assert.ok(got[k]?.strings.has(fn), `${k}: no ${fn} in ${[...(got[k]?.strings || [])]}`); if (calls) assert.strictEqual(got[k].calls, calls, k) }
+  assert.match(log, /on, sending to http:\/\/127\.0\.0\.1:\d+; hooks: /)
+  assert.ok(log.includes(`hooks: pg, mysql2, ioredis, mongodb, @grpc/grpc-js, ${bun ? 'Bun.sql, Bun.redis' : 'undici'}, redis, drizzle-orm, prisma, fetch, http, https, fs${bun ? '' : ', count priced slowTotal onError shipQuote deco unfinished nothere'};`), log)
+  assert.ok(seven.got['prioby_async db Order.findMany']?.strings.has('sevenOrders') && seven.log.includes('prisma'), `Prisma 7: ${Object.keys(seven.got)} ${seven.log}`)
+  const has = (k, fn, calls) => { assert.ok(got[k]?.strings.has(fn) || (bun && fn === '<anonymous>'), `${k}: no ${fn} in ${[...(got[k]?.strings || [])]}`); if (calls) assert.strictEqual(got[k].calls, calls, k) }
   has('prioby_async db SELECT orders', 'cbOrders', 1)
   has('prioby_async db UPDATE orders', '<anonymous>', 1) // made in the app's callback
   has('prioby_async db INSERT items', '<anonymous>', 1)
@@ -961,20 +1660,56 @@ if (require.main === module && process.versions.bun) { // self-check under Bun: 
   for (const fn of ['burstA', 'burstB']) has('prioby_async db SELECT burst', fn, 2000) // every call counted, though not every stack taken
   assert.ok(got.prioby_memory?.strings.has('inuse_space'), 'no prioby_memory')
   has('prioby_async db GET', 'cartRedis', 2)
+  has('prioby_async grpc', 'grpcHello', 1)
   has('prioby_async db orders.find', 'mongoOrders', 1)
   has('prioby_async db orders.insertOne', 'mongoOrders', 1)
-  has('prioby_async http', 'searchUndici', 2) // the module's request() goes through a Pool's: counted once
+  has('prioby_async db orders.aggregate', 'mongoOrders', 1)
+  if (!bun) has('prioby_async http', 'searchUndici', 2) // the module's request() goes through a Pool's: counted once
   has('prioby_async db HGETALL', 'cartRedis4', 2)
   has('prioby_async db SET', 'cartRedis4', 1)
-  has('prioby_async db Order.findMany', 'prismaOrders', 1) // awaited twice: run and timed once
-  has('prioby_async db', 'prismaOrders', 1) // raw: no operation
+  has('prioby_async db', 'cartRedis4', 2) // its multi; the other is Prisma's raw query
+  has('prioby_async db Order.findMany', 'prismaOrders', 6) // awaited twice: run and timed once; the two of $transaction([...]), .catch(), .finally(), and the extended client's
+  for (const fn of ['prismaBatch', 'prismaChained', 'prismaExtended']) has('prioby_async db Order.findMany', fn)
+  has('prioby_async db Order.create', 'prismaTx', 2) // and the one a method of the app's makes
+  has('prioby_async db Order.delete', 'prismaFails', 1)
+  has('prioby_async db SELECT drizzled', 'drizzled', 3)
+  has('prioby_async db INSERT drizzled', 'drizzled', 5)
+  has('prioby_async db INSERT drizzled', 'transaction')
+  has('prioby_async db SELECT timer', bun ? '[not unwound]' : 'listOnTimeout', 1)
+  has('prioby_async db', 'prismaOrders') // raw: no operation
   assert.ok(![...got['prioby_async db Order.findMany'].strings].some((x) => x.includes('runtime')), 'Prisma runtime frames kept')
   assert.ok(!got['prioby_async db SELECT adapter'], 'a Prisma adapter query counted again')
   has('prioby_async fs', 'saveOrder', 4)
   const opLabels = Object.keys(got).filter((k) => k.startsWith('prioby_async db '))
   assert.ok(opLabels.length === OPS_MAX + 1 && got['prioby_async db other'], `operations: ${opLabels.length}`)
-  for (const fn of ['priced', 'slowTotal', 'shipQuote']) has('prioby_calls', fn)
+  if (!bun) for (const fn of ['priced', 'slowTotal', 'shipQuote']) has('prioby_calls', fn)
   // >= 19 ms: setTimeout(20) counts from libuv's cached loop time, so by the clock it can end up to 1 ms early (CI: 19.3 ms)
-  assert.ok(got.prioby_calls.calls === 6 && got.prioby_calls.value >= 19e6, `prioby_calls: ${got.prioby_calls.calls} calls, ${got.prioby_calls.value} ns`)
+  assert.ok(bun || (got.prioby_calls.calls === 9 && got.prioby_calls.value >= 57e6), `prioby_calls: ${got.prioby_calls?.calls} calls, ${got.prioby_calls?.value} ns`)
+  // SIGTERM ends the program at once after a listener that came and went (execa's), also when it is busy; an app that shuts down by itself keeps
+  // its time
+  const { spawnSync } = require('node:child_process'), env = { ...process.env, PRIOBY_SDK_ENABLED: '1', PRIOBY_MEMORY: '0', BUN_JSC_useTailCalls: '0' }
+  const term = (code, kill = "setTimeout(() => process.kill(process.pid, 'SIGTERM'), 50)") => spawnSync(process.execPath, ['-e', `require(${JSON.stringify(__filename)}); ${code}; ${kill}; setTimeout(() => {}, 4000)`], { encoding: 'utf8', env: { ...env, PRIOBY_SERVER: 'me:p@w@127.0.0.1:1' } })
+  const went = "const f = () => {}; process.on('SIGTERM', f); setTimeout(() => process.off('SIGTERM', f), 20)", gone = term(went), t0 = Date.now()
+  const busy = term(went, "setTimeout(() => { require('node:child_process').spawn('sh', ['-c', 'sleep 0.2; kill -TERM ' + process.pid]); for (const t = Date.now(); Date.now() - t < 4000;); }, 1200)")
+  assert.ok(gone.signal === 'SIGTERM' && busy.signal === 'SIGTERM' && Date.now() - t0 < 4000, `SIGTERM without a listener left: ${gone.signal}, busy: ${busy.signal} after ${Date.now() - t0} ms`)
+  for (const on of ['once', 'prependOnceListener']) assert.strictEqual(term(`process.${on}('SIGTERM', () => setTimeout(() => process.exit(7), 200))`).status, 7, `SIGTERM with the app's ${on}()`)
+  assert.match(gone.stderr, /sending to http:\/\/127\.0\.0\.1:1;/) // the log has no password
+  // user:password@ of the address is a header; an upload does not go to a login page, which would take it and say 200
+  const page = spawnSync(process.execPath, ['-e', `const srv = require('node:http').createServer((q, s) => { q.resume(); console.log(q.url, q.headers.authorization); s.writeHead(302, { location: '/login', connection: 'close' }); s.end() }).listen(0, () => {
+    srv.unref(); process.env.PRIOBY_SERVER = 'me:p@w%21@127.0.0.1:' + srv.address().port; require(${JSON.stringify(__filename)}); fetch('http://127.0.0.1:1').catch(() => {}) })`], { encoding: 'utf8', env })
+  assert.strictEqual(page.stdout, `/api/profiles/writeraw Basic ${Buffer.from('me:p@w!').toString('base64')}\n`)
+  assert.match(page.stderr, /writeraw: 302 moved to http:\/\/127\.0\.0\.1:\d+\/login: set PRIOBY_SERVER/)
+  const typo = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(__filename)}); fetch('http://127.0.0.1:1').catch(() => {})`], { encoding: 'utf8', env: { ...env, PRIOBY_SERVER: 'me:pa/ss@127.0.0.1:1' } })
+  assert.ok(typo.status === 0 && typo.stderr.includes('writeraw: ') && !/pa\/|ss@/.test(typo.stderr), typo.stderr) // no address: no password in the log either
+  if (!bun) { // an upload in flight holds a finished program for 2 s, not for its own 10: to a server that does not answer (nobody accepts here), and
+    // to an address that does not (192.0.2.1 is nobody's; a network that says so ends it at once)
+    const srv = require('node:net').createServer().listen(0)
+    for (const to of [`127.0.0.1:${srv.address().port}`, '192.0.2.1:7070']) {
+      const t = Date.now()
+      const r = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(__filename)}); const i = setInterval(() => fetch('http://127.0.0.1:1').catch(() => {}), 50); setTimeout(() => clearInterval(i), 800)`], { encoding: 'utf8', env: { ...env, PRIOBY_FLUSH: '0.3', PRIOBY_SERVER: to } })
+      assert.ok(r.status === 0 && Date.now() - t < 6000 && r.stderr.includes('prioby: writeraw: '), `${to}, no answer: held the program ${Date.now() - t} ms: ${r.status} ${r.stderr}`)
+    }
+    srv.close()
+  }
   console.log('self-check ok')
 }

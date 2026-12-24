@@ -10,7 +10,7 @@
 
   ```sh
   mkdir prioby && cd prioby
-  for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.0/$f; done
+  for f in compose.yml parca-agent.yaml parca.yaml; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.1/$f; done
   ```
 
   The images `ghcr.io/kalyanchowdary2000/prioby` and `ghcr.io/kalyanchowdary2000/prioby-ui` are pulled; nothing is built. To build from source instead, add `-f deploy/compose.build.yml` (and `PRIOBY_VERSION=$(git describe --tags --always --dirty)` in front, so the build reports its version; [CONTRIBUTING](../CONTRIBUTING.md)). A copy of the repository between releases names the next release's images: if the pull says `manifest unknown`, that release is not published yet; check out the last release tag, or build from source.
@@ -86,7 +86,7 @@ docker run -d --name prioby --restart unless-stopped --network prioby \
   -v /sys/fs/cgroup:/sys/fs/cgroup:ro \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -e NODE_NAME=$(hostname) \
-  ghcr.io/kalyanchowdary2000/prioby:v1.2.0 -server http://<parca-host>:7070 -fsync -net -metrics :9464
+  ghcr.io/kalyanchowdary2000/prioby:v1.2.1 -server http://<parca-host>:7070 -fsync -net -metrics :9464
 ```
 
 The Prioby page, on the same network so it can read the collector's status:
@@ -94,10 +94,10 @@ The Prioby page, on the same network so it can read the collector's status:
 ```sh
 docker run -d --name prioby-ui --restart unless-stopped --network prioby -p 127.0.0.1:7171:7171 \
   -e PARCA=http://<parca-host>:7070 -e PRIOBY_STATUS=prioby:9464 \
-  ghcr.io/kalyanchowdary2000/prioby-ui:v1.2.0
+  ghcr.io/kalyanchowdary2000/prioby-ui:v1.2.1
 ```
 
-If the Parca server runs in Docker on the same host, `docker network connect prioby <its container>` and use its container name in `-server` and `PARCA`. The image is signed; to verify it: `cosign verify ghcr.io/kalyanchowdary2000/prioby:v1.2.0 --certificate-identity-regexp '^https://github.com/kalyanChowdary2000/prioby-profiler/' --certificate-oidc-issuer https://token.actions.githubusercontent.com`.
+If the Parca server runs in Docker on the same host, `docker network connect prioby <its container>` and use its container name in `-server` and `PARCA`. The image is signed; to verify it: `cosign verify ghcr.io/kalyanchowdary2000/prioby:v1.2.1 --certificate-identity-regexp '^https://github.com/kalyanChowdary2000/prioby-profiler/' --certificate-oidc-issuer https://token.actions.githubusercontent.com`.
 
 Check: `docker logs prioby` shows any start-up check that is not `ok` (a `FAIL` line says what the host is missing), then `probe fsync_wait attached` and `probe net_wait attached`, then every 60 s a `frames (...)` line. A frame type whose frames are all unnamed (`total/unnamed` equal), other than `native`, means its runtime is not being walked. Health check (writes one tiny `prioby_ping` profile): `docker exec prioby /prioby -server http://<parca-host>:7070 -ping`.
 
@@ -182,7 +182,7 @@ Parca v0.30.1 has no login: anyone who reaches its port can read every profile a
 - **A reverse proxy that checks a token, with TLS**, in front of Parca. `deploy/compose.parca-secure.yml` does this with Caddy on the host that runs the `--profile parca` server, and keeps Parca's data on a volume. In the folder with the downloaded files, fetch its two files:
 
   ```sh
-  for f in compose.parca-secure.yml parca-proxy.Caddyfile; do curl -fsSLO https://raw.githubusercontent.com/kalyanChowdary2000/prioby-profiler/v1.1.0/deploy/$f; done
+  for f in compose.parca-secure.yml parca-proxy.Caddyfile; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.1/$f; done
 
   PARCA_TOKEN=<a long random token> PROXY_NAME=<this host's DNS name or IP> \
     docker compose -f compose.yml -f compose.parca-secure.yml --profile parca up -d

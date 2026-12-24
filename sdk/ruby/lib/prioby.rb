@@ -22,7 +22,7 @@ require "set"
 require "zlib"
 
 module Prioby
-  VERSION = "1.2.0"
+  VERSION = "1.2.1"
   TRACE_S = 0.2 # allocation tracing on for this long per flush interval
   EXIT_TIMEOUT_S = 2 # the last upload at exit: a finished program waits at most this long per network step
   OPS_MAX = 50 # operation labels: the first 50 get their own, later ones are "other" (cardinality)
@@ -112,15 +112,34 @@ module Prioby
     nil
   end
 
-  SQL_VERB = %r{\A(?:\s|--[^\n]*\n?|/\*.*?\*/)*([A-Za-z]+)}m
-  SQL_TABLE = { "SELECT" => /\bFROM\s+([\w$."`\[\]]+)/i, "DELETE" => /\bFROM\s+([\w$."`\[\]]+)/i, "INSERT" => /\bINTO\s+([\w$."`\[\]]+)/i,
-                "REPLACE" => /\bINTO\s+([\w$."`\[\]]+)/i, "UPDATE" => /\A\s*(?:ONLY\s+)?([\w$."`\[\]]+)/i }.freeze
+  SQL_VERB = %r{\A(?:[\s(;]|--[^\n]*+|/\*(?:[^*]|\*(?!/))*+\*/)*+([A-Za-z]+)} # possessive: no backtracking
+  SQL_FROM = /(?<!\.)\bFROM\s+(?:ONLY\s+)?([[:word:]$."`\[\]]+)/i
+  SQL_INTO = /\bINTO\s+([[:word:]$."`\[\]]+)/i
+  SQL_TABLE = { "SELECT" => SQL_FROM, "DELETE" => SQL_FROM, "INSERT" => SQL_INTO, "REPLACE" => SQL_INTO,
+                "UPDATE" => /\A\s*(?:ONLY\s+)?([[:word:]$."`\[\]]+)/i }.freeze
+  SQL_PART = %r{--[^\n]*(\n|\z)|/\*.*?(\*/|\z)|'[^']*('|\z)|"[^"]*("|\z)|`[^`]*(`|\z)|\$\w*\$|\bq'|#(?![>-])}mi # a comment or quoted text with its end, if it has one
+
+  # Is the FROM after this text not the statement's? It is in a comment or a quoted value ('mail from bob'), in IS DISTINCT FROM, or in the
+  # brackets of a function (extract(epoch FROM x)). After a backslash, $$, q' or MySQL's # comment it cannot be told: then no table either.
+  def elsewhere?(s)
+    return true if s.include?("\\")
+    s = s.gsub(SQL_PART) { $~.captures.any? { |c| c && !c.empty? } ? " " : "'" }
+    open = [] # the brackets open at the end: does a query start in it?
+    s.scan(/(\()(\s*(?:SELECT|WITH)\b)?|\)/i) { |b, query| b ? open.push(query) : open.pop }
+    s.match?(/'|\bDISTINCT\s*\z/i) || (!open.empty? && !open.last)
+  end
 
   # "SELECT orders": the statement's first word and the table after FROM, INTO or UPDATE (as the Node and Python SDKs). No values.
   def sql_op(q)
     return unless q.is_a?(String) && (m = SQL_VERB.match(q))
     verb = m[1].upcase
-    t = SQL_TABLE[verb] && m.post_match[SQL_TABLE[verb], 1]
+    t = nil
+    at = 0
+    9.times do
+      f = SQL_TABLE[verb]&.match(m.post_match, at) or break
+      break t = f[1] unless elsewhere?(f.pre_match)
+      at = f.end(0)
+    end
     (t ? "#{verb} #{t.delete("\"`[]")}" : verb)[0, 80]
   end
 
@@ -469,7 +488,14 @@ if $PROGRAM_NAME == __FILE__ # self-check: ruby sdk/ruby/lib/prioby.rb
   raise "pprof" unless p.include?("list_products") && p.include?("async_wait")
   raise "owner" unless Prioby.owner(__FILE__, __LINE__) == "<main>"
   raise "sql_op" unless Prioby.sql_op('/* x */ select a from "public"."orders" where id = $1') == "SELECT public.orders" && Prioby.sql_op("  UPDATE `carts` SET n = 1") == "UPDATE carts"
+  raise "sql_op: a word of a value" unless Prioby.sql_op("SELECT 'hello from alice@x' AS note") == "SELECT"
+  raise "sql_op" unless Prioby.sql_op("SELECT extract(epoch FROM at), count(*) FILTER (WHERE title LIKE '%from bob%') FROM posts") == "SELECT posts"
+  raise "sql_op: a comment" unless Prioby.sql_op("SELECT a -- the customer's note\n, 'a gift from anna' FROM orders") == "SELECT orders"
+  raise "sql_op: a comment" unless ["SELECT /* don't */ 'a gift from anna' AS note", "SELECT 1 # don't\n, 'a gift from anna' FROM orders"].all? { |q| Prioby.sql_op(q) == "SELECT" }
+  raise "sql_op" unless Prioby.sql_op("SELECT b IS DISTINCT FROM 4711, substring(lower(c) from 4711) FROM ONLY größe") == "SELECT größe"
   raise "sql_op" unless Prioby.sql_op("INSERT INTO items(a) VALUES (1)") == "INSERT items" && Prioby.sql_op("BEGIN") == "BEGIN" && Prioby.sql_op(nil).nil?
+  rule = "#{"-" * 60}\n-- open orders\n#{"-" * 60}\n" # a boxed comment: a pattern that backtracks takes minutes
+  raise "sql_op" unless Prioby.sql_op("#{rule}(SELECT a FROM orders) UNION (SELECT 1)") == "SELECT orders" && Prioby.sql_op("#{rule}?").nil?
   raise "redis_op" unless Prioby.redis_op(:hget) == "HGET" && Prioby.redis_op("CLIENT SETNAME") == "CLIENT" && Prioby.redis_op(nil).nil?
   require "open3"
   require "socket"
