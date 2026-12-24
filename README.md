@@ -1,4 +1,21 @@
-# Trying Prioby: install it and see where your app waits
+<div align="center">
+
+# Prioby
+
+**See the exact function behind every slow wait: database, network, disk.**<br>
+eBPF, no code changes, any language. Runs beside the stock Parca agent.
+
+[![Release](https://img.shields.io/github/v/release/kalyanChowdary2000/prioby-profiler?color=0b7a5c)](https://github.com/kalyanChowdary2000/prioby-profiler/releases/latest)
+[![CI](https://github.com/kalyanChowdary2000/prioby-profiler/actions/workflows/ci.yml/badge.svg)](https://github.com/kalyanChowdary2000/prioby-profiler/actions/workflows/ci.yml)
+[![License](https://img.shields.io/github/license/kalyanChowdary2000/prioby-profiler)](LICENSE)
+![Linux | eBPF](https://img.shields.io/badge/Linux-eBPF-1f6feb)
+![x86_64 | arm64](https://img.shields.io/badge/x86__64%20%7C%20arm64-supported-555)
+
+[Install](#install) · [Your first hour](#your-first-hour-where-to-look) · [SDKs](#optional-sdks-for-async-calls-and-memory) · [Before vs after a deploy](#before-vs-after-a-deploy) · [Cost and privacy](#cost-safety-and-privacy) · [All docs](docs/README.md)
+
+<img src="docs/img/readme-app.png" alt="The Prioby page for one app: its biggest wait named in one line (main.getShippingQuote, 62 ms per call), then CPU, network and disk per call, and when each peaked" width="900">
+
+</div>
 
 ## What Prioby shows you
 
@@ -38,6 +55,17 @@ What you get:
 
 Languages: Java, .NET, Go, Python, Node.js, Ruby, Rust and C. Bun, and async calls in Node and Python, need a small optional SDK (see below).
 
+<table>
+<tr>
+<td width="50%"><img src="docs/img/readme-functions.png" alt="Every function of the app with its CPU, network waits and disk flushes, as calls times the time of one"></td>
+<td width="50%"><img src="docs/img/readme-function.png" alt="One function, main.listProducts: 31.4 ms per run, 99.5% of it waiting on Postgres :5432"></td>
+</tr>
+<tr>
+<td align="center"><sub>Every function: CPU, network waits and disk flushes, as calls × time per call</sub></td>
+<td align="center"><sub>One function: where its time goes, here 99.5% waiting on Postgres</sub></td>
+</tr>
+</table>
+
 ## What you need
 
 A Linux server with Docker is enough for a first try. Everything is public: the code on GitHub, the images on ghcr.io and the install files on the v1.2.0 release.
@@ -49,7 +77,7 @@ A Linux server with Docker is enough for a first try. Everything is public: the 
 | Parca | The Compose file can start a Parca server for you, or Prioby sends to one you already run (server v0.30.1 and agent v0.52.1 tested). The Parca agent is required |
 | Privileges | Seven Linux capabilities (BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE, DAC_READ_SEARCH), the host's process and cgroup view. No `--privileged` |
 | Network | The collector and agent reach the Parca server on port 7070. The Prioby page listens on port 7171 |
-| Resources per host | Collector: about 1.5% of one CPU and 230 MiB with the default settings. Parca agent: about 7 to 11% of one CPU and 520 to 550 MiB. Measured in our lab on arm64 |
+| Resources per host | Collector: about 2.4% of one CPU and 280 MiB with the default settings. Parca agent: about 19 to 25% of one CPU and 580 to 660 MiB. Measured with v1.2.0 in our lab on arm64, on a busy host; both use less on a quieter one |
 
 To check a host before you start, run `prioby -check`: it prints one line per requirement (`ok`, `warn` or `FAIL`).
 
@@ -195,7 +223,7 @@ It exits 0 when nothing got slower, 1 when a function did, and 2 when it could n
 
 ## Cost, safety and privacy
 
-**Cost.** With its default settings, Prioby costs your apps about what the stock Parca agent already costs. In our lab, Go, Node.js, Python and Java apps pinned to one CPU served 1 to 3.5% fewer requests with the agent and Prioby than with no profiler, within the 2 to 5% the same app varies between runs. The collector used 1.5% of one core and 232 MiB; after 20 hours on a busy host, 440 to 550 MiB, so leave room above that in a memory limit. Each wait is timed in the kernel in well under a microsecond; a stack is walked for only about 2 events per second per CPU, and the totals and call counts stay exact. The probes that cost more (locks, file reads and writes, CPU queue) are off by default.
+**Cost.** With its default settings, Prioby costs your apps about what the stock Parca agent already costs. In our lab (v1.2.0, on a busy host), Go, Node.js, Python and Java apps pinned to one CPU served 2 to 6% fewer requests with the agent and Prioby than with no profiler; the agent alone cost up to 5%, and the same app with no profiler varied by 3 to 6% between runs (Node.js by 22%). Python showed the most: 6% with the defaults, about 4% more than the agent alone. The collector used 2.4% of one core and 276 MiB, the agent next to it 19 to 25% and about 600 MiB; after 20 hours on a busy host, 440 to 550 MiB, so leave room above that in a memory limit. Each wait is timed in the kernel in well under a microsecond; a stack is walked for only about 2 events per second per CPU, and the totals and call counts stay exact. The probes that cost more (locks, file reads and writes, CPU queue) are off by default: with all of them on, Python served 9% fewer requests.
 
 **What it can access.** The collector runs without `--privileged`, with seven named capabilities and every other one dropped; [SECURITY.md](https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/SECURITY.md) says what each is for. It reads the Docker socket read-only for container names; remove that mount and the names are left out. The stock Parca agent next to it runs privileged, as Parca documents it.
 

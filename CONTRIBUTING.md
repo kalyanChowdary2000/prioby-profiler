@@ -74,7 +74,7 @@ Compare the new `results/fw-*.json` with the last one. Put the run file and what
 - **eBPF C stays GPL-2.0.** Every file in `collector/bpf/` starts with `// SPDX-License-Identifier: GPL-2.0` and declares a GPL-compatible license string (the kernel requires it). Do not copy eBPF C from Parca or the OpenTelemetry profiler: write our own, or use the profiler as a Go dependency.
 - **Patches to the vendored profiler** (`third_party/opentelemetry-ebpf-profiler`) go in as separate commits and keep its licenses. Say in the pull request that you touched it.
 - **Licenses.** Everything else is Apache-2.0 ([LICENSE](LICENSE)). If you add a Go dependency, run `scripts/third-party.sh` to regenerate `licenses/`. Keep the SDKs free of new dependencies (today only the .NET SDK has three, all MIT: two from Microsoft and Lib.Harmony); open an issue first if you need one.
-- **One change per pull request**, with the reason in the description.
+- **One change per pull request**, with the reason in the description. `main` takes changes only through a pull request that the maintainer has approved; a new commit after the approval needs a new approval.
 - **Changelog.** A change users will notice gets a line in [CHANGELOG.md](CHANGELOG.md) under the next version.
 
 ## Releases (maintainers)
