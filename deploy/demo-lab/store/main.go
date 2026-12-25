@@ -360,7 +360,7 @@ func main() {
 }
 
 // servePprof serves Go's own profiles (heap, allocs, block, mutex, goroutine) on :6060 for Parca to scrape
-// (deploy/parca.yaml). Block and mutex profiles stay empty unless the app turns them on, as here.
+// (docs/install.md, "Go's own profiles"). Block and mutex profiles stay empty unless the app turns them on, as here.
 func servePprof() {
 	runtime.SetBlockProfileRate(int(time.Millisecond)) // about one sample per ms spent blocked (channels, select, locks)
 	runtime.SetMutexProfileFraction(10)                // one in 10 contended mutex events

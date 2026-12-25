@@ -2,7 +2,7 @@
 #   docker compose -p prioby-e2e-demo -f deploy/demo/compose.yml -f tests/e2e/compose.yml up -d --build
 # Relative paths resolve from deploy/demo/, the first file's folder.
 services:
-  shop: # two builds of one app: the second does twice the CPU work in scoreOrders
+  shop: # two builds of one app: the second does five times the CPU work in scoreOrders
     environment: { CPU_ITERS: "${SHOP_CPU_ITERS:-1000000}" }
     labels: { org.opencontainers.image.version: "${SHOP_VERSION:-1.0}" }
 
@@ -34,6 +34,25 @@ services:
           curl -s -o /dev/null -X POST http://shop-node:8080/memory
         done
     networks: [demo]
+
+  # A program that knows what it did (truth.py), the server it calls, and a neighbour that makes as many calls as it can.
+  truth: &truth
+    image: python:3.13-slim
+    container_name: e2e-truth
+    command: [python, /truth.py, client, "60"]
+    volumes: ["../../tests/e2e/truth.py:/truth.py:ro"]
+    depends_on: { truth-server: { condition: service_healthy } }
+    networks: [demo]
+  truth-busy:
+    <<: *truth
+    container_name: e2e-truth-busy
+    command: [python, /truth.py, busy, "60"]
+  truth-server:
+    <<: *truth
+    container_name: e2e-truth-server
+    command: [python, /truth.py, server]
+    depends_on: []
+    healthcheck: { test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 80)).close()"], interval: 2s }
 
 networks:
   prioby: { external: true, name: prioby-e2e_default }

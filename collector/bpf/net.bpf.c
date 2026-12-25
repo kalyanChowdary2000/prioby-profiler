@@ -1,33 +1,31 @@
 // SPDX-License-Identifier: GPL-2.0
-// Outgoing TCP round timing, ported from lab/tool-matrix/rawebpf/probes.bt.
-// One round = the first send after a reply, up to the LAST reply bytes before the next
-// send (drivers may send a short early reply, then the rows later). A round is closed at
-// the next send or at close. At the start of each round the profiler's trampoline unwinds
-// the SEND-side stack with the round id as its value; the duration follows through the
-// ring buffer when the round closes, and the collector joins the two by round id.
-// Only client sockets are timed: a socket on a port something listens on (in its network
-// namespace) is the server side. HTTP/2 connections are not timed here: one connection carries
-// many calls at once, so a round is not a call (gRPC is timed per call by grpc.bpf.c and the SDKs);
-// over TLS, a connection whose ClientHello offers h2 is not timed either. TLS: the first round is
-// the handshake (ClientHello to the server's reply); the client's next handshake records and its
-// alerts (close_notify) close the open round and start none.
-// Hand-off threads (a client library's own writer thread, named in the handoff map): the thread
-// that woke one through a futex just before its send is unwound too, so the round is charged to
-// the caller that queued the request (waker id in the event; the collector joins both stacks).
-// Budget (sample.h, sock.h walk_bits): a process's own walk or a coin at each round's start decides
-// whether its stack is unwound (cfg 0 for TCP rounds and wakers, 1 connect, 2 DNS); a hand-off round
-// follows its waker's. A round not
-// unwound is still emitted, its id marked ID_NOSTACK, and the collector sums it exactly.
-// Also timed, each marked in the event's kind: a round that got no reply (emitted at close, with how
-// the socket ended), TCP connect (SYN to established or failure), and DNS: UDP rounds to port 53.
-// Not timed: connections to the Parca server (the parca map), so an SDK's uploads are not the app's waits.
+// Outgoing calls, timed on the client's socket. A call begins with the first send after the reply to the one before it and ends
+// with the last bytes of its own reply that the app read: only the next send, or the end of the connection, shows which were the
+// last (the collector ends it earlier when the connection falls silent: net.go sweep). At its start the profiler's trampoline
+// unwinds the stack that sends it, for the calls walk_bits (shape.h) picks, with the call's id as its value; the duration follows
+// through the ring buffer, and the collector joins the two by id. A call not unwound is sent too, marked ID_NOSTACK.
+// Which bytes belong to a reply (got): not the few a server sends to an idle connection (a TLS close_notify, a farewell, a
+// notification), and of a subscription only the first answer.
+// Which sends begin a call (send_enter): not TLS handshake records and alerts, nor messages that get no answer. The first call of a
+// TLS connection is its handshake, from the ClientHello to the server's reply.
+// Not timed, but counted per process, port and reason (untimed), because one connection carries many calls or messages at once:
+// HTTP/2 (seen in clear text, or by a ClientHello that offers it; gRPC and Go's HTTP/2 are timed by grpc.bpf.c and the SDKs),
+// WebSocket, AMQP, NATS, MQTT; a TLS connection to an HTTPS port opened before the collector started, which may be HTTP/2; one whose
+// messages get no reply. Not timed and not counted: the server's side of a connection, and connections to the Parca server.
+// Hand-off threads (a client library's own writer thread, named in the handoff map): the thread that woke one through a futex just
+// before its send is unwound too, and the call is charged to it (the waker's id is in the event; the collector joins both stacks).
+// Also timed, marked in the event's kind: a call that got no reply, with how the connection ended; TCP connect, SYN to established or
+// failure; DNS, UDP calls to port 53. With -unix, calls on Unix stream sockets (the last programs here).
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
 #include <bpf/bpf_endian.h>
+#include "pid.h"
 #include "sample.h"
 #include "sock.h"
+#include "shape.h"
+#include "request.h"
 
 char LICENSE[] SEC("license") = "GPL";
 
@@ -45,20 +43,33 @@ struct {
   __type(value, __u64);
 } ext_probe_value SEC(".maps");
 
+// A client connection and its latest call.
 struct round {
-  __u64 start;
-  __u64 last; // time of the last reply bytes; 0 = no reply yet
+  __u64 start; // 0: no call is open, only what is known of the connection
+  __u64 at; // the last send of the call; once it has a reply, the last bytes read
+  __u64 end; // the last bytes that belong to the reply
+  __u64 first; // the end before the reply's first pause (got)
   __u64 id;
-  __u32 pid;
-  __u16 dport;
-  __u16 skip; // 1: never timed (an HTTP/2 connection, or one to the Parca server)
   __u64 wid; // the waking thread's stack id, 0 if none
-  __u16 kind; // K_CONNECT or K_UDP; the END_ value is added when it is emitted
+  __u32 pid;
+  __u32 fp; // of the request (request.h)
+  __u32 conn; // what tells its requests apart from those of other connections: request.h fp_of
+  __u32 seq; // bytes read so far (the socket's copied_seq)
+  __u32 tail; // those before the latest pause
+  __u16 dport;
+  __u16 kind; // K_CONNECT, K_UDP or K_UNIX; the END_ value is added when it is emitted
+  __u8 replied;
+  __u8 late; // the bytes since the latest pause are too few to belong to the reply
+  __u8 bursts; // pauses with more than that after them
+  __u8 unheard; // calls in a row that the app left without a reply
+  __u8 skip; // never timed: an UNTIMED_ value, or SKIP_PARCA
+  __u8 get; // the last request was an HTTP GET
 };
 
 // event.kind: what was timed (high bits) and how a call without a reply ended (low 4 bits; 0 = replied).
 #define K_CONNECT 0x10 // a TCP connect, SYN until established or failed
-#define K_UDP 0x20 // a UDP round to port 53 (DNS)
+#define K_UDP 0x20 // a UDP call to port 53 (DNS)
+#define K_UNIX 0x40 // a call on a Unix stream socket
 #define END_NONE 1 // the app closed the socket (or gave up connecting) with no reply
 #define END_CLOSED 2 // the peer closed the connection without replying
 #define END_RESET 3 // the connection was reset, or the kernel gave up retransmitting
@@ -66,7 +77,13 @@ struct round {
 #define END_TIMEOUT 5 // connect: no answer to the SYNs
 #define END_ERROR 6 // connect: another error (unreachable)
 
-// LRU bounds memory if tcp_close is missed; an evicted round is simply lost.
+#define SMALL 512 // bytes after a pause that do not make it a part of the reply
+#define SILENT_NS 1000000000ULL // a send this long after the one before it is a new request, though the last has no reply
+#define UNHEARD 3 // such requests in a row, after which a connection counts as one without replies
+#define ONE_WAY_NS 60000000000ULL // as does one on which the app sent for this long until it closed it, without a reply
+#define FAREWELL_NS 1000000ULL // a send this soon before the app closes waited for nothing
+
+// LRU: an evicted connection's open call is lost, and its next call looks like its first.
 struct {
   __uint(type, BPF_MAP_TYPE_LRU_HASH);
   __uint(max_entries, 65536);
@@ -74,12 +91,26 @@ struct {
   __type(value, struct round);
 } rounds SEC(".maps");
 
+// The call that starts now, until begin stores it; not on the stack: see shape.h scratch.
 struct {
-  __uint(type, BPF_MAP_TYPE_LRU_HASH);
-  __uint(max_entries, 16384);
-  __type(key, __u32); // thread id inside tcp_recvmsg
-  __type(value, __u64); // struct sock *
-} rsk SEC(".maps");
+  __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+  __uint(max_entries, 1);
+  __type(key, __u32);
+  __type(value, struct round);
+} next SEC(".maps");
+
+static __always_inline struct round *new_round(__u32 pid, __u16 dport, __u16 kind)
+{
+  __u32 k         = 0;
+  struct round *n = bpf_map_lookup_elem(&next, &k);
+  if (n) {
+    __builtin_memset(n, 0, sizeof(*n));
+    n->pid   = pid;
+    n->dport = dport;
+    n->kind  = kind;
+  }
+  return n;
+}
 
 struct {
   __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -96,6 +127,8 @@ struct event {
   __u16 kind;
   __u64 wid;
   __u64 start; // bpf_ktime_get_ns at the start
+  __u32 fp;
+  __u32 pad;
 };
 
 struct {
@@ -103,7 +136,25 @@ struct {
   __uint(max_entries, 1 << 22);
 } events SEC(".maps");
 
-const volatile __u32 self_pid = 0;
+// Connections that are not timed, per process and port, for the collector to say so.
+#define UNTIMED_H2 1 // HTTP/2, or a ClientHello that offers it
+#define UNTIMED_OLD 2 // TLS to an HTTPS port, opened before the collector started
+#define UNTIMED_MANY 3 // WebSocket, AMQP, NATS, MQTT: messages, not calls
+#define UNTIMED_ONE_WAY 4 // its messages get no reply
+#define SKIP_PARCA 5 // to the Parca server: an SDK's uploads are not the app's calls
+
+struct untimed_key {
+  __u32 pid;
+  __u16 port;
+  __u16 why;
+};
+
+struct {
+  __uint(type, BPF_MAP_TYPE_LRU_HASH);
+  __uint(max_entries, 1024);
+  __type(key, struct untimed_key);
+  __type(value, __u64);
+} untimed SEC(".maps");
 
 #define AF_INET 2
 #define AF_INET6 10
@@ -153,7 +204,7 @@ struct wake {
   __u64 id; // the waker's stack id
 };
 
-// Hand-off thread id -> its last waker, until its next round starts.
+// Hand-off thread id -> its last waker, until its next call starts.
 struct {
   __uint(type, BPF_MAP_TYPE_LRU_HASH);
   __uint(max_entries, 16384);
@@ -162,139 +213,13 @@ struct {
 } wakes SEC(".maps");
 
 #define WAKE_NS 2000000ULL // a send this soon after the wake belongs to that waker (measured: 16-1000 us)
-#define WAKER_BIT (1ULL << 47) // marks a waker's stack id (id layout: sample.h)
+#define WAKER_BIT (1ULL << 47) // marks a waker's stack id (id layout: shape.h)
 
-// h2_frame: a plausible HTTP/2 frame header (RFC 9113 section 4.1, 6); *len gets its payload length.
-static __always_inline int h2_frame(const __u8 *h, __u32 *len)
-{
-  __u32 l   = ((__u32)h[0] << 16) | ((__u32)h[1] << 8) | h[2];
-  __u32 sid = ((__u32)(h[5] & 0x7f) << 24) | ((__u32)h[6] << 16) | ((__u32)h[7] << 8) | h[8];
-  if ((h[5] & 0x80) || l > 16384) // reserved bit; above the default largest frame
-    return 0;
-  *len = l;
-  switch (h[3]) {
-  case 0: // DATA
-  case 1: // HEADERS
-  case 9: // CONTINUATION
-    return sid != 0;
-  case 2: // PRIORITY
-    return sid != 0 && l == 5;
-  case 3: // RST_STREAM
-    return sid != 0 && l == 4;
-  case 4: // SETTINGS
-    return sid == 0 && l % 6 == 0;
-  case 6: // PING
-    return sid == 0 && l == 8;
-  case 7: // GOAWAY
-    return sid == 0 && l >= 8;
-  case 8: // WINDOW_UPDATE
-    return l == 4;
-  }
-  return 0;
-}
-
-// is_h2: the send starts with the client preface, or with HTTP/2 frames that fit the buffer:
-// frames that end exactly at its end, a header alone (the payload in the next iovec), or two
-// whole frames in a row. Cleartext only: over TLS, tls_of reads ALPN from the ClientHello.
-static __always_inline int is_h2(struct msghdr *msg, __u64 size)
-{
-  const __u8 *p = 0;
-  __u64 n       = msg_buf(msg, size, &p);
-  __u8 h[9];
-  if (n < 9 || bpf_probe_read_user(h, 9, p))
-    return 0;
-  if (h[0] == 'P' && h[1] == 'R' && h[2] == 'I' && h[3] == ' ' && h[4] == '*')
-    return 1;
-  __u64 off = 0;
-  for (int i = 0; i < 4; i++) {
-    __u32 l;
-    if (!h2_frame(h, &l))
-      return 0;
-    off += 9 + l;
-    if (off == n || (i == 0 && n == 9) || (i == 1 && off <= n))
-      return 1;
-    if (off + 9 > n || bpf_probe_read_user(h, 9, p + off))
-      return 0;
-  }
-  return 1; // four whole frames in a row
-}
-
-// TLS (RFC 8446 section 5.1): what a send's first record is. TLS_CTL: a handshake (other than
-// the ClientHello), ChangeCipherSpec or alert record, or a TLS 1.3 encrypted alert (application
-// data of 19 bytes: alert 2, type 1, tag 16, alone in the send). TLS_H2: a ClientHello that offers
-// HTTP/2 by ALPN (RFC 7301): the connection may carry many calls at once, like cleartext HTTP/2.
-#define TLS_CTL 1
-#define TLS_H2 2
-
-// alpn_h2: the ALPN extension's protocol list (at p, n bytes left) names "h2" among its first 4.
-static __always_inline int alpn_h2(const __u8 *p, __u64 n)
-{
-  __u8 b[24] = {};
-  if (n < 5 || bpf_probe_read_user(b, n < sizeof(b) ? 5 : sizeof(b), p))
-    return 0;
-  __u32 i = 2; // after the list length
-  for (int k = 0; k < 4; k++) {
-    if (i > sizeof(b) - 3)
-      return 0;
-    if (b[i] == 2 && b[i + 1] == 'h' && b[i + 2] == '2')
-      return 1;
-    i += 1 + b[i];
-  }
-  return 0;
-}
-
-static __always_inline int tls_of(struct msghdr *msg, __u64 size)
-{
-  const __u8 *p = 0;
-  __u64 n       = msg_buf(msg, size, &p);
-  __u8 h[6];
-  if (n < 6 || bpf_probe_read_user(h, sizeof(h), p) || h[1] != 3 || h[2] > 4)
-    return 0;
-  __u32 len = (__u32)h[3] << 8 | h[4];
-  if (h[0] == 20) // ChangeCipherSpec: one byte
-    return len == 1 ? TLS_CTL : 0;
-  if (h[0] == 21) // alert: 2 bytes, or encrypted (TLS 1.2: with nonce and tag)
-    return len >= 2 && len <= 40 ? TLS_CTL : 0;
-  if (h[0] == 23)
-    return size == 24 && len == 19 ? TLS_CTL : 0;
-  if (h[0] != 22 || len + 5 > size)
-    return 0;
-  // Certificate, ClientKeyExchange, CertificateVerify, Finished (TLS 1.2); a byte that is none of
-  // these is another protocol that happened to start like a record
-  if (h[5] == 11 || h[5] == 15 || h[5] == 16 || h[5] == 20)
-    return TLS_CTL;
-  if (h[5] != 1)
-    return 0;
-  // ClientHello: record 5, handshake header 4, version 2, random 32, then the session id,
-  // cipher suites, compression methods and the extensions, each after its length.
-  __u64 off = 43;
-  __u8 l1;
-  __u16 l2;
-  if (off >= n || bpf_probe_read_user(&l1, 1, p + off))
-    return 0;
-  off += 1 + l1;
-  if (off + 2 > n || bpf_probe_read_user(&l2, 2, p + off))
-    return 0;
-  off += 2 + bpf_ntohs(l2);
-  if (off >= n || bpf_probe_read_user(&l1, 1, p + off))
-    return 0;
-  off += 1 + l1 + 2; // and the extensions' total length
-  for (int k = 0; k < 32; k++) {
-    __u16 e[2]; // type, length
-    if (off + 4 > n || bpf_probe_read_user(e, sizeof(e), p + off))
-      return 0;
-    if (bpf_ntohs(e[0]) == 16)
-      return alpn_h2(p + off + 4, n - off - 4) ? TLS_H2 : 0;
-    off += 4 + bpf_ntohs(e[1]);
-  }
-  return 0;
-}
-
-// emit sends a finished call: from its start until end, with how it ended (end: 0 or an END_ value).
+// emit sends a finished call: from its start until end, with how it ended (0 or an END_ value).
 static __always_inline void emit(const struct round *r, __u64 end, __u16 how)
 {
   struct event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
-  if (!e) { // ring full: the round is lost
+  if (!e) { // ring full: the call is lost
     count_lost();
     return;
   }
@@ -305,7 +230,33 @@ static __always_inline void emit(const struct round *r, __u64 end, __u16 how)
   e->kind  = r->kind | how;
   e->wid   = r->wid;
   e->start = r->start;
+  e->fp    = r->fp;
+  e->pad   = 0;
   bpf_ringbuf_submit(e, 0);
+}
+
+// got: the app read more of the reply; seq: the bytes it has read in all. Bytes after a pause belong to the reply only once
+// there are more than SMALL of them, and a reply that goes on after SUBSCRIPTION such pauses ended at its first one.
+static __always_inline void got(struct round *r, __u32 seq)
+{
+  __u64 now = bpf_ktime_get_ns();
+  if (r->replied && now - r->at >= PAUSE_NS) {
+    r->late = 1;
+    r->tail = r->seq;
+    if (!r->bursts)
+      r->first = r->end;
+  }
+  if (r->late && seq - r->tail > SMALL) {
+    r->late = 0;
+    if (r->bursts < SUBSCRIPTION && ++r->bursts == SUBSCRIPTION)
+      r->end = r->first;
+  }
+  if (!r->late && r->bursts < SUBSCRIPTION)
+    r->end = now;
+  r->at      = now;
+  r->seq     = seq;
+  r->replied = 1;
+  r->unheard = 0;
 }
 
 // next_id: a new stack id, written as the trampoline's value unless ID_NOSTACK; 0 if the maps are missing.
@@ -336,27 +287,97 @@ static __always_inline __u64 waker_of(void)
   return id;
 }
 
-// begin stores a new call in map and, if its coin (or its waker's: wid) says so, unwinds the current
-// stack with its id.
+// begin stores a new call in map and, if it (or its waker: wid) was picked, unwinds the current stack with its id.
 static __always_inline int begin(struct pt_regs *ctx, void *map, __u64 key, struct round *r, __u64 wid)
 {
-  __u64 bits = wid ? wid & (ID_NOSTACK | 63ULL << ID_S_SHIFT) : walk_bits(r->kind >> 4);
+  __u64 bits = wid ? wid & ~(WAKER_BIT | ID_COUNTER | 0xffffULL << 48) : walk_bits(r->kind >> 4 & 3, r->pid, r->dport, &r->fp);
   r->wid     = bits & ID_NOSTACK ? 0 : wid;
   r->id      = next_id(bits);
   if (!r->id)
     return 0;
-  r->start = bpf_ktime_get_ns();
-  r->last  = 0;
+  r->start = r->at = bpf_ktime_get_ns();
   bpf_map_update_elem(map, &key, r, BPF_ANY);
   if (!(bits & ID_NOSTACK))
     bpf_tail_call(ctx, &progs, 0);
   return 0;
 }
 
-// Starts a new round and unwinds the current (send-side) stack with its id.
-static __always_inline int start_round(struct pt_regs *ctx, __u64 key, struct round *r)
+// more: the app sends on a connection whose call has no reply yet: more of the same request.
+static __always_inline int more(struct round *cur)
 {
-  return begin(ctx, &rounds, key, r, waker_of());
+  __u64 now = bpf_ktime_get_ns();
+  if (!cur->start || cur->replied || now - cur->at >= SILENT_NS)
+    return 0;
+  cur->at = now;
+  return 1;
+}
+
+static __always_inline int count_untimed(const struct round *r, __u16 why)
+{
+  struct untimed_key k = {.pid = r->pid, .port = r->dport, .why = why};
+  __u64 one = 1, *c = bpf_map_lookup_elem(&untimed, &k);
+  if (c)
+    __sync_fetch_and_add(c, 1);
+  else
+    bpf_map_update_elem(&untimed, &k, &one, BPF_ANY);
+  return 0;
+}
+
+static __always_inline int skip(__u64 key, struct round *n, __u8 why)
+{
+  n->skip = why;
+  bpf_map_update_elem(&rounds, &key, n, BPF_ANY);
+  return why == SKIP_PARCA ? 0 : count_untimed(n, why);
+}
+
+// closed: the connection of r is over; how: the way it ended if its call has no reply.
+static __always_inline void closed(__u64 key, struct round *r, __u16 how)
+{
+  __u64 now = bpf_ktime_get_ns();
+  if (r->start && r->replied)
+    emit(r, r->end, 0);
+  else if (r->start && how == END_NONE && r->at - r->start >= ONE_WAY_NS)
+    count_untimed(r, UNTIMED_ONE_WAY);
+  else if (r->start && (how != END_NONE || now - r->start >= FAREWELL_NS))
+    emit(r, now, how);
+  bpf_map_delete_elem(&rounds, &key);
+}
+
+// sent: the app sends on a client connection that is timed; cur: what is known of it (0: its first send), n: its next call.
+// Ends the last call and starts the next.
+static __always_inline int sent(struct pt_regs *ctx, __u64 key, struct round *cur, struct round *n, struct msghdr *msg, __u64 size)
+{
+  struct scratch *s = head_of(msg, size);
+  if (!s)
+    return 0;
+  const __u8 *b = s->b;
+  n->conn       = cur ? cur->conn : 0;
+  n->fp         = fp_of(s, size, key, cur ? cur->fp : 0, &n->conn);
+  n->get        = le32(b) == 0x20544547; // "GET "
+  barrier();
+  const __u8 *p = (const __u8 *)s->p;
+  int tls       = tls_of(s, size);
+  int h2        = tls == TLS_H2 || (!tls && is_h2(b, s->n, p));
+  int open      = cur && cur->start && !cur->replied;
+  if (cur && cur->start && !open) {
+    emit(cur, cur->end, 0);
+    cur->start = 0;
+  }
+  if (h2)
+    return skip(key, n, UNTIMED_H2); // an open call on it is dropped: it was not one call
+  if (cur ? cur->get && b[0] >= 128 && b[1] >= 128 : messages(b, size)) // after a GET: a WebSocket's masked frame
+    return skip(key, n, UNTIMED_MANY);
+  if (!cur && tls == TLS_DATA && (n->dport == 443 || n->dport == 8443))
+    return skip(key, n, UNTIMED_OLD);
+  if (tls == TLS_CTL || unanswered(b, size))
+    return 0;
+  if (open && (n->unheard = cur->unheard + 1) >= UNHEARD) // the app goes on without a reply
+    return skip(key, n, UNTIMED_ONE_WAY);
+  if (tls == TLS_HELLO) {
+    n->conn = s->host;
+    n->fp   = (s->host & 0x7fffffff) | 1;
+  }
+  return begin(ctx, &rounds, key, n, waker_of());
 }
 
 // A futex wake of a hand-off thread by another thread of the same process: unwind the waker,
@@ -371,8 +392,9 @@ struct futex_q___task {
 SEC("kprobe/futex_wake_mark") // kernel 5.16+
 int BPF_KPROBE(wake_enter, void *wake_q, struct futex_q___task *q)
 {
-  __u64 pt = bpf_get_current_pid_tgid();
-  if (pt >> 32 == self_pid) // what is known first, before any read (this fires on every futex wake on the host)
+  __u64 pt  = bpf_get_current_pid_tgid();
+  __u32 pid = cur_pid();
+  if (!pid || pid == self_pid) // what is known first, before any read (this fires on every futex wake on the host)
     return 0;
   struct task_struct *t = BPF_CORE_READ(q, task);
   if (BPF_CORE_READ(t, tgid) != pt >> 32)
@@ -390,10 +412,13 @@ int BPF_KPROBE(wake_enter, void *wake_q, struct futex_q___task *q)
   struct wake *w = bpf_map_lookup_elem(&wakes, &tid);
   if (w && now - w->at < WAKE_NS)
     return 0;
-  struct wake n = {.at = now, .id = next_id(WAKER_BIT | walk_bits(0))};
+  // What it queued is not known here: how deep it is on its stack tells callers apart instead.
+  struct pt_regs *u = (struct pt_regs *)bpf_task_pt_regs(bpf_get_current_task_btf()); // kernel 5.15+
+  __u32 fp          = (PT_REGS_SP_CORE(u) & 0xfff) << 8 | 1;
+  struct wake n     = {.at = now, .id = next_id(WAKER_BIT | walk_bits(0, pid, 0, &fp))};
   if (!n.id)
     return 0;
-  bpf_map_update_elem(&wakes, &tid, &n, BPF_ANY); // a waker not unwound is kept too: its round follows it
+  bpf_map_update_elem(&wakes, &tid, &n, BPF_ANY); // a waker not unwound is kept too: its call follows it
   if (!(n.id & ID_NOSTACK))
     bpf_tail_call(ctx, &progs, 0);
   return 0;
@@ -402,81 +427,57 @@ int BPF_KPROBE(wake_enter, void *wake_q, struct futex_q___task *q)
 SEC("kprobe/tcp_sendmsg")
 int BPF_KPROBE(send_enter, struct sock *sk, struct msghdr *msg, size_t size)
 {
-  __u32 pid = bpf_get_current_pid_tgid() >> 32;
-  if (pid == self_pid)
+  __u32 pid = cur_pid();
+  if (!pid || pid == self_pid)
     return 0;
-  if (is_server(sk)) // the server side of a connection
-    return 0;
-
-  __u64 key        = (__u64)sk;
+  __u64 key         = (__u64)sk;
   struct round *cur = bpf_map_lookup_elem(&rounds, &key);
-  struct round n    = {};
-  if (cur && cur->skip)
+  if (cur ? cur->skip || more(cur) : is_server(sk))
     return 0;
-  int tls = !cur || cur->last ? tls_of(msg, size) : 0;
-  if ((!cur || cur->last) && (tls == TLS_H2 || is_h2(msg, size))) {
-    n.skip = 1; // an open round on it is dropped: it was not one call
-    bpf_map_update_elem(&rounds, &key, &n, BPF_ANY);
+  __u16 port      = cur ? 0 : BPF_CORE_READ(sk, __sk_common.skc_dport);
+  struct round *n = new_round(pid, cur ? cur->dport : bpf_ntohs(port), 0);
+  if (!n)
     return 0;
-  }
-  if (cur && cur->last && tls == TLS_CTL) {
-    // the end of the handshake (the request follows in its own round) or close_notify: not a call
-    emit(cur, cur->last, 0);
-    bpf_map_delete_elem(&rounds, &key);
-    return 0;
-  }
-  if (!cur && to_parca(BPF_CORE_READ(sk, __sk_common.skc_family), BPF_CORE_READ(sk, __sk_common.skc_dport),
-                       __builtin_preserve_access_index(&sk->__sk_common.skc_daddr),
-                       __builtin_preserve_access_index(&sk->__sk_common.skc_v6_daddr))) {
-    n.skip = 1;
-    bpf_map_update_elem(&rounds, &key, &n, BPF_ANY);
-    return 0;
-  }
-  if (!cur) {
-    n.pid   = pid;
-    n.dport = bpf_ntohs(BPF_CORE_READ(sk, __sk_common.skc_dport));
-    return start_round(ctx, key, &n);
-  }
-  if (cur->last) {
-    emit(cur, cur->last, 0);
-    n       = *cur;
-    n.pid   = pid;
-    return start_round(ctx, key, &n);
-  }
-  return 0; // more sends inside the same round
+  if (!cur && to_parca(BPF_CORE_READ(sk, __sk_common.skc_family), port, __builtin_preserve_access_index(&sk->__sk_common.skc_daddr),
+                       __builtin_preserve_access_index(&sk->__sk_common.skc_v6_daddr)))
+    return skip(key, n, SKIP_PARCA);
+  return sent(ctx, key, cur, n, msg, size);
 }
 
-// DNS: a UDP send to port 53 starts a round, timed like a TCP one (A and AAAA sent together are one
-// round, until the last reply). Unconnected sockets (sendto) name the port in msg_name.
+// DNS: a UDP send to port 53. A and AAAA sent together are one call, until the last reply, and so is a query sent again because
+// nothing came. Unconnected sockets (sendto) name the port in msg_name.
 SEC("kprobe/udp_sendmsg")
-int BPF_KPROBE(udp_send_enter, struct sock *sk, struct msghdr *msg)
+int BPF_KPROBE(udp_send_enter, struct sock *sk, struct msghdr *msg, size_t size)
 {
-  __u32 pid = bpf_get_current_pid_tgid() >> 32;
-  if (pid == self_pid)
-    return 0;
   __u16 port = 0;
   void *name = BPF_CORE_READ(msg, msg_name);
   if (name)
     bpf_probe_read_kernel(&port, sizeof(port), name + 2); // sin_port and sin6_port: offset 2
   else
     port = BPF_CORE_READ(sk, __sk_common.skc_dport);
-  if (bpf_ntohs(port) != 53)
+  if (port != bpf_htons(53))
+    return 0;
+  __u32 pid = cur_pid();
+  if (!pid || pid == self_pid)
     return 0;
   __u64 key         = (__u64)sk;
   struct round *cur = bpf_map_lookup_elem(&rounds, &key);
-  struct round n    = {.pid = pid, .dport = 53, .kind = K_UDP};
-  if (!cur)
-    return start_round(ctx, key, &n);
-  if (cur->last) {
-    emit(cur, cur->last, 0);
-    return start_round(ctx, key, &n);
+  if (cur) {
+    if (!cur->replied)
+      return 0; // or udpv6_sendmsg handing a v4-mapped send to udp_sendmsg
+    emit(cur, cur->end, 0);
   }
-  return 0; // the AAAA query after the A, or udpv6_sendmsg handing a v4-mapped send to udp_sendmsg
+  struct scratch *s = head_of(msg, size);
+  struct round *n   = new_round(pid, 53, K_UDP);
+  if (!s || !n)
+    return 0;
+  s->t  = (struct text){.at = 12, .end = s->n, .stop = ANY, .eol = 0, .lines = 1}; // the name, after the header
+  n->fp = text_fp(s->b, &s->t);
+  return begin(ctx, &rounds, key, n, 0);
 }
 
-// TCP connect: from tcp_v4_connect (the app's connect call) until tcp_set_state leaves SYN_SENT.
-// Same struct as a round: last unused. LRU: a connect that fails inside tcp_v4_connect (no route,
-// no free port) never reaches SYN_SENT; its entry is evicted.
+// TCP connect: from tcp_v4_connect (the app's connect call) until the socket leaves SYN_SENT. LRU: one that
+// fails inside tcp_v4_connect (no route, no free port) never gets there; its entry is evicted.
 struct {
   __uint(type, BPF_MAP_TYPE_LRU_HASH);
   __uint(max_entries, 16384);
@@ -487,8 +488,8 @@ struct {
 SEC("kprobe/tcp_v4_connect") // and tcp_v6_connect
 int BPF_KPROBE(connect_enter, struct sock *sk, struct sockaddr *uaddr)
 {
-  __u32 pid = bpf_get_current_pid_tgid() >> 32;
-  if (pid == self_pid)
+  __u32 pid = cur_pid();
+  if (!pid || pid == self_pid)
     return 0;
   __u16 sa[2]; // sockaddr_in and sockaddr_in6: family, port, then the address at 4 or 8
   if (bpf_probe_read_kernel(sa, sizeof(sa), uaddr) || to_parca(sa[0], sa[1], (void *)uaddr + 4, (void *)uaddr + 8))
@@ -497,36 +498,128 @@ int BPF_KPROBE(connect_enter, struct sock *sk, struct sockaddr *uaddr)
   struct round *cur = bpf_map_lookup_elem(&conns, &key);
   if (cur && bpf_ktime_get_ns() - cur->start < 1000000)
     return 0; // tcp_v6_connect passing a v4-mapped address to tcp_v4_connect: one connect
-  struct round n = {.pid = pid, .kind = K_CONNECT};
-  return begin(ctx, &conns, key, &n, 0);
+  struct round *n = new_round(pid, bpf_ntohs(sa[1]), K_CONNECT);
+  if (!n)
+    return 0;
+  n->fp = 1;
+  return begin(ctx, &conns, key, n, 0);
 }
 
-SEC("kprobe/tcp_set_state")
-int BPF_KPROBE(state_enter, struct sock *sk, int state)
+// Every change of a TCP socket's state: a connect that ended, and the end of a connection. A closed socket's memory is
+// reused by new ones, so its entry must go. A call with no reply yet ends here, marked with how the connection did.
+SEC("raw_tp/inet_sock_set_state")
+int BPF_PROG(state_change, struct sock *sk, int old, int state)
 {
-  if (state != TCP_ESTABLISHED && state != TCP_CLOSE)
-    return 0;
-  __u64 key       = (__u64)sk;
-  struct round *c = bpf_map_lookup_elem(&conns, &key);
-  if (!c)
-    return 0;
-  if (BPF_CORE_READ(sk, __sk_common.skc_state) == TCP_SYN_SENT) {
-    __u16 how = 0;
-    if (state == TCP_CLOSE) {
-      int err = BPF_CORE_READ(sk, sk_err); // set before tcp_done; 0 when the app closed it
-      how     = err == 111 ? END_REFUSED : err == 110 ? END_TIMEOUT : err ? END_ERROR : END_NONE;
+  __u64 key = (__u64)sk;
+  __u64 now = bpf_ktime_get_ns();
+  __u16 how = 0;
+  if (old == TCP_SYN_SENT) {
+    struct round *c = bpf_map_lookup_elem(&conns, &key);
+    if (c) {
+      if (state == TCP_CLOSE) {
+        int err = BPF_CORE_READ(sk, sk_err); // set before; 0 when the app closed it
+        how     = err == 111 ? END_REFUSED : err == 110 ? END_TIMEOUT : err ? END_ERROR : END_NONE;
+      }
+      emit(c, now, how);
+      bpf_map_delete_elem(&conns, &key);
     }
-    c->dport = bpf_ntohs(BPF_CORE_READ(sk, __sk_common.skc_dport));
-    emit(c, bpf_ktime_get_ns(), how);
   }
-  bpf_map_delete_elem(&conns, &key);
+  accepted(sk, old);
+  int app = ended_by_app(sk, state);
+  if (app < 0)
+    return 0;
+  struct round *r = bpf_map_lookup_elem(&rounds, &key);
+  if (!r)
+    return 0;
+  if (unread(sk) > 1) // the reply is here; the peer closed before the app read it
+    how = 0;
+  else if (old == TCP_CLOSE_WAIT || (app && state == TCP_CLOSE && old != TCP_ESTABLISHED)) // or after the app's shutdown(SHUT_WR)
+    how = END_CLOSED;
+  else
+    how = app ? END_NONE : END_RESET;
+  closed(key, r, how);
   return 0;
 }
 
-SEC("kprobe/tcp_recvmsg")
-int BPF_KPROBE(recv_enter, struct sock *sk)
+// Fires for each piece that tcp_recvmsg copied to the app, before it returns: no return probe, whose room for
+// threads that sleep inside the call is limited.
+SEC("raw_tp/tcp_rcv_space_adjust")
+int BPF_PROG(recv_piece, struct sock *sk)
 {
-  __u64 key = (__u64)sk;
+  __u64 key       = (__u64)sk;
+  struct round *r = bpf_map_lookup_elem(&rounds, &key);
+  if (r && r->start)
+    got(r, BPF_CORE_READ((struct tcp_sock *)sk, copied_seq));
+  return 0;
+}
+
+SEC("kprobe/skb_consume_udp") // at the end of each UDP receive
+int BPF_KPROBE(udp_recv, struct sock *sk)
+{
+  __u64 key       = (__u64)sk;
+  struct round *r = bpf_map_lookup_elem(&rounds, &key);
+  if (r && r->start)
+    got(r, r->seq + SMALL + 1); // a reply however small
+  return 0;
+}
+
+SEC("kprobe/sk_common_release") // the close of a UDP socket
+int BPF_KPROBE(udp_close, struct sock *sk)
+{
+  __u64 key       = (__u64)sk;
+  struct round *r = bpf_map_lookup_elem(&rounds, &key);
+  if (r)
+    closed(key, r, END_NONE);
+  return 0;
+}
+
+// Unix stream sockets (-unix): a database or other server reached over a socket path (/var/run/postgresql/.s.PGSQL.5432,
+// mysqld.sock, redis.sock) or an abstract name; no port. The client's side only: a socket with no address of its own whose peer has
+// one. The server's accepted socket carries its listener's address; both ends of a socketpair have none. A client that
+// bound its own address (or was autobound by SO_PASSCRED) is not timed. Loaded apart from the programs above (net.go).
+
+// Thread id inside unix_stream_recvmsg -> its socket.
+struct {
+  __uint(type, BPF_MAP_TYPE_LRU_HASH);
+  __uint(max_entries, 16384);
+  __type(key, __u32);
+  __type(value, __u64);
+} rsk SEC(".maps");
+
+// unix_sock is not in the headers: a local view, relocated by CO-RE.
+struct unix_sock___prioby {
+  struct unix_address *addr;
+  struct sock *peer;
+} __attribute__((preserve_access_index));
+
+static __always_inline int unix_client(struct sock *sk)
+{
+  struct unix_sock___prioby *u = (void *)sk;
+  if (BPF_CORE_READ(u, addr))
+    return 0;
+  struct unix_sock___prioby *p = (void *)BPF_CORE_READ(u, peer);
+  return p && BPF_CORE_READ(p, addr);
+}
+
+SEC("kprobe/unix_stream_sendmsg")
+int BPF_KPROBE(unix_send_enter, struct socket *sock, struct msghdr *msg, size_t size)
+{
+  __u32 pid = cur_pid();
+  if (!pid || pid == self_pid)
+    return 0;
+  struct sock *sk   = BPF_CORE_READ(sock, sk);
+  __u64 key         = (__u64)sk;
+  struct round *cur = bpf_map_lookup_elem(&rounds, &key);
+  if (cur ? cur->skip || more(cur) : !sk || !unix_client(sk))
+    return 0;
+  struct round *n = new_round(pid, 0, K_UNIX);
+  return n ? sent(ctx, key, cur, n, msg, size) : 0;
+}
+
+SEC("kprobe/unix_stream_recvmsg")
+int BPF_KPROBE(unix_recv_enter, struct socket *sock)
+{
+  __u64 key = (__u64)BPF_CORE_READ(sock, sk);
   if (!bpf_map_lookup_elem(&rounds, &key))
     return 0;
   __u32 tid = (__u32)bpf_get_current_pid_tgid();
@@ -534,39 +627,27 @@ int BPF_KPROBE(recv_enter, struct sock *sk)
   return 0;
 }
 
-SEC("kretprobe/tcp_recvmsg")
-int BPF_KRETPROBE(recv_exit, int ret) // int: a 64-bit read would not sign-extend -EAGAIN
+SEC("kretprobe/unix_stream_recvmsg")
+int BPF_KRETPROBE(unix_recv_exit, int ret) // int: a 64-bit read would not sign-extend -EAGAIN
 {
   __u32 tid  = (__u32)bpf_get_current_pid_tgid();
-  __u64 *skp = bpf_map_lookup_elem(&rsk, &tid);
-  if (!skp)
+  __u64 *key = bpf_map_lookup_elem(&rsk, &tid);
+  if (!key)
     return 0;
-  __u64 key = *skp;
+  struct round *r = ret > 0 ? bpf_map_lookup_elem(&rounds, key) : 0;
   bpf_map_delete_elem(&rsk, &tid);
-  if (ret <= 0)
-    return 0;
-  struct round *r = bpf_map_lookup_elem(&rounds, &key);
-  if (r)
-    r->last = bpf_ktime_get_ns();
+  if (r && r->start)
+    got(r, r->seq + ret);
   return 0;
 }
 
-// A closed socket's memory is reused by new sockets: close the round and forget it. A round with
-// no reply yet ends here, marked with how the socket ended. Also on sk_common_release (UDP close).
-SEC("kprobe/tcp_close")
-int BPF_KPROBE(close_enter, struct sock *sk)
+SEC("kprobe/unix_release") // the socket's last close
+int BPF_KPROBE(unix_close_enter, struct socket *sock)
 {
+  struct sock *sk = BPF_CORE_READ(sock, sk);
   __u64 key       = (__u64)sk;
-  struct round *r = bpf_map_lookup_elem(&rounds, &key);
-  if (!r)
-    return 0;
-  if (r->last && !r->skip) {
-    emit(r, r->last, 0);
-  } else if (!r->skip) {
-    int st = BPF_CORE_READ(sk, __sk_common.skc_state);
-    __u16 how = r->kind & K_UDP ? END_NONE : st == TCP_CLOSE_WAIT ? END_CLOSED : st == TCP_CLOSE ? END_RESET : END_NONE;
-    emit(r, bpf_ktime_get_ns(), how);
-  }
-  bpf_map_delete_elem(&rounds, &key);
+  struct round *r = sk ? bpf_map_lookup_elem(&rounds, &key) : 0;
+  if (r)
+    closed(key, r, BPF_CORE_READ(sk, sk_shutdown) & 1 ? END_CLOSED : END_NONE); // 1: the peer closed
   return 0;
 }

@@ -2,12 +2,9 @@ package main
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,13 +18,11 @@ import (
 	"github.com/cilium/ebpf/ringbuf"
 
 	"go.opentelemetry.io/ebpf-profiler/reporter/samples"
-	"go.opentelemetry.io/ebpf-profiler/times"
 	"go.opentelemetry.io/ebpf-profiler/tracer"
 )
 
 // Both arches; bpf/vmlinux.h picks the per-arch kernel types (bpf/arm64, bpf/x86).
 //go:generate go tool bpf2go -target amd64,arm64 -cc clang fsync bpf/fsync.bpf.c -- -Ibpf -O2 -g
-//go:generate go tool bpf2go -target amd64,arm64 -cc clang net bpf/net.bpf.c -- -Ibpf -O2 -g
 
 // extProbe is a tracer.Probe whose own kprobes tail-call the profiler's
 // kprobe__external trampoline, so stacks are unwound (and runtime frames named)
@@ -74,7 +69,62 @@ func loadOpts(ref *tracer.CollectTrampolineRef) *ebpf.CollectionOptions {
 
 // inflightMaps: the tables with one entry per thread or socket inside a call (LRU hash maps).
 var inflightMaps = map[string]bool{"fs_start": true, "lk_start": true, "handed": true, "io_start": true, "rsk": true,
-	"rounds": true, "conns": true, "wakes": true, "reqs": true, "firsts": true, "calls": true}
+	"asleep": true, "rounds": true, "conns": true, "wakes": true, "reqs": true, "firsts": true, "calls": true, "shapes": true}
+
+// fit prepares a probe before it loads: which processes it sees (bpf/pid.h), and maps of the right size.
+func fit(spec *ebpf.CollectionSpec) error {
+	sizeMaps(spec)
+	for n, v := range map[string]uint32{"self_pid": uint32(os.Getpid()), "pid_ns": pidNS()} {
+		if err := spec.Variables[n].Set(v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// callHook is a place where a program of net or in runs: at a kernel function's entry, or (raw) at a tracepoint. what: the part that is
+// missing without it; "": nothing works.
+type callHook struct {
+	sym  string
+	prg  *ebpf.Program
+	raw  bool
+	what string
+}
+
+func attachAll(cl []io.Closer, hs []callHook, off func(what string, err error)) ([]io.Closer, error) {
+	for _, h := range hs {
+		var l link.Link
+		var err error
+		if h.raw {
+			l, err = link.AttachRawTracepoint(link.RawTracepointOptions{Name: h.sym, Program: h.prg})
+		} else {
+			l, err = link.Kprobe(h.sym, h.prg, nil)
+		}
+		switch {
+		case err == nil:
+			cl = append(cl, l)
+		case h.what == "":
+			return cl, fmt.Errorf("attach %s: %w", h.sym, err)
+		default:
+			off(h.what, fmt.Errorf("%s: %w", h.sym, err))
+		}
+	}
+	return cl, nil
+}
+
+// attachListen starts the probe that sees servers start, and the listeners map's scans.
+func attachListen(cl []io.Closer, probe string, prg *ebpf.Program, m *ebpf.Map) ([]io.Closer, error) {
+	l, err := link.Kprobe("inet_csk_listen_start", prg, nil)
+	if err != nil {
+		logf("%s: listen probe: %v (servers started later are found within 10 s)", probe, err)
+	} else {
+		cl = append(cl, l)
+	}
+	if err := listeners.add(m, err == nil); err != nil {
+		return cl, fmt.Errorf("listening ports: %w", err)
+	}
+	return cl, nil
+}
 
 // sizeMaps fits a probe's maps to this host before it loads (every loader calls it, so maps shared
 // between collections stay the same size). In-flight tables grow with the CPUs: before kernel 6.16 an
@@ -104,172 +154,6 @@ func inflightEntries(n uint32, cpus int) uint32 {
 func perCPUEntries(n, valueSize uint32, cpus int) uint32 {
 	per := (valueSize + 7) &^ 7 // the kernel rounds each CPU's value up to 8 bytes
 	return min(n, max(4<<20/(per*uint32(max(cpus, 1))), 4096))
-}
-
-// netProbe: outgoing TCP rounds. The stack side reaches the reporter through the
-// tracer; the duration side comes from the ring buffer; onDur gets each duration.
-// handoffThreads: thread names (comm, at most 15 bytes) of client-library writer threads, whose
-// sends are charged to the thread that woke them. DefaultSocketMa: Pipelines.Sockets.Unofficial's
-// shared SocketManager, which StackExchange.Redis (.NET) writes from.
-// shortcut: a fixed list, measured on StackExchange.Redis 2.7.27 only; add a library's writer
-// thread here once tested. A generic rule would charge GIL hand-offs and Go thread wake-ups to
-// unrelated stacks.
-var handoffThreads = []string{"DefaultSocketMa"}
-
-func netProbe(onDur func(id uint64, e netEvent), server string) *extProbe {
-	p := &extProbe{meta: typeMeta("net_wait")}
-	p.attach = func(ref *tracer.CollectTrampolineRef) ([]io.Closer, error) {
-		spec, err := loadNet()
-		if err != nil {
-			return nil, err
-		}
-		if err := spec.Variables["self_pid"].Set(uint32(os.Getpid())); err != nil {
-			return nil, err
-		}
-		if err := spec.Variables["own_gap"].Set(ownGap()); err != nil {
-			return nil, err
-		}
-		sizeMaps(spec)
-		var o netObjects
-		if err := spec.LoadAndAssign(&o, loadOpts(ref)); err != nil {
-			return nil, fmt.Errorf("load net: %w", err)
-		}
-		cl := []io.Closer{&o}
-		ringLost.add(o.Lost)
-		go func() { // the server's addresses can change (a container restarted): again every minute, until unloaded
-			for putDests(o.Parca, server) == nil {
-				time.Sleep(time.Minute)
-			}
-		}()
-		for _, s := range netStreams {
-			if err := s.bind(o.Cfg); err != nil {
-				return cl, fmt.Errorf("net sampling: %w", err)
-			}
-		}
-		if err := ref.InsertInto(o.Progs, 0); err != nil {
-			return cl, err
-		}
-		for _, n := range handoffThreads {
-			var c [16]byte
-			copy(c[:15], n)
-			if err := o.Handoff.Put(c, uint8(1)); err != nil {
-				return cl, fmt.Errorf("hand-off threads: %w", err)
-			}
-		}
-		if l, err := link.Kprobe("futex_wake_mark", o.WakeEnter, nil); err != nil { // kernel 5.16+
-			logf("net: hand-off probe: %v (sends of client-library writer threads are charged to the writer)", err)
-		} else {
-			cl = append(cl, l)
-		}
-		l, err := link.Kprobe("inet_csk_listen_start", o.ListenEnter, nil)
-		if err != nil {
-			logf("net: listen probe: %v (servers started later are found within 10 s)", err)
-		} else {
-			cl = append(cl, l)
-		}
-		if err := listeners.add(o.Listeners, err == nil); err != nil {
-			return cl, fmt.Errorf("listening ports: %w", err)
-		}
-		for _, a := range []struct {
-			sym string
-			ret bool
-			prg *ebpf.Program
-		}{{"tcp_sendmsg", false, o.SendEnter}, {"tcp_recvmsg", false, o.RecvEnter}, {"tcp_recvmsg", true, o.RecvExit}, {"tcp_close", false, o.CloseEnter}} {
-			var l link.Link
-			if a.ret {
-				l, err = kretprobe(a.sym, a.prg)
-			} else {
-				l, err = link.Kprobe(a.sym, a.prg, nil)
-			}
-			if err != nil {
-				return cl, fmt.Errorf("attach %s: %w", a.sym, err)
-			}
-			cl = append(cl, l)
-		}
-		// Optional: without one, prioby runs and that kind is not timed.
-		for _, a := range []struct {
-			sym  string
-			ret  bool
-			prg  *ebpf.Program
-			what string
-		}{
-			{"tcp_v4_connect", false, o.ConnectEnter, "TCP connect"}, {"tcp_v6_connect", false, o.ConnectEnter, "TCP connect over IPv6"},
-			{"tcp_set_state", false, o.StateEnter, "TCP connect"},
-			{"udp_sendmsg", false, o.UdpSendEnter, "DNS"}, {"udpv6_sendmsg", false, o.UdpSendEnter, "DNS over IPv6"},
-			{"udp_recvmsg", false, o.RecvEnter, "DNS"}, {"udp_recvmsg", true, o.RecvExit, "DNS"},
-			{"udpv6_recvmsg", false, o.RecvEnter, "DNS over IPv6"}, {"udpv6_recvmsg", true, o.RecvExit, "DNS over IPv6"},
-			{"sk_common_release", false, o.CloseEnter, "DNS"},
-		} {
-			var l link.Link
-			if a.ret {
-				l, err = kretprobe(a.sym, a.prg)
-			} else {
-				l, err = link.Kprobe(a.sym, a.prg, nil)
-			}
-			if err != nil {
-				logf("net: %s probe: %v (%s not timed)", a.sym, err, a.what)
-				continue
-			}
-			cl = append(cl, l)
-		}
-		if unixRounds {
-			cl = append(cl, attachUnix(&o)...)
-		}
-		rd, err := ringbuf.NewReader(o.Events)
-		if err != nil {
-			return cl, err
-		}
-		cl = append(cl, rd)
-		go readRing(rd, 50*time.Millisecond, "net ringbuf", func(b []byte) {
-			if len(b) < 40 { // struct event: id u64, dur u64, pid u32, dport u16, kind u16, wid u64, start u64
-				return
-			}
-			onDur(binary.LittleEndian.Uint64(b[0:]), netEvent{
-				dur: binary.LittleEndian.Uint64(b[8:]), pid: binary.LittleEndian.Uint32(b[16:]), wid: binary.LittleEndian.Uint64(b[24:]),
-				dport: binary.LittleEndian.Uint16(b[20:]), kind: binary.LittleEndian.Uint16(b[22:]),
-				start: times.KTime(binary.LittleEndian.Uint64(b[32:])).UnixNano(),
-			})
-		})
-		return cl, nil
-	}
-	return p
-}
-
-// parcaDests: the Parca server's addresses and port, as keys of net.bpf.c's parca map (rounds to it
-// are not timed: an SDK's uploads are not the app's waits). nil if its name does not resolve now.
-func parcaDests(server string) []netDest {
-	u, err := url.Parse(server)
-	if err != nil {
-		return nil
-	}
-	port, err := strconv.ParseUint(u.Port(), 10, 16)
-	if err != nil {
-		port = 80
-		if u.Scheme == "https" {
-			port = 443
-		}
-	}
-	ips, _ := net.LookupIP(u.Hostname())
-	var out []netDest
-	for _, ip := range ips {
-		d := netDest{Port: uint16(port)}
-		copy(d.Addr[:], ip.To16()) // IPv4 as ::ffff:a.b.c.d, as the probe reads it
-		out = append(out, d)
-	}
-	return out
-}
-
-// putDests fills m with parcaDests; an error means m is closed.
-func putDests(m *ebpf.Map, server string) error {
-	if m.FD() < 0 { // unloaded (closed): the caller's loop ends even when the name resolves to nothing
-		return errors.New("map closed")
-	}
-	for _, d := range parcaDests(server) {
-		if err := m.Put(d, uint8(1)); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // counterMaps: the lost counters (bpf/sample.h) of the loaded probes, summed over maps and CPUs.
@@ -305,9 +189,13 @@ func (c *counterMaps) sum() (n uint64) {
 	return n
 }
 
+// ringBroken: a ring buffer cannot be read on. Its probe would be silent from then on: the collector ends, to start again.
+var ringBroken = make(chan error, 1)
+
 // readRing hands each record of rd to f (which must not keep it) until rd is closed. It reads what
 // is there, then sleeps for pause: the kernel wakes the reader (an irq_work on the app's CPU) only
-// for the first record after the reader caught up, so most records skip that.
+// for the first record after the reader caught up, so most records skip that. A ring with a record that
+// cannot be (ringBroken) is not read on: nothing after it would be right.
 func readRing(rd *ringbuf.Reader, pause time.Duration, what string, f func([]byte)) {
 	// A deadline in the past: never block, ReadInto says os.ErrDeadlineExceeded once empty. (Not
 	// AvailableBytes: it reads the ring without the lock, and Close unmaps it.)
@@ -322,7 +210,10 @@ func readRing(rd *ringbuf.Reader, pause time.Duration, what string, f func([]byt
 			time.Sleep(pause)
 		default:
 			if !errors.Is(err, ringbuf.ErrClosed) {
-				logf("%s: %v", what, err)
+				select {
+				case ringBroken <- fmt.Errorf("%s: %w", what, err):
+				default: // another one is
+				}
 			}
 			return
 		}
@@ -337,18 +228,26 @@ var listeners listenScan
 type listenScan struct {
 	mu    sync.Mutex
 	once  sync.Once
-	sinks []listenSink
+	sinks []*listenSink
 }
 
 type listenSink struct {
 	put    func(netLkey) error
-	kprobe bool // inet_csk_listen_start attached
+	del    func(netLkey)
+	have   func() []netLkey
+	gone   map[netLkey]bool // in the map, but not found by the last scan
+	kprobe bool             // inet_csk_listen_start attached
 }
 
-// add fills m with the ports listening now, then from every scan until m is closed.
+// add makes m hold the ports listening now, then those of every scan until m is closed.
 func (s *listenScan) add(m *ebpf.Map, kprobe bool) error {
-	k := listenSink{func(k netLkey) error { return m.Put(k, uint8(1)) }, kprobe}
-	if err := k.fill(listening()); err != nil {
+	k := &listenSink{kprobe: kprobe, put: func(k netLkey) error { return m.Put(k, uint8(1)) }, del: func(k netLkey) { _ = m.Delete(k) },
+		have: func() (ks []netLkey) {
+			_ = readMap(m, func(k netLkey, _ []uint8) { ks = append(ks, k) })
+			return ks
+		}}
+	keys, _ := listening()
+	if err := k.fill(keys); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -365,13 +264,29 @@ func (s *listenScan) add(m *ebpf.Map, kprobe bool) error {
 	return nil
 }
 
-func (k listenSink) fill(keys []netLkey) error {
+func (k *listenSink) fill(keys []netLkey) error {
 	for _, key := range keys {
 		if err := k.put(key); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// drop removes the ports that two scans in a row did not find in the namespaces they could read: a client may be given one
+// next. After one scan alone the server may be newer than the scan.
+func (k *listenSink) drop(keys []netLkey, read map[uint32]bool) {
+	was := k.gone
+	k.gone = map[netLkey]bool{}
+	for _, key := range k.have() {
+		switch {
+		case !read[key.Netns] || slices.Contains(keys, key):
+		case was[key]:
+			k.del(key)
+		default:
+			k.gone[key] = true
+		}
+	}
 }
 
 // every: the time to the next scan.
@@ -386,18 +301,20 @@ func (s *listenScan) every() time.Duration {
 	return time.Minute
 }
 
-// feed puts keys into every map and forgets the maps that fail (closed: probe unloaded).
-func (s *listenScan) feed(keys []netLkey) {
+// feed makes every map hold keys, found in the namespaces read, and forgets the maps that fail (closed: probe unloaded).
+func (s *listenScan) feed(keys []netLkey, read map[uint32]bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sinks = slices.DeleteFunc(s.sinks, func(k listenSink) bool { return k.fill(keys) != nil })
+	s.sinks = slices.DeleteFunc(s.sinks, func(k *listenSink) bool { return k.fill(keys) != nil })
+	for _, k := range s.sinks {
+		k.drop(keys, read)
+	}
 }
 
-// listening returns every listening TCP port, per network namespace: the /proc/<pid>/net files of
-// one process in each namespace.
-func listening() []netLkey {
-	var out []netLkey
-	done := map[uint32]bool{}
+// listening returns every listening TCP port, per network namespace, and the namespaces it could read: the
+// /proc/<pid>/net files of one process in each.
+func listening() (out []netLkey, done map[uint32]bool) {
+	done = map[uint32]bool{}
 	dirs, _ := filepath.Glob("/proc/[0-9]*")
 	for _, d := range dirs {
 		l, err := os.Readlink(d + "/ns/net") // net:[4026531840]
@@ -408,15 +325,17 @@ func listening() []netLkey {
 		if err != nil || done[uint32(ns)] {
 			continue
 		}
-		done[uint32(ns)] = true
 		for _, f := range []string{"/net/tcp", "/net/tcp6"} {
-			b, _ := os.ReadFile(d + f)
+			b, err := os.ReadFile(d + f)
+			if err == nil {
+				done[uint32(ns)] = true
+			}
 			for _, port := range listenPorts(string(b)) {
 				out = append(out, netLkey{Netns: uint32(ns), Port: port})
 			}
 		}
 	}
-	return out
+	return out, done
 }
 
 // listenPorts returns the local ports of the sockets in LISTEN state (0A) in a /proc/net/tcp file.

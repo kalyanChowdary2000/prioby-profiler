@@ -1,7 +1,8 @@
 [project]
 name = "prioby"
 version = "1.2.1"
-description = "Prioby SDK for Python: names the coroutine behind asyncpg, psycopg, redis.asyncio, aiohttp, httpx and grpcio waits, and memory, sent to Parca"
+description = "Prioby SDK for Python: which asyncio function waits for each database, Redis, HTTP and gRPC call, how often and how long, sent to Parca"
+readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"  # co_qualname

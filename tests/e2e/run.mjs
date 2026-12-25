@@ -14,12 +14,12 @@ import { dirname, join, resolve } from "node:path"
 const ROOT = resolve(dirname(new URL(import.meta.url).pathname), "../..")
 const KEEP = process.argv.includes("--keep"), SHOTS = process.argv.includes("--shots")
 // Every optional collector flag on (S16): what is not supported on this kernel is skipped by the collector and reported.
-const OPT = { PRIOBY_LOCK: "true", PRIOBY_FILEIO: "true", PRIOBY_RUNQ: "true", PRIOBY_IN: "true", PRIOBY_CHAN: "true", PRIOBY_GC: "true" }
+const OPT = { PRIOBY_LOCK: "true", PRIOBY_FILEIO: "true", PRIOBY_RUNQ: "true", PRIOBY_IN: "true", PRIOBY_CHAN: "true", PRIOBY_GC: "true", PRIOBY_UNIX: "true", PRIOBY_OFF_CPU: "true" }
 const ENV = { ...process.env, PARCA_PORT: "7080", UI_PORT: "7181", NODE_NAME: "e2e-node", PRIOBY_CALLS: "main.scoreOrders", ...OPT }
 const TRY = ["compose", "-p", "prioby-e2e", "-f", "deploy/compose.yml", "-f", "deploy/compose.build.yml", "--profile", "parca"]
 const DEMO = ["compose", "-p", "prioby-e2e-demo", "-f", "deploy/demo/compose.yml", "-f", "tests/e2e/compose.yml"]
 const UI = "http://127.0.0.1:7181", SHOP = "http://127.0.0.1:9180", PARCA = "http://127.0.0.1:7080"
-const NET = "Waits on the database and other services (network)", FSYNC = "Disk flushes (fsync)", ADB = "Async database calls (SDK)", AHTTP = "Async HTTP calls (SDK)"
+const NET = "Waits on the database and other services (network)", FAILED = "Calls that failed (no reply, reset, refused)", DNS = "DNS lookups", FSYNC = "Disk flushes (fsync)", ADB = "Async database calls (SDK)", AHTTP = "Async HTTP calls (SDK)"
 
 const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { cwd: ROOT, env: { ...ENV, ...opts.env }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: opts.timeout ?? 900e3, maxBuffer: 64e6 })
 const docker = (...a) => sh("docker", a)
@@ -76,7 +76,7 @@ const t0 = Date.now()
 
 try {
   // ---------- install ----------
-  stop = !await scenario("S1", "Install: the try-it stack (Parca, agent, collector, UI) starts and turns healthy", async () => {
+  stop = !await scenario("S1", "Install: the try-it stack (Parca, collector, UI) starts and turns healthy", async () => {
     docker(...TRY, "up", "-d", "--build")
     const health = (s) => docker("inspect", "-f", "{{.State.Health.Status}}", docker(...TRY, "ps", "-q", s).trim()).trim()
     await until("prioby healthy", () => health("prioby") === "healthy", 180)
@@ -101,8 +101,6 @@ try {
       const a = (await json(`${UI}/api/apps?since=15m`)).apps.find((x) => x.container === "demo-shop" && x.version === "1.0")
       return a?.netCalls > 0 && a?.fsyncCalls > 0 && a
     }, 180)
-    // Parca names Go frames once the agent has uploaded the binary's debug info: until then CPU shows addresses
-    await until("demo-shop's CPU named by function", async () => (await json(`${UI}/api/app?since=15m&container=demo-shop&version=1.0&match=${enc("^main\\.")}`)).cpu.some((r) => r.fn === "main.scoreOrders"), 180)
     await sleep(75) // let the load run
     docker(...DEMO, "stop", "load", "load-node")
     await sleep(25) // the collector writes every 10 s, the SDK every 10 s: let the last windows arrive
@@ -113,14 +111,15 @@ try {
   await scenario("S4", "Database and network waits: named per function, time per call matches the app's own timing", async () => {
     v1 = await json(`${UI}/api/app?since=15m&container=demo-shop&version=1.0&match=${encodeURIComponent("^main\\.")}`)
     const st = await shopStats(), out = {}
-    // Go's HTTP client waits on its own goroutine, so the shipping call is timed (port 8080) but not tied to
-    // main.getShippingQuote (docs/support.md); the database call is.
-    for (const [fn, key] of [["main.listProducts", "listProducts"]]) {
+    // Go's HTTP client writes on its own goroutine: the shipping call is tied to main.getShippingQuote on Linux 6.6 and newer only
+    const goCalls = Number(host.kernel.split(".")[0]) + Number(host.kernel.split(".")[1]) / 100 >= 6.06
+    for (const [fn, key] of [["main.listProducts", "listProducts"], ...(goCalls ? [["main.getShippingQuote", "getShippingQuote"]] : [])]) {
       const r = row(v1.waits[NET], fn)
       check(r, `${fn} missing from the network waits: ${v1.waits[NET].map((x) => x.fn)}`)
       const app = st[key].totalMs / st[key].calls
       out[fn] = { prioby: ms(r.a.nsPerCall), app: +app.toFixed(2), calls: r.a.calls, appCalls: st[key].calls }
       check(near(r.a.nsPerCall / 1e6, app, 0.15), `${fn}: ${ms(r.a.nsPerCall)} ms per call, the app measured ${app.toFixed(2)} ms (more than 15% apart)`)
+      check(near(r.a.calls, st[key].calls, 0.05), `${fn}: ${r.a.calls} calls, the app made ${st[key].calls} (more than 5% apart)`)
     }
     const ports = (await series('prioby_net:calls:count:calls:count:delta{container="demo-shop"}', ["dport"])).map((s) => s.labels.dport)
     check(ports.includes("5432") && ports.includes("8080"), `destination ports ${ports}: want 5432 (Postgres) and 8080 (shipping)`)
@@ -136,7 +135,7 @@ try {
     return { fsyncs: r.a.calls, appCalls: app.calls, msPerFsync: ms(r.a.nsPerCall), appMsPerCall: +(app.totalMs / app.calls).toFixed(2) }
   })
 
-  await scenario("S6", "Labels: container, version and node on the collector's and the agent's data", async () => {
+  await scenario("S6", "Labels: container, version and node on the waits and on the CPU samples", async () => {
     const out = {}
     for (const t of ["prioby_fsync:calls:count:calls:count:delta", "parca_agent:samples:count:cpu:nanoseconds:delta"]) {
       const sets = (await series(`${t}{container="demo-shop"}`, ["container", "version", "node"])).map((s) => s.labels)
@@ -146,7 +145,7 @@ try {
     return out
   })
 
-  await scenario("S7", "CPU per function from the stock agent; calls counted exactly with -calls", async () => {
+  await scenario("S7", "CPU per function; calls counted exactly with -calls", async () => {
     const st = await shopStats(), r = row(v1.cpu, "main.scoreOrders")
     check(r && r.a.share > 0, `main.scoreOrders missing from CPU: ${v1.cpu.map((x) => x.fn)}`)
     if (!r.a.calls) return { skip: "no call counts: this kernel has no uprobe_multi (Linux 6.6+), so -calls is off", share: r.a.share }
@@ -173,11 +172,11 @@ try {
     return { ...out, memory: Object.keys(a.memory) }
   })
 
-  await scenario("S16", "Optional probes (-lock, -fileio, -runq, -in, -chan, -gc): each loads or is skipped with a reason; incoming requests per route match the app", async () => {
+  await scenario("S16", "Optional probes (-lock, -fileio, -runq, -in, -chan, -gc, -unix, -off-cpu): each loads or is skipped with a reason; incoming requests per route match the app", async () => {
     const logs = docker(...TRY, "logs", "prioby")
     const attached = [...logs.matchAll(/probe (\w+) attached/g)].map((m) => m[1]), skipped = [...logs.matchAll(/^.*skipped: .*$/gm)].map((m) => m[0])
     // -fileio and -in need nothing past 5.10 and -lock 5.15 (the host's -check lines): they must load
-    for (const p of ["lock_wait", "fileio_wait", "request_time"]) check(attached.includes(p), `probe ${p} not attached: ${skipped.join("; ") || logs.slice(-2000)}`)
+    for (const p of ["lock_wait", "fileio_wait", "request_time", "offcpu_wait"]) check(attached.includes(p), `probe ${p} not attached: ${skipped.join("; ") || logs.slice(-2000)}`)
     const st = await shopStats(), sel = '{container="demo-shop",version="1.0"}'
     const routes = Object.fromEntries((await series(`prioby_in:requests:count:requests:count:delta${sel}`, ["route"])).map((s) => [s.labels.route, s.total]))
     for (const r of ["GET /db", "GET /net", "POST /disk", "GET /cpu"]) check(routes[r] > 0, `route ${r} missing from prioby_in: ${JSON.stringify(routes)}`)
@@ -186,16 +185,41 @@ try {
     check(writes > 0, "no file writes in prioby_fileio: POST /disk writes a receipt file")
     // lock, run-queue, channel and GC waits depend on the kernel and the load: counted, not required
     const seen = {}
-    for (const [k, t] of [["lock", "prioby_lock"], ["runq", "prioby_runq"], ["chan", "prioby_chan"], ["gc", "prioby_gc"]]) {
+    for (const [k, t] of [["lock", "prioby_lock"], ["runq", "prioby_runq"], ["chan", "prioby_chan"], ["gc", "prioby_gc"], ["offCpu", "prioby_offcpu"]]) {
       const c = t === "prioby_gc" ? "pauses:count:pauses:count" : "calls:count:calls:count"
       seen[k] = (await series(`${t}:${c}:delta${sel}`).catch(() => [])).reduce((n, s) => n + s.total, 0)
     }
     return { attached, skipped, routes, dbRequests: routes["GET /db"], appDbCalls: st.listProducts.calls, fileWrites: writes, seen }
   })
 
-  // ---------- build 2.0: scoreOrders does twice the work ----------
+  await scenario("S17", "Accuracy: a program's own count and clock against the UI, for each way of waiting, next to a busy neighbour", async () => {
+    const did = {}, says = {}, out = {}
+    for (const c of ["e2e-truth", "e2e-truth-busy"]) {
+      const d = JSON.parse(await until(`${c}'s own numbers`, () => docker("logs", c).trim()))
+      const a = await json(`${UI}/api/app?since=15m&container=${c}&match=${enc(`^(${Object.keys(d).join("|")})$`)}`)
+      Object.assign(did, d)
+      for (const fn in d) says[fn] = (title) => row(a.waits[title] ?? [], fn)?.a ?? { calls: 0, ns: 0 }
+    }
+    const hold = (what, [calls, seconds], got) => {
+      out[what] = `${got.calls} calls ${ms(got.ns / got.calls)} ms, itself ${calls} calls ${(1e3 * seconds / calls).toFixed(2)} ms`
+      check(Math.abs(got.calls - calls) <= Math.max(2, 0.03 * calls), `${what}: ${out[what]}`)
+      check(Math.abs(got.ns / got.calls / 1e6 - 1e3 * seconds / calls) <= Math.max(5, 0.1 * 1e3 * seconds / calls), `${what}: ${out[what]}`)
+    }
+    for (const fn of ["often", "seldom", "uploads", "in_pieces", "then_idle", "over_tls", "events", "hurries"]) hold(fn, did[fn], says[fn](NET))
+    for (const fn of ["gives_up", "is_refused"]) hold(fn, did[fn], says[fn](FAILED))
+    // The same request from two functions: the sum is exact, each one's share comes from sampled stacks.
+    const [x, y] = ["three_of_four", "one_of_four"].map((fn) => says[fn](NET))
+    hold("the same request from two functions", did.three_of_four.map((v, i) => v + did.one_of_four[i]), { calls: x.calls + y.calls, ns: x.ns + y.ns })
+    out.share = +(x.calls / (x.calls + y.calls)).toFixed(2)
+    check(Math.abs(out.share - 0.75) < 0.2, `three_of_four made 75% of these requests, Prioby says ${100 * out.share}%`)
+    const looked = Object.keys(did).reduce((n, fn) => n + says[fn](DNS).calls, 0)
+    check(looked >= 0.97 * did.looks_up[0], `${looked} DNS lookups, looks_up alone made ${did.looks_up[0]}`)
+    return { ...out, dns: looked }
+  })
+
+  // ---------- build 2.0: scoreOrders does five times the work (twice is too few CPU samples in 75 s of load) ----------
   stop ||= !await scenario("S9", "Compare two builds in the UI: the gate names the function that got slower; an unchanged database call stays within 20%", async () => {
-    sh("docker", [...DEMO, "up", "-d", "shop"], { env: { SHOP_VERSION: "2.0", SHOP_CPU_ITERS: "2000000" } })
+    sh("docker", [...DEMO, "up", "-d", "shop"], { env: { SHOP_VERSION: "2.0", SHOP_CPU_ITERS: "5000000" } })
     await until("shop 2.0 answering", () => shopStats())
     docker(...DEMO, "start", "load")
     await until("demo-shop 2.0 in the UI", async () => (await json(`${UI}/api/apps?since=15m`)).apps.some((x) => x.container === "demo-shop" && x.version === "2.0" && x.netCalls > 0), 180)
@@ -218,8 +242,8 @@ try {
     check(code === 1, `compare.mjs exited ${code}, want 1`)
     const cli = JSON.parse(readFileSync(join(dir, readdirSync(dir).find((f) => f.endsWith(".json"))), "utf8"))
     const ui = await json(`${UI}/api/compare?since=1h&container=demo-shop&a=1.0&b=2.0&failOver=20&match=${encodeURIComponent("^main\\.")}`)
-    // waits come from the collector and stopped with the load: equal. CPU: the agent keeps sampling the idle app
-    // between the two queries, so its totals may differ by a few samples; per call within 2%, same gate.
+    // the waits stopped with the load: equal. CPU: the idle app still gets a sample now and then, also between the two
+    // queries; per call within 2%, same gate.
     check(JSON.stringify(cli.waits) === JSON.stringify(ui.waits), `waits differ:\nCLI ${JSON.stringify(cli.waits)}\nUI  ${JSON.stringify(ui.waits)}`)
     check(JSON.stringify(cli.regressions.map((r) => r.split(":")[0])) === JSON.stringify(ui.regressions.map((r) => r.split(":")[0])), `gate differs: CLI ${cli.regressions} / UI ${ui.regressions}`)
     for (const r of cli.cpu) {
@@ -327,12 +351,17 @@ const UI = "http://ui:7171", missing = [], errors = [], pages = {}
 const b = await chromium.launch()
 const pg = await b.newPage({ viewport: { width: 1400, height: 1000 } })
 pg.on("pageerror", (e) => errors.push(e.message))
-pg.on("console", (m) => { if (m.type() === "error") errors.push(m.text()) })
-async function page(name, hash, want) {
+pg.on("console", (m) => { if (m.type() === "error") errors.push(m.text() + " " + m.location().url) })
+// the last 15 minutes: the whole test fits, so the charts show its load rather than an empty hour
+await pg.addInitScript(() => { if (location.protocol === "http:") localStorage.setItem("prioby.since", "15m") }) // about:blank has no storage
+const ready = () => pg.waitForFunction(() => document.querySelector("#main") && !document.querySelector("#main[aria-busy], #main .loading"), null, { timeout: 120000 })
+async function open(hash) { // from nothing: the page before stays on screen until the next one is ready
+  await pg.goto("about:blank")
   await pg.goto(UI + "/" + hash)
-  // the last 15 minutes: the whole test fits, so the charts show its load rather than an empty hour
-  if (await pg.locator("#since").inputValue() !== "15m") await pg.selectOption("#since", "15m")
-  await pg.waitForFunction(() => document.querySelector("#main") && !document.querySelector("#main .loading"), null, { timeout: 120000 })
+  await ready()
+}
+async function page(name, hash, want) {
+  await open(hash)
   const text = await pg.locator("#main").innerText()
   for (const w of want) if (!text.includes(w)) missing.push(name + ": " + w)
   pages[name] = text.length
@@ -343,34 +372,31 @@ const NETQ = encodeURIComponent('prioby_net:net_wait:nanoseconds:calls:count:del
 await page("apps", "#/apps", ["demo-shop", "2.0", "e2e-shop-node"])
 // not main.getShippingQuote: it mostly waits, so a short run may give it no CPU sample, and Go's HTTP wait is not tied to it (S4)
 await page("app", APP, ["main.listProducts", "main.saveReceiptSync", "main.scoreOrders"])
-await page("compare", "#/compare?container=demo-shop&a=1.0&b=2.0&failOver=20&match=%5Emain%5C.", ["Gate: fail", "main.scoreOrders", "Where the shares moved"])
+await page("compare", "#/compare?container=demo-shop&a=1.0&b=2.0&failOver=20&match=%5Emain%5C.", ["2.0 is slower than 1.0", "main.scoreOrders", "Next:"])
 await page("sdk", "#/sdk", ["e2e-shop-node", "inuse_space"])
-await page("hosts", "#/hosts", ["e2e-node", "Last write to Parca"])
+await page("fn", "#/fn?container=demo-shop&version=2.0&fn=main.listProducts", ["What its time is spent on", "How long one call takes", "Called from"])
+await page("hosts", "#/hosts", ["Collector on e2e-node", "samples the CPU", "last write"])
 await page("explore", "#/explore?query=" + NETQ, ["Flame graph", "prioby_net:net_wait"])
 const clicks = {}, want = (name, ok) => { clicks[name] = ok; if (!ok) missing.push(name) }
 const boxes = (sel) => pg.waitForFunction((s) => document.querySelectorAll(s + " .fg-n").length > 5, sel, { timeout: 60000 }).then(() => true, () => false)
-// Compare: the diff flame graph of build A and B
-await pg.goto(UI + "/#/compare?container=demo-shop&a=1.0&b=2.0&failOver=20&match=%5Emain%5C.")
-want("compare: diff flame graph", await boxes("#diff"))
-await pg.screenshot({ path: "ui-compare.png", fullPage: true })
 // Explore: click main.listProducts in the flame graph, its panel names the database call under it
-await pg.goto(UI + "/#/explore?query=" + NETQ)
+await open("#/explore?query=" + NETQ)
 want("explore: flame graph", await boxes("#fg"))
 await pg.locator("#fg .fg-n", { hasText: "main.listProducts" }).first().click()
 want("explore: panel of the clicked function", await pg.waitForFunction(() => document.querySelector("#fpanel")?.innerText.includes("database/sql"), null, { timeout: 60000 }).then(() => true, () => false))
 await pg.locator("#fg .fg-bar input").fill("database/sql")
+await pg.evaluate(() => scrollTo(0, 0)) // the header sticks to the top of the view
 await pg.screenshot({ path: "ui-explore.png", fullPage: true })
-// One app: a function's panel (charts, callers, callees) and a flame graph that opens on click
-await pg.goto(UI + "/" + APP)
-await pg.waitForFunction(() => !document.querySelector("#main .loading"), null, { timeout: 120000 })
+// One app: a function's trace (where its time went, its steps, charts) and a flame graph that opens on click
+await open(APP)
 await pg.locator("button.fnbtn", { hasText: "main.listProducts" }).first().click()
-want("app: function panel", await pg.waitForFunction(() => [...document.querySelectorAll(".panel")].some((p) => p.innerText.includes("Called from") && p.querySelectorAll("svg.chart").length), null, { timeout: 60000 }).then(() => true, () => false))
+want("app: function panel", await pg.waitForFunction(() => [...document.querySelectorAll(".panel")].some((p) => p.textContent.includes("Its steps") && p.querySelectorAll("svg.chart").length), null, { timeout: 60000 }).then(() => true, () => false))
 await pg.screenshot({ path: "ui-function.png", fullPage: false, clip: await pg.locator(".panel").first().boundingBox().then((b) => ({ x: 0, y: Math.max(0, b.y - 80), width: 1400, height: Math.min(b.height + 120, 1000) })) })
 await pg.locator("details.flame summary").first().click()
 want("app: flame graph opens", await boxes("details.flame[open]"))
 // no link leaves the page (to Parca's own page or anywhere else); container names may contain "parca", so look at hrefs
 for (const h of ["#/apps", APP, "#/explore", "#/hosts"]) {
-  await pg.goto(UI + "/" + h); await pg.waitForTimeout(1500)
+  await open(h)
   const out = await pg.locator("a[href^='http'], a[href^='//']").evaluateAll((as) => as.map((a) => a.href))
   if (out.length) missing.push(h + ": links out of the page: " + out.join(" "))
 }

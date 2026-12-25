@@ -4,16 +4,17 @@ import (
 	"debug/elf"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
-	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 
 	"go.opentelemetry.io/ebpf-profiler/libpf"
@@ -35,21 +36,34 @@ type callCounter struct {
 	names []string
 	objs  callsObjects
 	links map[string]link.Link // by fileID: one link per real file
-	seen  map[string]bool      // files already searched (fileID)
+	seen  map[string]time.Time // files already searched (fileID): the last scan that found a process running it
 	last  map[callKey]uint64   // map value at the previous flush
 	agg   *agg
-	found []bool // per name: seen in some executable
-	told  bool   // names never found were reported once
+	found []atomic.Bool // per name: seen in some executable
+	told  bool          // names never found were reported once
+}
+
+// missing: the names that no program seen so far has.
+func (c *callCounter) missing() (out []string) {
+	if c == nil {
+		return nil
+	}
+	for i := range c.found {
+		if !c.found[i].Load() {
+			out = append(out, c.names[i])
+		}
+	}
+	return out
 }
 
 func newCallCounter(names []string) (*callCounter, error) {
-	c := &callCounter{names: names, links: map[string]link.Link{}, seen: map[string]bool{}, last: map[callKey]uint64{}, agg: newAgg("prioby_calls", "calls", "count"), found: make([]bool, len(names))}
+	c := &callCounter{names: names, links: map[string]link.Link{}, seen: map[string]time.Time{}, last: map[callKey]uint64{}, agg: newAgg("prioby_calls", "calls", "count"), found: make([]atomic.Bool, len(names))}
+	c.agg.count = "" // the value is the count
 	spec, err := loadCalls()
 	if err != nil {
 		return nil, fmt.Errorf("load calls: %w", err)
 	}
-	sizeMaps(spec)
-	if err := spec.LoadAndAssign(&c.objs, nil); err != nil {
+	if err := errors.Join(fit(spec), spec.LoadAndAssign(&c.objs, nil)); err != nil {
 		return nil, fmt.Errorf("load calls: %w", err)
 	}
 	return c, nil
@@ -75,16 +89,43 @@ func fileID(pid string) string {
 	if syscall.Stat("/proc/"+pid+"/exe", &st) != nil { // kernel thread or gone
 		return ""
 	}
+	return statID(&st)
+}
+
+func statID(st *syscall.Stat_t) string {
 	return fmt.Sprintf("ino %d size %d mtime %d", st.Ino, st.Size, st.Mtim.Nano())
 }
 
-// scan attaches to files not searched yet and detaches from files no process runs any more.
+// openExe opens the file that process pid runs, for reading and probing by fdPath: everything then sees one file,
+// also when the process ends. os.ErrNotExist: the process has ended, or runs another file than id (its fileID a
+// moment ago): the next scan looks again. Probing the wrong file under id would count its calls twice.
+func openExe(pid, id string) (*os.File, error) {
+	f, err := os.Open("/proc/" + pid + "/exe")
+	if err != nil {
+		return nil, err
+	}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(int(f.Fd()), &st); err != nil || statID(&st) != id {
+		f.Close()
+		return nil, errors.Join(err, os.ErrNotExist)
+	}
+	return f, nil
+}
+
+func fdPath(f *os.File) string { return fmt.Sprintf("/proc/self/fd/%d", f.Fd()) }
+
+// exeName names a process's executable in the log: its path in its container, and the process.
+func exeName(pid string) string {
+	path, _ := os.Readlink("/proc/" + pid + "/exe")
+	return fmt.Sprintf("%s (pid %s)", path, pid)
+}
+
+// scan attaches to files not searched yet and detaches from files no process has run for 10 minutes.
 // Uprobes sit on the file, so one link counts every process that runs it, now and later.
 func (c *callCounter) scan() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	self := strconv.Itoa(os.Getpid())
-	live := map[string]bool{}
+	self, now := strconv.Itoa(os.Getpid()), time.Now()
 	dirs, _ := filepath.Glob("/proc/[0-9]*")
 	for _, d := range dirs {
 		pid := filepath.Base(d)
@@ -95,78 +136,91 @@ func (c *callCounter) scan() {
 		if id == "" {
 			continue
 		}
-		live[id] = true
-		if c.seen[id] {
-			continue
+		if _, done := c.seen[id]; !done {
+			f, err := openExe(pid, id)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err == nil {
+				err = c.attach(f, id, exeName(pid))
+				f.Close()
+			}
+			if err != nil {
+				logf("calls: %s: %v", exeName(pid), err)
+			}
 		}
-		c.seen[id] = true
-		exe := d + "/exe"
-		syms := matchSymbols(exe, c.names)
-		if len(syms) == 0 {
-			continue
-		}
-		ex, err := link.OpenExecutable(exe)
-		if err != nil {
-			logf("calls: open %s: %v", exe, err)
-			continue
-		}
-		var names []string
-		var cookies []uint64
-		for sym, i := range syms {
-			names = append(names, sym)
-			cookies = append(cookies, uint64(i))
-		}
-		l, err := ex.UprobeMulti(names, c.objs.CallEnter, &link.UprobeMultiOptions{Cookies: cookies})
-		if err != nil {
-			logf("calls: attach %v in %s: %v", names, exe, err)
-			continue
-		}
-		c.links[id] = l
-		for _, i := range syms {
-			c.found[i] = true
-		}
-		logf("calls: counting %v in %s (file %s)", names, exe, id)
+		c.seen[id] = now
 	}
 	if !c.told {
 		c.told = true
-		for i, ok := range c.found {
-			if !ok {
-				logf("calls: no running program has a function %q yet; counting starts when one does (use the name Parca shows; small functions may be inlined and have no symbol)", c.names[i])
-			}
+		for _, n := range c.missing() {
+			logf("calls: no running program has a function %q yet; counting starts when one does (use the name Parca shows; small functions may be inlined and have no symbol)", n)
 		}
 	}
-	for id, l := range c.links {
-		if !live[id] {
-			_ = l.Close()
-			delete(c.links, id)
+	for id, t := range c.seen {
+		if now.Sub(t) > exeKept {
+			if l := c.links[id]; l != nil {
+				_ = l.Close()
+				delete(c.links, id)
+				logf("calls: detached from file %s (no process runs it)", id)
+			}
 			delete(c.seen, id) // search it again if a process runs it later
-			logf("calls: detached from file %s (no process runs it)", id)
 		}
 	}
 }
 
+// exeKept: how long an executable that no process runs stays probed. A program that starts again is counted from its
+// first call, not from the next scan.
+const exeKept = 10 * time.Minute
+
+// attach probes the named functions in one executable, if it has any.
+func (c *callCounter) attach(f *os.File, id, name string) error {
+	syms, err := matchSymbols(f, c.names)
+	if err != nil || len(syms) == 0 {
+		return err
+	}
+	ex, err := link.OpenExecutable(fdPath(f))
+	if err != nil {
+		return err
+	}
+	var names []string
+	var cookies []uint64
+	for sym, i := range syms {
+		names = append(names, sym)
+		cookies = append(cookies, uint64(i))
+	}
+	l, err := ex.UprobeMulti(names, c.objs.CallEnter, &link.UprobeMultiOptions{Cookies: cookies})
+	if err != nil {
+		return fmt.Errorf("attach %v: %w", names, err)
+	}
+	c.links[id] = l
+	for _, i := range syms {
+		c.found[i].Store(true)
+	}
+	logf("calls: counting %v in %s (file %s)", names, name, id)
+	return nil
+}
+
 // flush adds the calls since the last flush to the aggregate and returns its profiles.
 func (c *callCounter) flush(start time.Time, dur time.Duration) []series {
+	gone := exited(c.last, func(k callKey) uint32 { return k.PID })
 	now := map[callKey]uint64{}
-	var k callKey
-	var per []uint64
-	it := c.objs.Calls.Iterate()
-	for it.Next(&k, &per) {
-		var n uint64
+	err := readMap(c.objs.Calls, func(k callKey, per []uint64) {
 		for _, v := range per {
-			n += v
+			now[k] += v
 		}
-		now[k] = n
-	}
-	if err := it.Err(); err != nil && !errors.Is(err, ebpf.ErrIterationAborted) {
+	})
+	if err != nil { // the counts only grow: the next flush adds this window's too
 		logf("calls: read map: %v", err)
+		return nil
 	}
 	for k, d := range callDeltas(c.last, now) {
 		if int(k.Fn) < len(c.names) {
-			c.agg.add(procs.key(k.PID), []frame{{Fn: c.names[k.Fn]}}, int64(d))
+			c.agg.add(procs.key(k.PID), []frame{marker(c.names[k.Fn])}, int64(d))
 		}
 	}
-	c.last = now // keys gone from the map (evicted, or the process exited) are dropped here
+	c.last = now // keys gone from the map (evicted) are dropped here
+	dropKeys(c.objs.Calls, c.last, gone)
 	return c.agg.flush(start, dur)
 }
 
@@ -186,22 +240,34 @@ func callDeltas(last, now map[callKey]uint64) map[callKey]uint64 {
 	return out
 }
 
-// procs keeps procKey per PID from a process's first event not unwound until the flush after it exits, so a
+// procs keeps procKey per PID from a process's first event until the flush after it exits, so a
 // process that exits before the flush keeps its comm and container labels.
 var procs = &procCache{m: map[uint32]seriesKey{}}
 
 type procCache struct {
-	mu sync.Mutex
-	m  map[uint32]seriesKey
+	mu  sync.Mutex
+	m   map[uint32]seriesKey
+	see func(container string) // gets the container of each new process; nil: nobody asks
 }
 
 // warm reads /proc for pid once, while the process is still there.
 func (c *procCache) warm(pid uint32) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, ok := c.m[pid]; !ok {
-		c.m[pid] = procKey(pid)
+	k, ok := c.m[pid]
+	if !ok {
+		k = procKey(pid)
+		c.m[pid] = k
 	}
+	c.mu.Unlock()
+	if !ok && c.see != nil {
+		c.see(k.Container)
+	}
+}
+
+// of is the procKey of pid, read once and kept (warm).
+func (c *procCache) of(pid uint32) seriesKey {
+	c.warm(pid)
+	return c.key(pid)
 }
 
 // key is the cached procKey of pid, else read now.
@@ -228,12 +294,38 @@ func (c *procCache) forget() {
 	}
 }
 
+// procGone: no process has this PID now.
+func procGone(pid uint32) bool {
+	_, err := os.Stat(fmt.Sprintf("/proc/%d", pid))
+	return errors.Is(err, os.ErrNotExist)
+}
+
 // procKey: the series of a process counted in a map, without a trace from the tracer.
 func procKey(pid uint32) seriesKey {
 	comm, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
-	meta := process.New(libpf.PID(pid), libpf.PID(pid)).GetProcessMeta(nil)
-	return seriesKey{Comm: strings.TrimSpace(string(comm)), Container: meta.ContainerID.String(), PID: int64(pid)}
+	k := seriesKey{Comm: strings.TrimSpace(string(comm)), PID: int64(pid)}
+	k.Container = process.New(libpf.PID(pid), libpf.PID(pid)).GetProcessMeta(nil).ContainerID.String()
+	if k.Container == "" {
+		cgroup, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+		k.Container = unitOf(string(cgroup))
+	}
+	return k
 }
+
+// unitOf is what stands for the container of a process outside one, from its /proc/<pid>/cgroup: its systemd service
+// (shop.service), or what a user started by hand (user-1000.slice). "": systemd itself and the kernel's threads.
+func unitOf(cgroup string) string {
+	unit := ""
+	for el := range strings.FieldsFuncSeq(cgroup, func(r rune) bool { return r == '/' || r == '\n' }) {
+		if strings.HasSuffix(el, ".service") && !strings.HasPrefix(el, "user@") || unit == "" && strings.HasPrefix(el, "user-") && strings.HasSuffix(el, ".slice") {
+			unit = el
+		}
+	}
+	return unit
+}
+
+// isUnit: id is unitOf's, not a container's.
+func isUnit(id string) bool { return strings.Contains(id, ".") }
 
 var (
 	rustHash   = regexp.MustCompile(`17h[0-9a-f]{16}E$`) // legacy mangling: _ZN <path> 17h<hash> E
@@ -267,14 +359,13 @@ func endsWithIdent(s, name string) bool {
 	return b != "" && (b[len(b)-1] < '0' || b[len(b)-1] > '9')
 }
 
-// matchSymbols returns the ELF function symbols in exe that match names, with the
+// matchSymbols returns the ELF function symbols in an executable that match names, with the
 // index of the name each one matches (first symbol per name).
-func matchSymbols(exe string, names []string) map[string]int {
-	f, err := elf.Open(exe)
+func matchSymbols(r io.ReaderAt, names []string) (map[string]int, error) {
+	f, err := elf.NewFile(r)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	defer f.Close()
 	syms, _ := f.Symbols()
 	dyn, _ := f.DynamicSymbols()
 	out := map[string]int{}
@@ -290,5 +381,5 @@ func matchSymbols(exe string, names []string) map[string]int {
 			}
 		}
 	}
-	return out
+	return out, nil
 }

@@ -4,14 +4,21 @@ import (
 	"bytes"
 	"debug/elf"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"reflect"
 	"runtime"
+	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
 )
 
 func TestListenPorts(t *testing.T) {
@@ -24,23 +31,38 @@ func TestListenPorts(t *testing.T) {
 	}
 }
 
-// TestListenScan: one scan feeds every map, a closed map is forgotten, and the scan slows to once a
-// minute only while every probe has the listen kprobe.
+// TestListenScan: one scan feeds every map, a closed map is forgotten, a port two scans did not find is dropped, and the
+// scan slows to once a minute only while every probe has the listen kprobe.
 func TestListenScan(t *testing.T) {
 	var got []netLkey
-	ok := listenSink{put: func(k netLkey) error { got = append(got, k); return nil }, kprobe: true}
-	closed := listenSink{put: func(netLkey) error { return os.ErrClosed }}
-	s := listenScan{sinks: []listenSink{ok, closed}}
+	ok := &listenSink{put: func(k netLkey) error {
+		if !slices.Contains(got, k) {
+			got = append(got, k)
+		}
+		return nil
+	}, del: func(k netLkey) { got = slices.DeleteFunc(got, func(x netLkey) bool { return x == k }) }, have: func() []netLkey { return slices.Clone(got) }, kprobe: true}
+	closed := &listenSink{put: func(netLkey) error { return os.ErrClosed }}
+	s := listenScan{sinks: []*listenSink{ok, closed}}
 	if s.every() != 10*time.Second {
 		t.Fatalf("every = %v, want 10s while a probe lacks the listen kprobe", s.every())
 	}
 	keys := []netLkey{{Netns: 1, Port: 80}, {Netns: 2, Port: 80}}
-	s.feed(keys)
+	read := map[uint32]bool{1: true, 2: true}
+	s.feed(keys, read)
 	if !reflect.DeepEqual(got, keys) || len(s.sinks) != 1 {
 		t.Fatalf("got %v, %d maps; want %v, the closed map forgotten", got, len(s.sinks), keys)
 	}
 	if s.every() != time.Minute {
 		t.Fatalf("every = %v, want 1m", s.every())
+	}
+	started := netLkey{Netns: 1, Port: 81} // listen_enter put it there; the scan was a moment earlier
+	hidden := netLkey{Netns: 3, Port: 22}  // in a namespace no scan can read
+	got = append(got, started, hidden)
+	for i, want := range [][]netLkey{{keys[0], keys[1], started, hidden}, {keys[0], keys[1], started, hidden}, {keys[0], started, hidden}} {
+		s.feed([][]netLkey{keys, {keys[0], started}, {keys[0], started}}[i], read) // keys[1] closes after the first scan
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("scan %d: %v, want %v", i, got, want)
+		}
 	}
 }
 
@@ -96,10 +118,10 @@ func TestReadGoExeRuntime(t *testing.T) {
 }
 
 func TestUserWait(t *testing.T) {
-	if userWait([]frame{{Fn: "runtime.chanrecv"}, {Fn: "runtime.chanrecv1"}, {Fn: "runtime.ensureSigM.func1"}}) {
+	if userWait([]frame{marker("runtime.chanrecv"), marker("runtime.chanrecv1"), marker("runtime.ensureSigM.func1")}) {
 		t.Error("a wait of the runtime's own goroutine counted")
 	}
-	if !userWait([]frame{{Fn: "runtime.selectgo"}, {Fn: "main.waitEither"}}) {
+	if !userWait([]frame{marker("runtime.selectgo"), marker("main.waitEither")}) {
 		t.Error("the program's wait left out")
 	}
 }
@@ -126,7 +148,7 @@ func TestReadGoExe(t *testing.T) {
 	f := e.funcs[0]
 	// the first frame is an exact address; later ones are return addresses (looked up one byte before)
 	got := e.frames([]uint64{f.addr + 4, f.addr + 1}, 0)
-	if (got[0].Fn != fn && got[0].Fn != "main.listenPorts") || got[1].Fn != got[0].Fn || got[0].Line == 0 {
+	if name := fnOf(got[0]); (name != fn && name != "main.listenPorts") || fnOf(got[1]) != name || got[0].Value().SourceLine == 0 {
 		t.Fatalf("frames = %+v, want listenPorts twice", got)
 	}
 }
@@ -209,8 +231,103 @@ func main() { fmt.Println(reflect.ValueOf(work).Pointer()); work() }
 	if !ok || bias == 0 {
 		t.Fatalf("bias = %#x, %v\n%s", bias, ok, maps)
 	}
-	if got := e.frames([]uint64{addr}, bias); got[0].Fn != "main.work" {
+	if got := e.frames([]uint64{addr}, bias); len(got) != 1 || fnOf(got[0]) != "main.work" {
 		t.Fatalf("frames(%#x) = %+v, want main.work", addr, got)
+	}
+
+	// The same program as other toolchains leave it. Go 1.25 and older name a PIE's table .data.rel.ro.gopclntab; with
+	// .go.buildinfo gone too, as in a file without section headers, nothing leads to the table.
+	b, _ := os.ReadFile(dir + "/pie")
+	b = bytes.Replace(b, []byte("\x00.gopclntab\x00"), []byte("\x00.xopclntab\x00"), 1)
+	_ = os.WriteFile(dir+"/old", b, 0o755)
+	if e, err := readGoExe(dir+"/old", []goProbeFn{{fn: "main.work"}}); err != nil || e == nil {
+		t.Fatalf("a PIE of an older Go: %+v, %v", e, err)
+	}
+	b = bytes.Replace(b, []byte("\x00.go.buildinfo\x00"), []byte("\x00.xo.buildinfo\x00"), 1)
+	_ = os.WriteFile(dir+"/bare", b, 0o755)
+	if e, err := readGoExe(dir+"/bare", []goProbeFn{{fn: "main.work"}}); !errors.Is(err, errNoNames) || e != nil {
+		t.Fatalf("no table to be found: %+v, %v; want errNoNames", e, err)
+	}
+}
+
+// A call that comes from another program than the cached one (exec keeps the PID) is named from the program that runs now.
+func TestReadAfterExec(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil || runtime.GOOS != "linux" {
+		t.Skip("needs /proc")
+	}
+	const fn = "github.com/kalyanChowdary2000/prioby-profiler/collector.listenPorts"
+	e, err := readGoExe(self, []goProbeFn{{fn: fn, kind: kindInvoke}})
+	if err != nil || e == nil {
+		t.Fatal(e, err)
+	}
+	pid := uint32(os.Getpid())
+	wrapper := &goExe{tab: e.tab, funcs: []goFunc{{addr: 0x100, end: 0x200}}, names: map[uint64]frame{}}
+	var got seriesKey
+	var stack []frame
+	g := &grpcProbe{
+		exes:   map[string]*goExe{fileID("self"): e},
+		procs:  map[uint32]grpcProc{pid: {exe: wrapper, id: "the wrapper's", key: seriesKey{Comm: "vault-env", PID: int64(pid)}}},
+		onCall: func(k seriesKey, fs []frame, _ uint64, _ uint) { got, stack = k, fs },
+	}
+	rec := make([]byte, 96+8)
+	binary.LittleEndian.PutUint64(rec, 5e6)
+	binary.LittleEndian.PutUint32(rec[8:], pid)
+	binary.LittleEndian.PutUint32(rec[12:], 1)
+	binary.LittleEndian.PutUint64(rec[96:], e.funcs[0].addr+4)
+	g.read(rec)
+	comm, _ := os.ReadFile("/proc/self/comm")
+	if len(stack) != 1 || fnOf(stack[0]) != fn || got.Comm != strings.TrimSpace(string(comm)) {
+		t.Errorf("after the exec: %+v under %q; want %s under %q", stack, got.Comm, fn, comm)
+	}
+}
+
+// A process that ends or execs between the scan's look and the open is left for the next scan.
+func TestOpenExe(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs /proc")
+	}
+	self := strconv.Itoa(os.Getpid())
+	f, err := openExe(self, fileID(self))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if _, err := openExe(self, "ino 1 size 1 mtime 1"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("another file than the scan saw: %v, want ErrNotExist", err)
+	}
+	if _, err := openExe("1073741824", "ino 1 size 1 mtime 1"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("no such process: %v, want ErrNotExist", err)
+	}
+}
+
+// Go's mutex waits are summed without the lock probe (it needs tracefs), beside its futex waits; the runtime's own
+// channel waits take their share of those not unwound and are left out.
+func TestGoWaits(t *testing.T) {
+	w := newGoWaits()
+	k := seriesKey{PID: int64(os.Getpid()), Comm: "app"}
+	with := func(proto string) seriesKey { k := k; k.Proto = proto; return k }
+	app, idle := []frame{marker("runtime.chanrecv"), marker("main.work")}, []frame{marker("runtime.chanrecv"), marker("runtime.bgsweep")}
+	for _, c := range []struct {
+		proto string
+		fs    []frame
+		want  bool
+	}{{"go-mutex", app, true}, {"go-mutex", nil, true}, {"chan", app, true}, {"chan", idle, true}, {"chan", nil, true}, {"gc", nil, true}, {"grpc", app, false}} {
+		if got := w.add(with(c.proto), c.fs, 1000, 1000, 1); got != c.want {
+			t.Errorf("add(%s) = %v", c.proto, got)
+		}
+	}
+	got := map[string]int64{}
+	for _, s := range w.flush(time.Now(), time.Second) {
+		if s.labels["proto"] != "" {
+			t.Errorf("a wait has the label proto: %v", s.labels)
+		}
+		for _, x := range s.prof.Sample {
+			got[s.labels["__name__"]+s.labels["lock"]] += x.Value[0]
+		}
+	}
+	if want := map[string]int64{"prioby_lockgo-mutex": 2000, "prioby_chan": 1500, "prioby_gc": 1000}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }
 
@@ -275,5 +392,28 @@ func TestParcaDests(t *testing.T) {
 		if len(got) != 1 || got[0].Addr != c.addr || got[0].Port != c.port {
 			t.Errorf("%s: got %+v", c.server, got)
 		}
+	}
+}
+
+// Without a tail call the kernel may give a uprobe program one stack for all threads of a CPU (bpf/ownstack.h).
+func TestUprobesKeepTheirStack(t *testing.T) {
+	n := 0
+	for _, load := range []func() (*ebpf.CollectionSpec, error){loadCalls, loadGrpc, loadNet, loadIn, loadFsync, loadLock, loadFileio, loadRunq, loadOffcpu} {
+		spec, err := load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, p := range spec.Programs {
+			if !strings.HasPrefix(p.SectionName, "uprobe") {
+				continue
+			}
+			n++
+			if !slices.ContainsFunc(p.Instructions, func(i asm.Instruction) bool { return i.IsBuiltinCall() && i.Constant == int64(asm.FnTailCall) }) {
+				t.Errorf("%s (%s) has no OWN_STACK", name, p.SectionName)
+			}
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d uprobe programs, want go_call and call_enter", n)
 	}
 }

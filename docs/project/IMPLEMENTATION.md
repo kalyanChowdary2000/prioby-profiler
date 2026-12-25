@@ -1,5 +1,7 @@
 # Implementation plan for `plan.md`
 
+> **History.** This page is a record and is not kept up to date: it describes older versions, with a Parca agent beside the collector. What is open today is in [gaps.md](gaps.md); how Prioby works today is in the [docs](../README.md).
+
 How to execute [plan.md](plan.md): the order, the concrete tasks with the files they touch, what blocks what, and when each step is done. `plan.md` stays the master: its phases, gates and rules apply here unchanged. Start every working session with the hard-rules block (plan.md §12).
 
 **One repo (D17):** everything is in `prioby-profiler` (Step 1, done 2026-12-16); every later step works only inside this repo.

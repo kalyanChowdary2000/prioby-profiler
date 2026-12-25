@@ -143,7 +143,7 @@
   .fg-dim { opacity: .55; } .fg-other { background: repeating-linear-gradient(45deg, #ddd, #ddd 4px, #eee 4px, #eee 8px) !important; color: #555; }
   .fg-faint { opacity: .25; } .fg-hit { outline: 2px solid #9333ea; z-index: 1; }
   .fg-tip { position: absolute; max-width: 380px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; pointer-events: none; box-shadow: var(--shadow); z-index: 5; }
-  #fg, #diff { position: relative; }
+  #fg { position: relative; }
   .panel { position: relative; } .panel-head { margin-bottom: 10px; }
   .tabs { display: flex; gap: 2px; margin: 22px 0 18px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   .tabs a { padding: 9px 14px; color: var(--mute); font-weight: 600; border-bottom: 2px solid transparent; margin-bottom: -1px; }
@@ -209,7 +209,8 @@
   .verdict, .check { display: flex; gap: 14px; align-items: flex-start; border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; margin: 4px 0 16px; background: var(--card); box-shadow: var(--shadow); }
   .verdict { font-size: 15px; } .verdict code { background: none; padding: 0; font-weight: 600; }
   .vicon { flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; color: #fff; background: var(--mute); }
-  .good .vicon { background: var(--good); } .bad .vicon { background: var(--bad); }
+  .good .vicon { background: var(--good); } .bad .vicon { background: var(--bad); } .verdict.wait { border-left: 4px solid var(--warn); } .verdict.wait .vicon { background: var(--warn); color: var(--warnbg); }
+  .verdict ul { margin: 8px 0 0; padding-left: 18px; } .verdict li { margin: 0 0 8px; } .verdict p { margin: 8px 0 0; }
   .verdict.good, .check.good { border-left: 4px solid var(--good); } .verdict.bad, .check.bad { border-left: 4px solid var(--bad); } .check.wait { border-left: 4px solid var(--line); }
   .checks .check { margin: 0 0 10px; } .check b { font-size: 14px; }
   .delta { font-weight: 650; } .delta.bad { color: var(--bad); } .delta.good { color: var(--good); }

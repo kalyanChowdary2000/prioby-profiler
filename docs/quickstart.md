@@ -1,16 +1,18 @@
 # Quick start: see your first slow function in 5 minutes
 
-You need a Linux machine (or a Mac with Docker Desktop) with Docker and Compose, and a copy of this repository. Everything runs in containers and is removed at the end.
+You need a Linux machine (or a Mac with Docker Desktop) with Docker and Compose, and a copy of this repository for the demo shop. Everything runs in containers and is removed at the end.
 
 ## 1. Start Prioby with a Parca server
 
 ```sh
 git clone https://github.com/kalyanChowdary2000/prioby-profiler
 cd prioby-profiler
-docker compose -f deploy/compose.yml --profile parca up -d
+git checkout "$(git describe --tags --abbrev=0)"     # the last release
+echo COMPOSE_PROFILES=parca > deploy/.env
+docker compose -f deploy/compose.yml up -d
 ```
 
-The first run pulls the images. (Between releases, main names the next release's images: if the pull says `manifest unknown`, check out the last release with `git checkout $(git describe --tags --abbrev=0)`, or add `-f deploy/compose.build.yml --build` to build them.) Then check:
+This starts the collector, the Prioby page and a Parca server that stores the data. Then check:
 
 ```sh
 docker compose -f deploy/compose.yml ps
@@ -49,19 +51,19 @@ Click `main.listProducts`. Its panel opens: its calls and time per call over tim
 
 For the whole picture, open **Flame graph** under the table, or **Explore** at the top with the profile **Waits on the database and other services** and the filter `container` is `demo-shop`.
 
-![The network waits of the demo shop as a flame graph](img/ui-explore.png)
+![The network waits of one app as a flame graph](img/ui-explore.png)
 
-Read the flame graph from the top down: each box is a function, its width is its share of the wait time, and the boxes below it are what it called. `main.listProducts` calls `database/sql` and the Postgres driver, which sends the query and waits for the answer: that is the database wait, named by your function. Click a box to zoom in and open its panel. The call to the shipping service waits inside Go's HTTP client, which runs on its own goroutine: Prioby times it but cannot tie it to `getShippingQuote` (a known limit for Go, see [support](support.md)). More on each page: [ui.md](ui.md).
+Read the flame graph from the top down: each box is a function, its width is its share of the wait time, and the boxes below it are what it called. `main.listProducts` calls `database/sql` and the Postgres driver, which sends the query and waits for the answer: that is the database wait, named by your function. Click a box to zoom in and open its panel. The call to the shipping service shows under `main.getShippingQuote` on kernel 6.6 and newer. On older kernels it shows under Go's own HTTP client, which waits on a goroutine of its own ([support](support.md)). More on each page: [ui.md](ui.md).
 
 ## 5. Get the numbers in a terminal
 
-The compare script prints the same tables (the one to use in CI). It needs Node 20.3 or newer and nothing else:
+The compare script prints the same tables (the one to use in CI). It needs Node 20.3 or newer and nothing else. The demo has one build, so let it run for six minutes and compare the last three with the three before:
 
 ```sh
-node tools/compare/compare.mjs --container demo-shop --a version=1.0 --b version=1.0 --since 10m --match '^main\.'
+node tools/compare/compare.mjs --container demo-shop --a 6m/3m --b 3m/now --match '^main\.'
 ```
 
-Measured with the demo (the app's own timings in brackets):
+It says that `demo-shop` did not get slower. Below that are the tables. Measured with the demo over ten minutes (the app's own timings in brackets):
 
 | function | waits | ms per call |
 |---|---|---|
@@ -84,11 +86,11 @@ Open **http://localhost:9190**, press a button, then **Open demo-store in Prioby
 
 ```sh
 docker compose -f deploy/demo/compose.yml down
-docker compose -f deploy/compose.yml --profile parca down
+docker compose -f deploy/compose.yml down
 ```
 
 ## Next
 
-- Your own apps: they are already being watched; filter on their container name. Label their builds with `org.opencontainers.image.version` to compare versions ([install](install.md)).
-- Send to a Parca server you keep: [install.md](install.md).
+- Your own apps: they are already being watched, in containers and as systemd services. Look for them on the Apps page by name ([how apps are named](install.md#how-apps-are-named)).
+- Install it on your servers, without a copy of the repository: [install.md](install.md).
 - Async code and memory: [SDKs](sdk/README.md).

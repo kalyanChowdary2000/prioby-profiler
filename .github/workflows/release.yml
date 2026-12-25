@@ -124,7 +124,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/assets"
           for a in amd64 arm64; do cp "$RUNNER_TEMP/bin/linux_$a/prioby" "$RUNNER_TEMP/assets/prioby-linux-$a"; done
           helm package deploy/helm/prioby -d "$RUNNER_TEMP/assets"
-          cp deploy/compose.yml deploy/compose.parca-secure.yml deploy/parca-proxy.Caddyfile deploy/parca-agent.yaml deploy/parca.yaml deploy/kubernetes/*.yaml deploy/systemd/prioby.service \
+          cp deploy/compose.yml deploy/compose.parca-secure.yml deploy/parca-proxy.Caddyfile deploy/parca-agent.yaml deploy/kubernetes/*.yaml deploy/systemd/prioby.service \
             deploy/prometheus/prioby-alerts.yaml "$RUNNER_TEMP/assets/"
           (cd "$RUNNER_TEMP/assets" && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
 

@@ -1,70 +1,116 @@
 # Prioby SDK: .NET
 
-Reports allocated memory by stack (`prioby_memory`, `alloc_space`), from a live EventPipe session on the app's own process, and, if you ask, counts calls of your own methods exactly (`prioby_calls`). .NET 8 or newer (tested on 8, 9 and 10). The collector already names .NET async and blocking database and HTTP waits, so this SDK does not hook them. Settings, memory and cost for all languages: [README](README.md).
+The collector already names what a .NET app waits for (database, HTTP, disk, blocking and `async`): that needs no SDK. The SDK adds two things the collector cannot see. Each has a variable of its own:
 
-## Build
+| You want to know | Set |
+|---|---|
+| exactly how often a method of yours is called, and how long it takes | `PRIOBY_COUNT=Priced,Repo.Save` ([below](#count-calls-of-your-methods)) |
+| which methods allocate how many bytes | `PRIOBY_MEMORY=1` ([below](#memory)) |
 
-```sh
-sh sdk/dotnet/build.sh   # builds sdk/dotnet/build/ in a .NET SDK container and runs the self-checks
-```
-
-The build folder (about 15 MB) holds `Prioby.dll`, its three MIT dependencies (`Microsoft.Diagnostics.NETCore.Client` and `Microsoft.Diagnostics.Tracing.TraceEvent` from Microsoft, and the .NET libraries they use; `Lib.Harmony` (`0Harmony.dll`) for `PRIOBY_COUNT`), `LICENSE` and `THIRD-PARTY-NOTICES.txt`. Ship the whole folder: the SDK and its dependencies are loaded from the folder of `Prioby.dll` into their own load context, so they never clash with the app's versions (on .NET 8 and 9 the app's own `System.Text.Json` is older than the SDK's); the app's own dependencies are not changed.
-
-From a registry, once the release workflow has published it: `dotnet add package Prioby --version 1.2.1` puts `Prioby.dll` and its dependencies into the app's build output; set `DOTNET_STARTUP_HOOKS` to the full path of `Prioby.dll` there (not yet tested from nuget.org).
+Linux, x64 and arm64, .NET 8, 9 and 10. On .NET 11 memory works and `PRIOBY_COUNT` does not yet (the SDK says so and the app runs on). Settings for all languages: [README](README.md).
 
 ## Turn it on
 
-.NET loads the SDK through a startup hook: set `DOTNET_STARTUP_HOOKS` to the full path of `Prioby.dll`. This works the same for `dotnet app.dll`, the app's own executable and ASP.NET Core apps. Always also set `PRIOBY_SDK_ENABLED=1` and `PRIOBY_SERVER` (it must be reachable from the app: [README](README.md#reaching-the-parca-server)).
+**1. Build the SDK's folder** on a machine with Docker, in this repository (about two minutes):
 
 ```sh
-DOTNET_STARTUP_HOOKS=/opt/prioby/Prioby.dll PRIOBY_SDK_ENABLED=1 PRIOBY_SERVER=http://parca:7070 dotnet app.dll
+sh sdk/dotnet/build.sh
+cp -r sdk/dotnet/build /path/to/your/app/prioby   # next to your Dockerfile
 ```
 
-The file must be in the image: with `DOTNET_STARTUP_HOOKS` pointing at a missing file the runtime itself stops the app (`Startup hook assembly … failed to load`), before the SDK runs. So set it in the Dockerfile next to the `COPY` of the SDK, as below, not in deployment settings shared with images that lack it. `PRIOBY_SDK_ENABLED` switches the SDK off only when the file is there.
-
-Dockerfile (ASP.NET Core):
+**2. Add it to the last stage of your Dockerfile:**
 
 ```dockerfile
-COPY sdk/dotnet/build/ /opt/prioby/
+COPY prioby/ /opt/prioby/
 ENV DOTNET_STARTUP_HOOKS=/opt/prioby/Prioby.dll \
-    PRIOBY_SDK_ENABLED=1 PRIOBY_SERVER=http://parca:7070 PRIOBY_SERVICE=shop
-ENTRYPOINT ["dotnet", "Shop.dll"]
+    PRIOBY_SDK_ENABLED=1 \
+    PRIOBY_SERVER=http://parca:7070 \
+    PRIOBY_SERVICE=shop \
+    PRIOBY_COUNT=Priced,Repo.Save \
+    PRIOBY_MEMORY=1
 ```
 
-Look for this line in the app's log:
+`PRIOBY_SERVER` is your Parca server as the app reaches it ([which address](README.md#reaching-the-parca-server)), `PRIOBY_SERVICE` your name for the app. The start command stays as it is: `dotnet Shop.dll` and the app's own executable both load the SDK. Without a container, set the same variables where you start the app.
+
+**3. Start the app and look for this line** in its log:
 
 ```
-prioby: sdk 1.2.1 on, sending to http://parca:7070; hooks: none (the collector names .NET waits); memory: off
+prioby: sdk 1.2.1 on, sending to http://parca:7070; hooks: count Priced Repo.Save (the collector names .NET waits); memory: on
 ```
 
-With neither `PRIOBY_MEMORY=1` nor `PRIOBY_COUNT` set, the SDK has nothing to send: the collector already names .NET waits.
+The data is on the Prioby page about 15 seconds later, under **SDK data** and on the app's own page.
 
-- Needs the runtime's diagnostics channel: do not set `DOTNET_EnableDiagnostics=0`.
-- Apps published trimmed or as Native AOT do not run startup hooks.
-- If the SDK cannot start (for example `Prioby.dll` copied without its dependencies), it prints `prioby: not started: …` and the app runs on.
-- At a normal exit (end of `Main`, `Environment.Exit`, SIGTERM), the SDK uploads what was recorded since the last upload, with a 2 s limit.
+Keep `DOTNET_STARTUP_HOOKS` in the Dockerfile, beside the `COPY`. .NET itself ends every app whose `DOTNET_STARTUP_HOOKS` names a file that is not there (`Startup hook assembly '/opt/prioby/Prioby.dll' failed to load`), so it must not be in deployment settings that other images share. It must be a full path. To switch the SDK off, remove `PRIOBY_SDK_ENABLED`: the hook then does nothing. If another tool uses the variable too, write both: `DOTNET_STARTUP_HOOKS=/other/Tool.dll:/opt/prioby/Prioby.dll`.
+
+From NuGet, once it is published there: `dotnet add package Prioby --version 1.2.1` puts the same folder into the app's build output as `prioby/`, so the variable is `DOTNET_STARTUP_HOOKS=/app/prioby/Prioby.dll` for an app in `/app`. The package adds no dependency to the app.
+
+### If the log says something else
+
+| In the log | Meaning, and what to do |
+|---|---|
+| no line with `prioby:` | `PRIOBY_SDK_ENABLED` or `DOTNET_STARTUP_HOOKS` is not set for the app's process, or the app is [published trimmed or as Native AOT](#how-the-app-is-published), where .NET runs no startup hook |
+| `off: PRIOBY_SDK_ENABLED is true, want 1` | set it to `1` |
+| `; nothing to send: set PRIOBY_MEMORY=1 … or PRIOBY_COUNT=…` | the SDK is on but was not asked for anything |
+| `not started: /opt/prioby/net8.0 is missing: copy the SDK's whole folder` | `Prioby.dll` was copied alone |
+| `not started: this is .NET 6.0.36, the SDK needs .NET 8 or newer` | the app runs on unchanged |
+| `count: no method named Pricd so far` | no loaded assembly has it: check the spelling and the case. Gone once an assembly that has it loads; then the line comes again without it |
+| `count: not counted: Shop.Repo.Find (generic)` | the reasons are [below](#what-is-not-counted) |
+| `count: nothing counted in Shop, compiled ahead of time (PublishReadyToRun): set DOTNET_ReadyToRunExcludeList=Shop` | set that variable. .NET then compiles this assembly at start, like every app without ReadyToRun. Counting without it would miss calls |
+| `count not started: …` | counting cannot work in this app (.NET 11, a self-contained single-file app, an app that uses Harmony itself); memory still does |
+| `memory not started: no diagnostics channel: …` | .NET needs a folder it can write to for its diagnostics socket, `/tmp` or `TMPDIR` (`docker run --tmpfs /tmp`, an `emptyDir` on `/tmp`), and `DOTNET_EnableDiagnostics` not `0`; counting works without both |
+| `not started: this x64 app runs in an emulator on an ARM machine …` | an x64 image on a Mac with Apple silicon: build an arm64 image, or set `DOTNET_EnableWriteXorExecute=0` |
+| `writeraw: …` | an upload failed and its data is lost: no answer, connection refused, a redirect to another address, or an answer that is not Parca's (a login page, another port). The line says which |
+
+The app runs on in every one of these cases.
 
 ## Count calls of your methods
 
-```sh
-PRIOBY_COUNT=Priced,Repo.Save DOTNET_STARTUP_HOOKS=/opt/prioby/Prioby.dll PRIOBY_SDK_ENABLED=1 dotnet app.dll
-```
+`PRIOBY_COUNT` takes method names, separated by commas. For each the SDK sends `prioby_calls`: `calls`, and `call_time`, the nanoseconds from the call until it returns or throws, and for a method that returns a `Task` or a `ValueTask` until that has ended. Both are exact.
 
-Sends `prioby_calls` with `calls` (exact count) and `call_time` (nanoseconds from the call until it returns or throws; for a method that returns a `Task`, until the `Task` ends), per stack: the method is the leaf, its callers above it. The startup line shows `hooks: count Priced Repo.Save (the collector names .NET waits)`.
+| Name | Counts |
+|---|---|
+| `Save` | every method called `Save`, also a local function in `Program.cs` |
+| `Repo.Save`, `Shop.Repo.Save` | the one of that class |
+| `Shop.Repo/<LoadAsync>d__3.MoveNext`, `Program/<>c.<<Main>$>b__0_1` | a name copied from the Prioby page: the body of an `async` method, a lambda such as a minimal API's handler |
 
-- A name is a method name (`Save`: every method of that name; a local function by its own name, `Priced` in top-level code), a type and method (`Repo.Save`) or a full name (`Shop.Repo.Save`). Case matters.
-- Only the app's own assemblies are searched, each as it loads; the framework (`System.*`, `Microsoft.*`, ASP.NET Core) is not. Single-file apps are not searched (their assemblies have no file).
-- How: Harmony (MIT) rewrites each listed method with a prefix and a finalizer (which runs on return and on throw). Rewritten methods are not inlined into their callers.
-- Not counted: generic methods and methods of generic types.
-- Tested in the lab with .NET 10: 500 + 500 + 5 calls gave exactly those counts in Parca, and 5 `async` calls awaiting `Task.Delay(50)` gave 267 ms.
+- Case matters. A property's getter is `get_Total`.
+- Searched: the app's own assemblies and its packages, each when it loads. Not .NET itself and nothing whose name starts with `System.` or `Microsoft.`.
+- Each count comes with the call path: the method, then its callers. Up to about 100 counted calls a second in the whole process, each call has its own path, so the split between callers is exact. Above that the SDK takes about 100 paths a second and shares the exact totals out over them: **the split between callers is then an estimate**. In our test of millions of calls a second, a caller with 75% of them showed 70% to 82%. A caller whose few `async` calls are slow, among thousands of fast ones from elsewhere, can be missing or far too small.
+- An `async void` method and an iterator (`yield return`) are timed only until they give control back.
+
+### What is not counted
+
+The SDK names each such method in the log, once, with the reason: a counted copy of it would not work, or the app would behave differently.
+
+- generic methods and methods of generic types
+- `[MethodImpl(MethodImplOptions.Synchronized)]`, methods with a `catch … when`, methods that call `MethodBase.GetCurrentMethod()`, F# functions that end in a tail call
+- methods in a plugin that can be unloaded (a collectible `AssemblyLoadContext`), `extern` methods
+
+### What a counted method costs and changes
+
+How: [Harmony](https://github.com/pardeike/Harmony) (MIT) gives the method a copy with a timer around it.
+
+- About 0.1 µs of CPU per counted call. A stack is taken for at most 100 calls a second in the whole process.
+- In an exception's stack trace a counted method keeps its name, without file and line; on .NET 8 the frames of its callers lose theirs too.
+- A counted method that calls itself needs about 430 bytes more of the stack per level.
 
 ## Memory
 
-Off unless `PRIOBY_MEMORY=1`, like Python and Ruby; the startup line ends with `memory: on` or `memory: off`.
+`PRIOBY_MEMORY=1` sends `prioby_memory` with `alloc_space`: the bytes each method allocated, with its callers. This is what the garbage collector has to work on, not what is still in memory. .NET reports one allocation in about every 100 KB, with its stack, and the SDK sends those, so the numbers are right for methods that allocate a few megabytes or more between uploads. No file and line.
 
-GC `AllocationTick` events (one per ~100 KB allocated, with the allocating stack), named by TraceEvent's live `TraceLog` with a rundown at start. This is the allocation rate (bytes allocated), not live bytes. No line numbers.
+Cost, which is why it is off by default: about 50 MiB of memory, and CPU for each reported allocation. In a test app that does almost nothing but allocate (400,000 allocations a second, one CPU), v1.2.1 used about 31% more CPU with it on; an app that allocates little shows no difference.
 
-Cost, which is why it is off by default: the EventPipe session behind it adds about 50 MiB, and each allocation event's stack is resolved in the process. In an allocation-heavy test app (about 400,000 allocations a second from 400 stacks, 120 s, one CPU) process CPU was 18.5 s with the SDK off, 24.2 s with memory on (+31%) and 18.6 s with memory off; memory was 54, 100 and 58 MB. Lowering the cost (fewer event keywords) would still leave a session per process, so memory is opt-in instead.
+## How the app is published
+
+| `dotnet publish` | `PRIOBY_COUNT` | `PRIOBY_MEMORY=1` |
+|---|---|---|
+| as usual, for an installed .NET; also as a single file | yes | yes |
+| `--self-contained` | yes | yes |
+| `--self-contained` with `PublishSingleFile` | no, and the log says so | yes |
+| with `PublishReadyToRun` | after `DOTNET_ReadyToRunExcludeList=<your assembly>`, which the log names | yes |
+| with `PublishTrimmed` or `PublishAot` | no: .NET runs no startup hook, so there is no line in the log either | no |
+
+Tested on .NET 8 and 10 with a test app, in glibc and Alpine images, in chiseled ones, with a read-only disk and no `/tmp` (counting), and as a user without rights.
 
 ## HTTPS with a private CA
 
@@ -78,6 +124,12 @@ ENV SSL_CERT_FILE=/opt/prioby/ca-bundle.pem
 
 `SSL_CERT_FILE` replaces the system list for the whole process, so the bundle above keeps the public CAs for the app's own HTTPS calls. An untrusted certificate shows as `prioby: writeraw: The SSL connection could not be established, see inner exception. The remote certificate is invalid because of errors in the certificate chain: UntrustedRoot`.
 
-## Self-check
+## At exit
 
-`sh sdk/dotnet/build.sh` builds once, runs the encoder check, then on .NET 8, 9 and 10 runs a small console app with the SDK on: against an unreachable server given as `host:port/` (the upload must be tried, so JSON works on that runtime); with `PRIOBY_FLUSH=x` (a warning, then 10 s; memory off by default); against a local stand-in for Parca, which must receive the memory series with the token; with allocations in its top-level code, which must be recorded under it with `PRIOBY_MEMORY=1` (and the upload at exit tried), and none by default; and with `Prioby.dll` alone (dependencies missing). All must run to the end. A second app runs with `PRIOBY_COUNT` (local functions, one that throws, a method, an `async` method) and must print the exact counts and times the SDK recorded.
+At a normal exit (end of `Main`, `Environment.Exit`, SIGTERM as from `docker stop`) the SDK sends what it has since the last upload, so a short job's data arrives too. A server that does not answer holds the exit up for 2 seconds at most.
+
+## What is in the folder
+
+`Prioby.dll` (the hook), and in `net8.0/` the SDK and its MIT libraries: `Microsoft.Diagnostics.NETCore.Client`, `Microsoft.Diagnostics.Tracing.TraceEvent` and `Lib.Harmony`, listed in `THIRD-PARTY-NOTICES.txt`. They load apart from the app's own libraries, so versions never clash.
+
+`sh sdk/dotnet/build.sh` also runs the checks in `sdk/dotnet/check/` on .NET 8, 9, 10 and 11: counts, times and shares against known ones; that counted methods return and do the same as without the SDK; memory amounts; what an upload does with each kind of server answer; and every wrong set-up in the table above that a container can have.

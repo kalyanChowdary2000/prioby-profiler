@@ -1,93 +1,143 @@
 # Prioby SDK: Java
 
-Names the method waiting on each `java.net.http.HttpClient.send` and `sendAsync` (`prioby_async`, kind `http`) and each JDBC query (kind `db`), reports allocated memory by stack (`prioby_memory`, `alloc_space`), and, if you ask, counts calls of your own methods exactly (`prioby_calls`, Java 25+). One jar, no dependencies; the data comes from JDK Flight Recorder (JFR) inside the JVM. JDK 17 or newer, with the `jdk.jfr` module. The SDK also changes the bytecode of the JDK's `HttpClient` `sendAsync` as its class loads, and on Java 25 and newer that of JDBC `execute*` methods, so every async request and every query is timed (below). Settings, memory and cost for all languages: [README](README.md).
+Shows which of your methods waits for each database query (JDBC) and each HTTP call (`java.net.http.HttpClient`), how often and how long, and which code allocates memory. If you ask, it also counts the calls of your own methods. One jar for Java 17 and newer, no dependencies, no change to your code. Settings for all languages: [README](README.md).
 
-## Build
+## 1. Get the jar
 
 ```sh
-sh sdk/java/build.sh   # builds sdk/java/build/prioby.jar in a JDK container and runs the self-checks
+sh sdk/java/build.sh                              # in this repository; needs Docker
+cp sdk/java/build/prioby.jar /path/to/your/app/   # next to your Dockerfile
 ```
+
+The script says when the jar is ready. The rest of its time (a few minutes) are checks on Java 25, 21 and 17; the first time it also pulls four Java images.
 
 From a registry, once the release workflow has published it: the same jar is `io.github.kalyanchowdary2000:prioby:1.2.1` on Maven Central, for example `mvn dependency:copy -Dartifact=io.github.kalyanchowdary2000:prioby:1.2.1 -DoutputDirectory=/opt/prioby` (it is saved as `prioby-1.2.1.jar`). It is an agent, not a library: do not add it to the app's dependencies.
 
-## Turn it on
+## 2. Turn it on
 
-Add `-javaagent:/opt/prioby/prioby.jar` to the JVM options. Always also set `PRIOBY_SDK_ENABLED=1` and `PRIOBY_SERVER` (it must be reachable from the app: [README](README.md#reaching-the-parca-server)).
+In a Dockerfile, add these lines before the `CMD` or `ENTRYPOINT`, which stays as it is:
+
+```dockerfile
+COPY prioby.jar /opt/prioby/prioby.jar
+ENV JAVA_TOOL_OPTIONS="-javaagent:/opt/prioby/prioby.jar" \
+    PRIOBY_SDK_ENABLED=1 PRIOBY_SERVER=http://parca:7070 PRIOBY_SERVICE=shop
+```
+
+`PRIOBY_SERVER` is the Parca server and must be reachable from the app: [README](README.md#reaching-the-parca-server). `PRIOBY_SERVICE` is your name for the app.
+
+If you set `JAVA_TOOL_OPTIONS` already, in the image, a Compose file or Kubernetes, add `-javaagent:/opt/prioby/prioby.jar` to that value: the last place that sets it replaces the others.
+
+Your image is built without a Dockerfile (Spring Boot's `build-image`, Jib)? Write one that has only `FROM your-image` and these lines: it starts as before.
+
+Without an image, set the same three `PRIOBY_` variables and add the jar to the JVM's options:
 
 | How the app starts | With the SDK |
 |---|---|
-| `java -jar app.jar` (Spring Boot fat jar too) | `java -javaagent:/opt/prioby/prioby.jar -jar app.jar` |
-| A start script, container entrypoint or app server you cannot edit | `JAVA_TOOL_OPTIONS="-javaagent:/opt/prioby/prioby.jar"` in the environment. The JVM prints `Picked up JAVA_TOOL_OPTIONS: …`; every JVM started with it loads the SDK (build tools too) |
+| `java -jar app.jar` | `java -javaagent:/opt/prioby/prioby.jar -jar app.jar` |
 | Spring Boot with Maven | `mvn spring-boot:run -Dspring-boot.run.jvmArguments="-javaagent:/opt/prioby/prioby.jar"` |
+| A script or server you cannot edit | `JAVA_TOOL_OPTIONS="-javaagent:/opt/prioby/prioby.jar"` in its environment. Every JVM that sees it loads the SDK, build tools too |
 
-The jar must be in the image: with `-javaagent` pointing at a missing file the JVM itself refuses to start (`Error opening zip file or JAR manifest missing`), before the SDK runs. So set `JAVA_TOOL_OPTIONS` in the Dockerfile next to the `COPY` of the jar, as below, not in deployment settings shared with images that lack it. `PRIOBY_SDK_ENABLED` switches the SDK off only when the jar is there.
+## 3. Look at the log
 
-Dockerfile:
-
-```dockerfile
-COPY sdk/java/build/prioby.jar /opt/prioby/prioby.jar
-ENV JAVA_TOOL_OPTIONS="-javaagent:/opt/prioby/prioby.jar" \
-    PRIOBY_SDK_ENABLED=1 PRIOBY_SERVER=http://parca:7070 PRIOBY_SERVICE=shop
-CMD ["java", "-jar", "/app/app.jar"]
-```
-
-Look for this line in the app's log:
+The app's error output has this line at the start:
 
 ```
-prioby: sdk 1.2.1 on, sending to http://parca:7070; hooks: HttpClient.send, HttpClient.sendAsync, JDBC; memory: on
+prioby: sdk 1.2.1 on, sending to http://parca:7070; hooks: HttpClient, JDBC; memory: on
 ```
 
-The hooks are what this JVM has: Java 17 to 24 show `HttpClient.send, HttpClient.sendAsync, JDBC (reads over 1 ms)`; a runtime without the `java.net.http` or `java.sql` module (some `jlink` images) leaves that part out, and `hooks: none` if it has neither. With `PRIOBY_COUNT` (Java 25+) the hooks end with `, count Repo.save priced`. With `PRIOBY_MEMORY=0` the line ends with `memory: off (PRIOBY_MEMORY=0)`.
+About 20 seconds later the calls are on the Prioby page: on the app's own page, and for all apps with an SDK at `/#/sdk`. While all is well the SDK writes nothing more. Otherwise:
 
-A Java runtime built without the `jdk.jfr` module (some `jlink` images) prints `prioby: not started: java.lang.NoClassDefFoundError: jdk/jfr/…` and the app runs on without the SDK.
+| The log says | What it means |
+|---|---|
+| nothing from `prioby:` | The JVM did not get the option. With `JAVA_TOOL_OPTIONS` it prints `Picked up JAVA_TOOL_OPTIONS: …`: is the jar in that line, or has another place that sets it replaced yours? |
+| `Error opening zip file or JAR manifest missing`, and the app does not start | The jar is not at that path, or the app's user may not read it, and Java itself refuses to start. So keep `JAVA_TOOL_OPTIONS` in the Dockerfile, next to the `COPY`, not in settings that other images share |
+| `the SDK is loaded but off: PRIOBY_SDK_ENABLED=1 turns it on` | Set it. `PRIOBY_SDK_ENABLED=0` switches the SDK off without this line |
+| `not started: …` | The rest of the line says why: Java older than 17, an address or a token it cannot use. The app runs without the SDK |
+| `writeraw: no host …`, `… Connection refused`, `no answer from … in 10 s` | The app does not reach the server in `PRIOBY_SERVER` |
+| `writeraw: … is not Parca …`, `… moved to …` | Something else answers at that address, for example a login page |
+| `writeraw: 401 from … (is PRIOBY_TOKEN right?)` | The proxy in front of Parca wants a login: `PRIOBY_TOKEN`, or `https://name:password@host` in `PRIOBY_SERVER` |
+| `writeraw: … this Java does not trust its certificate …` | [HTTPS with a private CA](#https-with-a-private-ca) |
+| `memory: paused …` or `memory: off …` | [Memory](#memory). Calls are still timed |
+| `PRIOBY_COUNT: …` | [Count calls of your methods](#count-calls-of-your-methods) |
 
-## What it covers
+The SDK never ends, blocks or changes the app: what fails is said once a minute at most, and that part of the data is missing. It writes no password and no token to the log.
 
-| What | How | Kind |
+## What it times
+
+| | Calls | `kind` |
 |---|---|---|
-| `java.net.http.HttpClient.send` | JFR `jdk.ThreadPark` events (waits over 1 ms) whose stack holds `HttpClientImpl.send`: the calling thread parks until the reply, while HttpClient's own thread reads the socket, so the collector sees only the app | `http` |
-| `HttpClient.sendAsync` | The JDK's `HttpClientImpl` is changed as it loads: the `CompletableFuture` that `sendAsync` returns is timed from the call until it completes (reply, error or cancel), under the calling method's stack, taken at the call. Every call, however short. `send` does not go through this wrapper, so it is not counted twice. Java 25+ makes the change with `java.lang.classfile`; Java 17 to 24 with the copy of ASM inside `java.base` (`jdk.internal.org.objectweb.asm`, there up to Java 24), which the agent opens to itself through `Instrumentation.redefineModule`: no flag, no dependency | `http` |
-| JDBC, Java 25+: `execute`, `executeQuery`, `executeUpdate`, `executeLargeUpdate`, `executeBatch`, `executeLargeBatch` of any class that implements `java.sql.Statement` (the driver's `PreparedStatement` and `CallableStatement`, pool proxies such as HikariCP's) | Each such class is changed as it loads (the JDK's own `java.lang.classfile`): the method's body moves to a private method and the method becomes a wrapper that times every call, however short, as a JFR event with the caller's stack. A statement that calls another (a pool proxy calling the driver) is counted once | `db`, with `operation` |
-| JDBC, Java 17 to 24 | JFR `jdk.SocketRead` events (reads over 1 ms) whose stack holds an `execute*` method of a class that implements `java.sql.Statement`: the driver reads the reply in the calling thread, as PostgreSQL's and MySQL's do | `db` |
+| JDBC, any driver and any pool | `execute`, `executeQuery`, `executeUpdate`, `executeBatch` and their `Large` forms; `commit`, `rollback`, `setAutoCommit`; `getConnection` | `db` |
+| `java.net.http.HttpClient` | `send`, until the reply is there; `sendAsync`, until its `CompletableFuture` is done: the reply, an error or a cancel | `http` |
 
-- `operation` (Java 25+): `SELECT orders`, the statement's first word and the table after `FROM`, `INTO` or `UPDATE`, never values, as in Node and Python. A `PreparedStatement` gets the SQL it was prepared with (`Connection.prepareStatement` and `prepareCall` are wrapped too). The first 50 different operations in a process get their own label, later ones `other`.
-- Why Java 17 to 24 is approximate: JFR does not see the SQL, and its socket events have a 1 ms threshold, so `calls` there are the reads that waited 1 ms or more (about the number of queries that took 1 ms or more); faster ones are not seen and there is no `operation`. The SDK changes JDBC classes only with `java.lang.classfile` (used from Java 25); the JDBC change is larger than `sendAsync`'s and was not redone with the JDK's internal ASM.
-- The collector also names blocking JDBC waits (per port, `prioby_net`); the SDK adds them as `prioby_async` under the calling method.
-- Why not JFR for `sendAsync` on Java 17 to 24: JFR has no `HttpClient` event there, the reply arrives on HttpClient's own threads, and `jdk.ThreadPark` shows a wait only if the app later blocks on the future (`join`, `get`), without saying it was HTTP.
-- Not covered: async clients other than the JDK's (Spring `WebClient`/Reactor Netty, Lettuce, gRPC-java, R2DBC, the async MongoDB driver): the SDK does not name their waits. Blocking clients (OkHttp and Apache HttpClient `execute`, Jedis, the MongoDB sync driver) wait in the calling thread, so the collector names them (`prioby_net`).
-- Tested with the PostgreSQL driver 42.7.4 against PostgreSQL 16: on Java 25, 45 `SELECT orders` and 30 `INSERT orders` (a `PreparedStatement`) gave exactly 45 and 30 calls under the calling method; on Java 21 the same run gave 66 reads of 1 ms or more for 76 queries.
+- **Every call counts**, however short, on virtual threads too, and one that fails as well. A pool's statement that calls the driver's is one query, a batch is one call.
+- **`operation`** is the first word of the statement and its table, `SELECT orders`, never a value ([the rule](spec.md#5-labels)). A `PreparedStatement` has the one of its SQL. `COMMIT`, `ROLLBACK` and `SET` (`setAutoCommit`: Spring calls it around every transaction, and some drivers ask the server each time) stand for the calls of a `Connection`. The first 50 different ones in a process get their own label, later ones are `other`.
+- **`getConnection`** is the time to get a connection, from a pool or a new one: microseconds while the pool has a free one. When one of your functions waits long for it, all are in use: give them back sooner, or make the pool larger.
+- **Functions** have the names that they have in the CPU data, `long com.shop.OrderRepository.countFor(java.lang.String)`, so one function is one row on the page. With `@Transactional`, Spring gets the connection and commits in its proxy around your method: look at `OrderService$$SpringCGLIB$$0.place`, not `OrderService.place`. In a Kotlin coroutine, `Repo$load$2.invokeSuspend` is code in `Repo.load`.
+- **Spring:** `RestClient`, and a `RestTemplate` from `RestTemplateBuilder`, use `HttpClient` when no other HTTP client is on the class path (Spring Boot 3.4 and newer). `new RestTemplate()` uses `HttpURLConnection`, which the SDK does not time.
+
+**Not timed:** rows that a driver fetches later, in `ResultSet.next()`; `prepareStatement`, which few drivers send to the server; and all other clients. Those are the collector's (`prioby_net`): it names your function when the client waits in the calling platform thread (`HttpURLConnection`, Apache HttpClient, OkHttp, Jedis, MongoDB's sync driver), and shows the app and the port when the client has threads of its own (`WebClient`, gRPC, R2DBC, Lettuce). A GraalVM native image loads no agent.
 
 ## Count calls of your methods
 
 ```sh
-PRIOBY_COUNT=priced,Repo.save java -javaagent:/opt/prioby/prioby.jar -jar app.jar
+PRIOBY_COUNT=OrderService.priced,Repo.save
 ```
 
-Java 25 or newer. Sends `prioby_calls` with `calls` (exact count) and `call_time` (nanoseconds from the call until it returns or throws), per stack: the method is the leaf, its callers above it.
+Sends `prioby_calls`: how often each method was called, and the time from the call until it returned or threw, with its callers. A method that returns a `CompletableFuture` is timed until that is done; other asynchronous types until they are returned.
 
-- A name is a method name (`save`: every method of that name), a class and method (`Repo.save`, the class's simple name, nested classes too) or a full name (`com.shop.Repo.save`).
-- How: JFR's `jdk.MethodTrace` event (JEP 520) with a filter naming the methods; the JVM instruments only those. Methods inlined by the JIT are still counted. The SDK waits for JFR to start (1 to 3 s) before `main` runs, so no call is missed.
-- Java 17 to 24 print `prioby: PRIOBY_COUNT needs Java 25 or newer` and count nothing.
+- `Repo.save` is the method of every class with that name, nested ones too; `com.shop.Repo.save` of one class; `save` of all classes. Overloaded methods are all counted, each under its own signature. The names are those of a stack trace: in Kotlin, `ShopKt.order` is a function outside a class.
+- A minute after the start, or at the end, the log names those that no class had: `PRIOBY_COUNT: no class loaded so far has Repo.svae`.
+- Methods of the JDK, constructors and `native` methods cannot be counted, nor can Kotlin's `suspend` functions, which return whenever they wait: the log says `… is not counted`. `… is not timed: it is too long` names a method that Java would no longer compile with the two calls in it.
+- One call costs about 0.04 µs. That is nothing for a method that takes 10 µs, and doubles the time of one that only adds two numbers.
 
 ## Memory
 
-JFR `jdk.ObjectAllocationSample`, at most 150 samples a second. This is the allocation rate (bytes allocated), not live bytes. `PRIOBY_MEMORY=0` turns it off; the async waits and call counts stay on.
+Bytes allocated by each stack (the allocation rate), not what is still alive, from Java's own Flight Recorder (JFR), which takes at most 150 samples a second. The totals came within 0.2% of what a test app allocated; one window of 10 s can be off by up to 10%. `PRIOBY_MEMORY=0` turns it off.
+
+- It starts 3 seconds after the JVM, and the last seconds before the end are missing.
+- While your app or `jcmd` runs a JFR recording of its own, the SDK's is off, so that yours has only your settings: `memory: paused while the app runs a JFR recording of its own`, later `on again`.
+- The samples pass through a file of about 0.2 MB in the temp folder. Without 32 MB of free space there, or on a read-only file system, the log says `memory: paused: …`. For a read-only root, mount a `tmpfs` on `/tmp`.
+- OpenJ9 (IBM Semeru) has no Flight Recorder: the log says `memory: off: …`.
+
+## Faster starts: CDS and AOT caches
+
+- **Java 25 and newer, AOT cache:** make the cache with the same `-javaagent` option. With the `ENV` lines above the `RUN java -XX:AOTCacheOutput=…` in the Dockerfile that is so. In the run that makes the cache the SDK stays off and says so. Java refuses a cache made without the option (`[error][aot] Mismatched values for property jdk.module.addmods`), and the app starts as if there were none.
+- In `PRIOBY_COUNT`, name the class too: `Repo.save`. In the classes of the cache, `save` alone is not found.
+- **Java 17 to 24, CDS archive:** make it without the agent, and start with it.
 
 ## HTTPS with a private CA
 
-With `PRIOBY_SERVER=https://…` the SDK checks the server's certificate against the JVM's trust store (`cacerts`). If a private CA signed it (the secure Parca setup's own CA, for example), add that CA to the image's JDK:
+The SDK checks the certificate of `PRIOBY_SERVER=https://…` against Java's trust store. For a private CA (the secure Parca set-up's own, for example), add it in the image:
 
 ```dockerfile
 COPY ca.pem /tmp/ca.pem
 RUN keytool -importcert -cacerts -noprompt -storepass changeit -alias prioby-ca -file /tmp/ca.pem
 ```
 
-`-Djavax.net.ssl.trustStore=…` also works, but replaces the JDK's list for the whole JVM. An untrusted certificate shows as `prioby: flush: javax.net.ssl.SSLHandshakeException: (certificate_unknown) PKIX path building failed: …`.
+`-Djavax.net.ssl.trustStore=…` works too, but replaces Java's list for the whole app.
 
-## At exit
+## Good to know
 
-When the JVM exits normally (end of `main`, `System.exit`, SIGTERM), a shutdown hook uploads what was recorded since the last upload, with 2 s limits to connect and to read the reply, so a short job still sends its data and a stuck server barely delays shutdown. A JVM killed with SIGKILL sends nothing more.
+- **How it works:** the SDK puts two calls into these methods as their classes load. The classes keep their members, annotations and declared exceptions, so Spring's proxies and `@Transactional` work as before. It changes no setting of the JVM and no default of the app (time zone, trust store, HTTP settings).
+- **Tested on** Eclipse Temurin 17, 21 and 25 (21 on Alpine too), OpenJDK 27 and IBM Semeru 21, on arm64; it has no native code. With Spring Boot 3.5 and Quarkus 3.40 on virtual threads, Tomcat 10.1, WildFly 42, HikariCP, PostgreSQL, H2, and MySQL with its own and MariaDB's driver, where the counts are those of the server's log. Kotlin 2.5 with coroutines too.
+- **Other agents:** it runs beside OpenTelemetry's Java agent (tested with 2.34.0, named before or after it): the same calls, the same spans.
+- **At exit** (end of `main`, `System.exit`, `SIGTERM`) it sends what it still has, in 2 seconds at most, also when the server does not answer. A job that ends at once keeps its data. `SIGKILL` leaves no time.
+- **It connects directly** to `PRIOBY_SERVER`, not through a proxy named in `https.proxyHost`.
+- **Which function:** the counts and times of an operation are exact. The SDK takes the stacks of up to 100 calls a second in a process; when there are more, it shares the exact totals out by the stacks it took, and the split between functions is an estimate.
+
+## Cost
+
+Measured with and without the SDK in turns, on a Mac with Java 21 and 27; the last two rows in a container with 1 CPU and Java 25, a Spring Boot app with JPA and PostgreSQL:
+
+| | Without | With the SDK |
+|---|---|---|
+| CPU of one JDBC query, in-memory H2 | 0.29 to 0.34 µs | +0.08 to 0.1 µs |
+| CPU of one counted call | | 0.04 µs |
+| 2,000 queries a second with stacks of 100 frames, CPU of one core | 0.6% | 1.2%, with memory 1.5 to 2.3% |
+| Start of an empty program | 41 to 44 ms | +43 ms |
+| Start of the Spring Boot app, median of 17 | 7.5 s | 7.5 s |
+| Memory of its process, median of 3, with a fixed heap | 383 MB | +6 MB, with memory +21 MB |
 
 ## Self-check
 
-`sh sdk/java/build.sh` runs the encoder and `operation` checks, then runs the self-check program as an app with the SDK on, on Java 25, 21 and 17: against an unreachable server given as `host:port/` with `PRIOBY_FLUSH=0.3s` (the startup line must list the hooks of that Java version and the server as `http://host:port`, and the upload at exit must be tried); with `PRIOBY_FLUSH=x` (a warning, then 10 s); with a local HTTP server that answers after 30 ms (`send` must be recorded under its caller, and three `sendAsync` calls joined later in another method must be recorded as 3 calls under the method that made them); with allocations in one method (recorded under it; none with `PRIOBY_MEMORY=0`); with a `java.sql.Statement` whose `execute` of `SELECT * FROM orders` waits 30 ms on a local socket (three calls must be recorded as `db` under the calling method), and on Java 25 also 100 instant `UPDATE carts`, 2 `INSERT items` through `prepareStatement` and 60 different tables (50 labels and `other`), each counted exactly; with `PRIOBY_COUNT` (Java 25: 1005 calls of a static method, a slow one, one that throws and a nested class's method; Java 21 and 17: the message); on a JVM without `java.sql` and `java.net.http` (`hooks: none`); and on a JVM without the `jdk.jfr` module. All must run to the end and exit.
+`sh sdk/java/build.sh` checks the rules for names and labels against the examples of all SDKs (`sdk/testdata`), then runs a small app with the SDK in a JVM of its own for each of 21 cases, on Java 25, 21 and 17, against a stand-in for Parca that reads what arrives: known numbers of calls, a short job, servers that are silent, moved or wrong, an app that must not notice the agent. On Java 11 the app must start without the SDK and say why.

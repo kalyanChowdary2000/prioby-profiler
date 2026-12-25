@@ -1,8 +1,8 @@
-// prioby (named fwcollector before D27): a companion to stock Parca. It runs the OTel eBPF profiler's tracer
-// (Parca's fork) WITHOUT perf sampling, adds its own kprobes for fsync, outgoing TCP rounds,
-// lock waits, file reads and writes, run-queue delay and incoming HTTP requests, lets the tracer
-// unwind and name the stacks, times Go waits per goroutine with uprobes, and writes the result to the
-// Parca server's WriteRaw API as prioby_fsync, prioby_net, prioby_lock, prioby_fileio, prioby_runq,
+// prioby (named fwcollector before D27) profiles every process on a host and writes to a stock Parca server. It runs
+// the OTel eBPF profiler's tracer (Parca's fork), which samples CPU and unwinds stacks, adds its own kprobes for fsync,
+// outgoing TCP rounds, lock waits, file reads and writes, run-queue delay and incoming HTTP requests, times Go waits per
+// goroutine with uprobes, names native functions from their files, and writes the result to the server's WriteRaw
+// API: parca_agent (CPU, the stock agent's own type), prioby_fsync, prioby_net, prioby_lock, prioby_fileio, prioby_runq,
 // prioby_chan, prioby_gc and prioby_in profiles.
 package main
 
@@ -10,9 +10,11 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -34,14 +36,22 @@ type traceReporter struct {
 	slow             *slowest
 	waits            map[string]*waitProbe // prioby_fsync, prioby_lock, prioby_fileio, prioby_runq by sample type; set before tracing starts
 	j                *joiner
+	np               *netProbe // nil: off
 	fr               *frameStats
 	traces           atomic.Uint64
 	handoffs, missed atomic.Uint64 // rounds charged to the waking thread; wakers' stacks that did not arrive
 	gp               *grpcProbe    // nil: Go HTTP requests are not timed per caller
 	in               *agg          // prioby_in: incoming HTTP requests, joined by inj like rounds
-	cpu              *agg          // -ruby-cpu: perf-event CPU samples of Ruby threads (prioby_cpu); nil: off
+	cpu              *cpuSampler   // nil: off
 	inj              *joiner
 	routes           *routes
+}
+
+func newTraceReporter(slow int) *traceReporter {
+	net := newAgg("prioby_net", "net_wait", "nanoseconds")
+	in := newAgg("prioby_in", "request_time", "nanoseconds")
+	in.count = "requests"
+	return &traceReporter{net: net, slow: newSlowest(slow, net), j: newJoiner(), fr: newFrameStats(), waits: map[string]*waitProbe{}, in: in, inj: newJoiner(), routes: newRoutes()}
 }
 
 // httpWriters send the requests of Go's net/http client from goroutines of their own (HTTP/1.1, HTTP/2).
@@ -49,14 +59,14 @@ var httpWriters = []string{"net/http.(*persistConn).writeLoop", "net/http.(*http
 
 func hasFrame(fs []frame, fns []string) bool {
 	for _, f := range fs {
-		if slices.Contains(fns, f.Fn) {
+		if slices.Contains(fns, fnOf(f)) {
 			return true
 		}
 	}
 	return false
 }
 
-// round adds a joined network round, under its waker's stack if a hand-off thread sent it.
+// round adds a joined network call, under its waker's stack if a hand-off thread sent it.
 func (r *traceReporter) round(h half) {
 	fs, ok := r.j.withWaker(h)
 	if h.wid != 0 {
@@ -66,69 +76,84 @@ func (r *traceReporter) round(h half) {
 			r.missed.Add(1)
 		}
 	}
-	netStreams[min(h.kind>>4&3, 2)].seen() // kindUnix (0x40): stream 0, the TCP rounds'
 	k := h.key
-	k.DPort, k.Kind = h.dport, h.kind
+	k.DPort, k.Kind, k.Shape = h.dport, h.kind, h.fp
 	if r.gp != nil && hasFrame(fs, httpWriters) && r.gp.timesHTTP(uint32(k.PID)) {
-		fs = dropFrames // the same request is timed under its caller (grpc.go), with its share of the rounds not unwound
+		fs = dropFrames // the same request is timed under its caller (grpc.go), with its share of the calls not unwound
 	}
 	claimNs, claimN := coinClaim(h.dur, h.s)
 	r.netCall(k, fs, h.dur, h.start, claimNs, claimN)
 }
 
-// onDur takes the duration side of a round (net.bpf.c): one not unwound is added at once, never joined.
-func (r *traceReporter) onDur(id uint64, e netEvent) {
-	if id&noStackBit != 0 {
-		r.netCall(seriesKey{PID: int64(e.pid), DPort: e.dport, Kind: e.kind}, nil, e.dur, e.start, 0, 0)
-		return
+// onDur takes the rest of a call, once it is over (net.bpf.c) or has fallen silent (sweep): one not unwound is added at once.
+func (r *traceReporter) onDur(id uint64, e netEvent, sweep bool) {
+	switch ns, first := r.j.fresh(id, e.dur, sweep); {
+	case first && id&noStackBit != 0:
+		r.unwoundNot(e)
+	case first:
+		e.s = idShift(id)
+		if h, ok := r.j.addDur(id, e, time.Now()); ok {
+			r.round(h)
+		}
+	case ns > 0: // the reply of a call already counted went on: its time grows, in the same latency bucket
+		k := netKey(seriesKey{PID: int64(e.pid), DPort: e.dport, Kind: e.kind, Shape: e.fp}, e.dur-ns)
+		r.net.addRest(k, int64(ns), 0)
+		k.Le, k.Start, k.Dur = 0, e.start, e.dur
+		r.slow.add(k, nil)
 	}
-	e.s = idShift(id)
-	if h, ok := r.j.addDur(id, e, time.Now()); ok {
-		r.round(h)
+}
+
+// unwoundNot adds a call whose stack was not taken, or is lost.
+func (r *traceReporter) unwoundNot(e netEvent) {
+	r.netCall(seriesKey{PID: int64(e.pid), DPort: e.dport, Kind: e.kind, Shape: e.fp}, nil, e.dur, e.start, 0, 0)
+}
+
+// netKey completes k for a call that took dur.
+func netKey(k seriesKey, dur uint64) seriesKey {
+	if k.Proto == "" && k.Kind&0xf0 != kindUDP && k.Kind&0xf0 != kindUnix {
+		k.Proto = "tcp" // every call carries proto: Parca's regex matchers never match a missing label
 	}
+	k.Le = leOf(dur)
+	return k
 }
 
 // netCall adds one timed network call (start: unix ns) to prioby_net, in its latency bucket, with its
 // claim on the calls not unwound (addW), and offers it to prioby_slow. fs nil: a call not unwound.
 func (r *traceReporter) netCall(k seriesKey, fs []frame, dur uint64, start int64, claimNs, claimN float64) {
-	if k.Proto == "" && k.Kind&0xf0 != kindUDP && k.Kind&0xf0 != kindUnix {
-		k.Proto = "tcp" // every call carries proto: Parca's regex matchers never match a missing label
-	}
-	k.Le = leOf(dur)
+	k = netKey(k, dur)
 	if fs == nil {
 		r.net.addRest(k, int64(dur), 1)
-		fs = notUnwound
 	} else {
 		r.net.addW(k, fs, int64(dur), claimNs, claimN)
-	}
-	if len(fs) == 1 && fs[0] == dropFrames[0] {
-		return
 	}
 	k.Le, k.Start, k.Dur = 0, start, dur
 	r.slow.add(k, fs)
 }
 
-// onReq takes the rest of an incoming request (in.bpf.c, or in.go sweep): one not unwound is added at once.
-func (r *traceReporter) onReq(id uint64, e netEvent) {
-	if id&noStackBit != 0 {
+// onReq takes the rest of an incoming request (in.bpf.c), as onDur.
+func (r *traceReporter) onReq(id uint64, e netEvent, sweep bool) {
+	switch ns, first := r.inj.fresh(id, e.dur, sweep); {
+	case first && id&noStackBit != 0:
 		r.in.addRest(r.reqKey(seriesKey{PID: int64(e.pid)}, e), int64(e.dur), 1)
-		return
-	}
-	e.s = idShift(id)
-	if h, ok := r.inj.addDur(id, e, time.Now()); ok {
-		r.request(h)
+	case first:
+		e.s = idShift(id)
+		if h, ok := r.inj.addDur(id, e, time.Now()); ok {
+			r.request(h)
+		}
+	case ns > 0:
+		e.dur -= ns
+		r.in.addRest(r.reqKey(seriesKey{PID: int64(e.pid)}, e), int64(ns), 0)
 	}
 }
 
 // request adds a joined incoming HTTP request to prioby_in.
 func (r *traceReporter) request(h half) {
-	inStream.seen()
 	claimNs, claimN := coinClaim(h.dur, h.s)
 	r.in.addW(r.reqKey(h.key, h.netEvent), h.frames, int64(h.dur), claimNs, claimN)
 }
 
 func (r *traceReporter) reqKey(k seriesKey, e netEvent) seriesKey {
-	k.Route, k.Status, k.Port, k.Le = r.routes.of(k.PID, e.line), statusClass(e.status), e.dport, leOf(e.dur)
+	k.Route, k.Status, k.Port, k.Le, k.Shape = r.routes.of(k.PID, e.line), statusClass(e.status), e.dport, leOf(e.dur), e.fp
 	return k
 }
 
@@ -136,42 +161,55 @@ func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMe
 	if m.ProfileType == nil || len(m.ProfileType.SampleTypes) == 0 {
 		return nil
 	}
-	k := seriesKey{Comm: m.Comm.String(), Container: m.ContainerID.String(), PID: int64(m.PID)}
-	if m.ProfileType.SampleTypes[0].Type == "samples" { // the tracer's perf-event CPU sample (-ruby-cpu): no context value
-		if r.cpu != nil && hasRuby(t) { // the stock agent names every other language; Ruby only with the patched library
-			r.cpu.add(k, toFrames(t), 1)
+	ty := m.ProfileType.SampleTypes[0].Type
+	var cpu *agg
+	if ty == "samples" { // the tracer's perf-event CPU sample: no context value
+		if r.cpu == nil {
+			return nil
 		}
+		if cpu = r.cpu.agg(t); cpu == nil {
+			return nil
+		}
+	} else if len(m.ContextValues) == 0 {
 		return nil
 	}
-	if len(m.ContextValues) == 0 {
-		return nil
+	k := procs.of(uint32(m.PID))
+	if k.Comm == "" { // it has exited: the tracer read its container before
+		k.Comm, k.Container = m.Comm.String(), m.ContainerID.String()
 	}
-	for _, h := range t.Frames {
-		f := h.Value()
-		r.fr.count(f.Type.String(), f.FunctionName.String())
-	}
-	switch m.ProfileType.SampleTypes[0].Type {
+	fs := []frame(t.Frames)
+	syms.see(m.PID, fs)
+	r.fr.count(m.PID, fs)
+	switch ty {
+	case "samples":
+		cpu.add(k, fs, 1)
 	case "net_wait":
 		r.traces.Add(1)
-		if id := m.ContextValues[0]; id&wakerBit != 0 {
-			netStreams[0].seen()
-			r.j.addWaker(id, toFrames(t), time.Now())
-		} else if h, ok := r.j.addStack(id, k, toFrames(t), time.Now()); ok {
+		id := m.ContextValues[0]
+		netStreams[min(idStream(id), 2)].seen()
+		if r.np != nil {
+			r.np.followHandoffs(m.Comm.String())
+		}
+		if id&wakerBit != 0 {
+			r.j.addWaker(id, fs, time.Now())
+		} else if h, ok := r.j.addStack(id, k, fs, time.Now()); ok {
 			r.round(h)
 		}
 	case "request_time":
 		r.traces.Add(1)
-		if h, ok := r.inj.addStack(m.ContextValues[0], k, toFrames(t), time.Now()); ok {
+		inStream.seen()
+		if h, ok := r.inj.addStack(m.ContextValues[0], k, fs, time.Now()); ok {
 			r.request(h)
 		}
 	default:
-		if w := r.waits[m.ProfileType.SampleTypes[0].Type]; w != nil {
+		if w := r.waits[ty]; w != nil {
 			r.traces.Add(1)
 			w.st.seen()
-			w.received(uint32(m.PID), m.ContextValues[0])
+			if !w.received(uint32(m.PID), m.ContextValues[0]) {
+				return nil
+			}
 			v, e, op := w.value(m.ContextValues[0])
 			k.Op = op
-			fs := toFrames(t)
 			cNs, cN := ppsClaim(v, e)
 			if op == "futex" && goIdle(fs) { // not contention, and nearly all of a Go app's futex time (docs/numbers.md)
 				w.idleN.Add(1)
@@ -185,49 +223,52 @@ func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMe
 	return nil
 }
 
-// hasRuby: the trace has a Ruby frame (a thread running Ruby code, or C code that Ruby called).
-func hasRuby(t *libpf.Trace) bool {
-	for _, h := range t.Frames {
-		if h.Value().Type == libpf.RubyFrame {
-			return true
-		}
-	}
-	return false
-}
-
-// setMemoryLimit: under a container memory limit (cgroup v2), the Go heap is held to 3/4 of it, so the
+// setMemoryLimit: under a container memory limit, the Go heap is held to 3/4 of it, so the
 // garbage collector works harder near the limit instead of the collector being killed; the rest is for
 // the eBPF maps and ring buffers, charged to the same limit. GOMEMLIMIT, if set, wins.
 func setMemoryLimit() {
 	if os.Getenv("GOMEMLIMIT") != "" {
 		return
 	}
-	if n := cgroupMemoryMax(os.ReadFile); n > 0 {
+	own, _ := os.ReadFile("/proc/self/cgroup")
+	if n := cgroupMemoryMax("/sys/fs/cgroup", string(own), os.Getpid()); n > 0 {
 		debug.SetMemoryLimit(n / 4 * 3)
 		logf("memory: Go heap held to %d MiB (3/4 of the container's limit)", n/4*3>>20)
 	}
 }
 
-// cgroupMemoryMax: this process's cgroup v2 memory.max in bytes; 0 if none (unlimited, cgroup v1, not readable).
-func cgroupMemoryMax(read func(string) ([]byte, error)) int64 {
-	b, err := read("/proc/self/cgroup")
-	if err != nil {
-		return 0
-	}
-	var path string
-	for _, l := range strings.Split(string(b), "\n") {
-		if p, ok := strings.CutPrefix(l, "0::"); ok {
-			path = p
+// cgroupMemoryMax: the smallest memory limit in bytes of pid's cgroup and those above it; 0 if none. own: its /proc/self/cgroup.
+// root holds the host's cgroups or, without that mount, the container's own. A Kubernetes pod with the host's is told that its
+// cgroup is "/": then the one that lists pid is looked for (once, at start).
+func cgroupMemoryMax(root, own string, pid int) (limit int64) {
+	for _, v := range []struct{ line, dir, file string }{{"0::", root, "memory.max"}, {":memory:", root + "/memory", "memory.limit_in_bytes"}} { // cgroup v2, v1
+		_, path, ok := strings.Cut(own, v.line)
+		if !ok {
+			continue
+		}
+		path, _, _ = strings.Cut(path, "\n")
+		has := func(dir string) bool {
+			b, _ := os.ReadFile(dir + "/cgroup.procs")
+			return slices.Contains(strings.Fields(string(b)), strconv.Itoa(pid))
+		}
+		dir := filepath.Join(v.dir, path)
+		if !has(dir) {
+			_ = filepath.WalkDir(v.dir, func(p string, d fs.DirEntry, err error) error {
+				if err == nil && d.IsDir() && has(p) {
+					dir = p
+					return fs.SkipAll
+				}
+				return nil
+			})
+		}
+		for ; len(dir) >= len(v.dir); dir = filepath.Dir(dir) {
+			b, _ := os.ReadFile(dir + "/" + v.file)
+			if n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); err == nil && n < 1<<60 && (limit == 0 || n < limit) { // v2: "max", v1: 2^63 less a page
+				limit = n
+			}
 		}
 	}
-	// the cgroup's own directory when /sys/fs/cgroup is the host's; its root inside a cgroup namespace
-	for _, f := range []string{"/sys/fs/cgroup" + strings.TrimSuffix(path, "/") + "/memory.max", "/sys/fs/cgroup/memory.max"} {
-		if b, err := read(f); err == nil {
-			n, _ := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64) // "max": 0
-			return n
-		}
-	}
-	return 0
+	return limit
 }
 
 type noExec struct{}
@@ -238,13 +279,6 @@ func (noExec) ReportExecutable(*reporter.ExecutableMetadata) {}
 var version = "dev"
 
 func main() { os.Exit(run()) }
-
-// config is the validated command line.
-type config struct {
-	server, node, meta, metricsAddr, token string
-	calls                                  []string
-	every                                  time.Duration
-}
 
 // validate checks the flags before anything loads, so a typo fails at once with a clear message.
 func validate(server, callNames string, every time.Duration) ([]string, error) {
@@ -276,6 +310,35 @@ func defaultNode() string {
 	return h
 }
 
+// newTracer loads the profiler's tracer, with r as its reporter.
+func newTracer(ctx context.Context, r *traceReporter, hz int) (*tracer.Tracer, error) {
+	times.StartRealtimeSync(ctx, 3*time.Minute)
+	interp := interpreterconfig.AllInterpreters() // Go is symbolized in-process from gopclntab
+	interp.CUDA.Disabled = true
+	// Our probes fire inside a C method (IO#fsync, PG::Connection#exec): native resume would drop every Ruby frame (NOTES.md, Ruby track).
+	interp.Ruby.SkipNativeResume = true
+	pidns := tracer.PIDNamespaceTranslationModeNone
+	if pidNS() != 0 {
+		pidns = tracer.PIDNamespaceTranslationModeAuto // the same as parca-agent --pid-namespace-translation-mode=auto
+	}
+	trc, err := tracer.NewTracer(ctx, &tracer.Config{
+		ExecutableReporter:          noExec{},
+		TraceReporter:               r,
+		InterpretersConfig:          interp,
+		Intervals:                   times.New(5*time.Second, 5*time.Second, time.Minute),
+		SamplesPerSecond:            hz, // also sizes the stack ring (8 lost most -lock stacks)
+		FilterErrorFrames:           true,
+		FilterIdleFrames:            true,
+		KernelVersionCheck:          true,
+		TraceBufferSizeMultiplier:   1,
+		PIDNamespaceTranslationMode: pidns,
+	})
+	if err == nil {
+		trc.StartPIDEventProcessor(ctx)
+	}
+	return trc, err
+}
+
 func run() int {
 	server := flag.String("server", "http://parca:7070", "Parca server base URL (WriteRaw over the HTTP gateway); env PRIOBY_TOKEN, if set, is sent as a bearer token")
 	doFsync := flag.Bool("fsync", false, "enable the fsync probe (profile prioby_fsync)")
@@ -284,11 +347,13 @@ func run() int {
 	doChan := flag.Bool("chan", false, "time Go channel waits (blocked send, receive, select) per goroutine stack, kernel 6.6+; goroutines idle on a channel (worker loops) show their whole idle time (profile prioby_chan)")
 	doGC := flag.Bool("gc", false, "time Go GC stop-the-world pauses per process, kernel 6.6+, Go 1.21+ (profile prioby_gc)")
 	doFileio := flag.Bool("fileio", false, "time reads and writes of regular files per stack (profile prioby_fileio, label op)")
-	doRubyCPU := flag.Bool("ruby-cpu", false, "sample the CPU of Ruby threads at 19 Hz with the patched Ruby unwinder and send it as prioby_cpu (the stock agent names no Ruby frame); unwinds every process on the host like the agent's CPU profiling, so it costs about as much")
+	cpuRate := flag.String("cpu", "auto", "CPU samples per second on each CPU, of every process (profile parca_agent, the type the stock Parca agent writes); 0 = off; auto = 19, or none while a stock parca-agent runs on this host, so that no CPU time is counted twice")
+	doRubyCPU := flag.Bool("ruby-cpu", false, "beside a stock parca-agent, which names no Ruby frame: also sample the CPU of Ruby threads, as prioby_cpu (without that agent, -cpu has them)")
 	doRunq := flag.Bool("runq", false, "time CPU run-queue delay, waits to run after a wakeup or a preemption (the kernel's schedstat run_delay), per stack (profile prioby_runq)")
-	flag.BoolVar(&unixRounds, "unix", false, "with -net, also time rounds on Unix stream sockets: databases and other servers reached over a socket path (label proto=unix, no dport)")
+	doOffCPU := flag.Bool("off-cpu", false, "time every wait that took a thread off its CPU, whatever for, per stack: idle threads show their whole idle time (profile prioby_offcpu)")
+	flag.BoolVar(&unixRounds, "unix", false, "with -net, also time calls on Unix stream sockets: databases and other servers reached over a socket path (label proto=unix, no dport)")
 	doIn := flag.Bool("in", false, "time incoming HTTP/1.x requests on server sockets, from the request's first bytes read to its last response write, per route, status class and listening port, under the stack that wrote the response (profile prioby_in); HTTPS, HTTP/2 and gRPC servers are not seen")
-	slowN := flag.Int("slow", 1, "slowest network calls kept per process and flush window, each written as its own prioby_slow series with labels start and duration (0 = off)")
+	slowN := flag.Int("slow", 1, "slowest network calls kept per program in a container and flush window, each written as its own prioby_slow series with labels start and duration (0 = off)")
 	tlsCert := flag.String("tls-cert", "", "client certificate (PEM) for a Parca server or proxy that wants mutual TLS; with -tls-key. CA certificates: the system's, or SSL_CERT_FILE")
 	tlsKey := flag.String("tls-key", "", "the private key (PEM) of -tls-cert")
 	callNames := flag.String("calls", "", "count calls of these native functions, comma-separated, named as Parca shows them (e.g. main.scoreOrders, score_orders); uprobes, kernel >= 6.6 (profile prioby_calls)")
@@ -309,6 +374,11 @@ func run() int {
 		logf("%v", err)
 		return 2
 	}
+	hz, auto, err := cpuFlag(*cpuRate)
+	if err != nil {
+		logf("%v", err)
+		return 2
+	}
 	if *slowN < 0 {
 		logf("-slow %d: want 0 or more", *slowN)
 		return 2
@@ -324,7 +394,7 @@ func run() int {
 
 	pingServer := func() error {
 		a := newAgg("prioby_ping", "wait", "nanoseconds")
-		a.add(seriesKey{Comm: "prioby", PID: int64(os.Getpid())}, []frame{{Fn: "ping"}}, 1)
+		a.add(seriesKey{Comm: "prioby", PID: int64(os.Getpid())}, []frame{marker("ping")}, 1)
 		return writeRaw(ctx, *server, token, a.flush(time.Now(), time.Second))
 	}
 	if *ping {
@@ -336,11 +406,16 @@ func run() int {
 		return 0
 	}
 
+	none := !*doFsync && !*doNet && !*doLock && !*doFileio && !*doRunq && !*doOffCPU && !*doChan && !*doGC && !*doIn && hz == 0 && !*doRubyCPU && len(calls) == 0
+	if none && *doCheck { // what the installs turn on
+		*doNet, *doFsync = true, true
+	}
 	h := readHost()
+	cs := hostChecks(h, func(name string) bool { v := flag.Lookup(name).Value.String(); return v != "" && v != "false" })
 	if *doCheck {
 		say := func(l string) { fmt.Println(l) }
 		say("prioby " + version)
-		good := report(hostChecks(h, len(calls) > 0), say)
+		good := report(cs, say)
 		pingErr := pingServer()
 		if pingErr != nil {
 			say("FAIL  Parca server " + *server + ": " + pingErr.Error())
@@ -363,11 +438,17 @@ func run() int {
 			}
 		}
 		say("info  node label: " + *node)
-		if pingErr == nil {
+		if agentRuns() {
+			say("info  CPU samples: a stock parca-agent runs on this host; -cpu auto leaves them to it")
+		}
+		if pingErr == nil && agentRuns() {
 			nctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			an, err := agentNodes(nctx, *server, token)
 			cancel()
 			say(nodeLine(*node, an, err))
+		}
+		for _, l := range runningLines(ctx, cs) {
+			say(l)
 		}
 		if !good {
 			return 1
@@ -375,14 +456,17 @@ func run() int {
 		return 0
 	}
 	if unixRounds && !*doNet {
-		logf("-unix needs -net: Unix-socket rounds are part of the network probe")
+		logf("-unix needs -net: calls on Unix sockets are part of the network probe")
 		return 2
 	}
-	if !*doFsync && !*doNet && !*doLock && !*doFileio && !*doRunq && !*doChan && !*doGC && !*doIn && !*doRubyCPU && len(calls) == 0 {
-		logf("nothing to do: pass -fsync, -net, -lock, -fileio, -runq, -chan, -gc, -in, -ruby-cpu and/or -calls")
+	if none {
+		logf("nothing to do: pass -cpu, -fsync, -net, -lock, -fileio, -runq, -off-cpu, -chan, -gc, -in, -ruby-cpu and/or -calls")
 		return 2
 	}
-	cs := hostChecks(h, len(calls) > 0)
+	cs = slices.DeleteFunc(cs, func(c check) bool { return c.info })
+	can := func(part string) bool {
+		return !slices.ContainsFunc(cs, func(c check) bool { return c.part == part && !c.ok })
+	}
 	if !report(cs, func(l string) {
 		if !strings.HasPrefix(l, "ok") {
 			logf("%s", l)
@@ -391,42 +475,20 @@ func run() int {
 		logf("this host cannot run prioby (see FAIL above; prioby -check prints the full report)")
 		return 1
 	}
-	if len(calls) > 0 && h.uprobeMulti != nil {
-		calls = nil // warned above
-	}
 	mc, how, err := newMeta(*meta, *node)
 	if err != nil {
 		logf("%v", err)
 		return 2
 	}
 	logf("prioby %s: node %q, container labels %s", version, *node, how)
+	procs.see = func(id string) { mc.see(id) }
 
-	r := &traceReporter{net: newAgg("prioby_net", "net_wait", "nanoseconds"), slow: newSlowest(*slowN), j: newJoiner(), fr: newFrameStats(), waits: map[string]*waitProbe{}, in: newAgg("prioby_in", "request_time", "nanoseconds"), inj: newJoiner(), routes: newRoutes()}
-	r.in.count = "requests"
-	m := &metrics{traces: r.traces.Load, unjoined: r.j.unjoined, inUnjoined: r.inj.unjoined, missed: r.missed.Load, node: *node, checks: cs}
+	r := newTraceReporter(*slowN)
+	m := &metrics{r: r, node: *node, checks: cs, labels: mc}
+	warn = m.warn
 
 	setMemoryLimit()
-	times.StartRealtimeSync(ctx, 3*time.Minute)
-	interp := interpreterconfig.AllInterpreters() // Go is symbolized in-process from gopclntab
-	interp.CUDA.Disabled = true
-	// Our probes fire inside a C method (IO#fsync, PG::Connection#exec): native resume would drop every Ruby frame (NOTES.md, Ruby track).
-	interp.Ruby.SkipNativeResume = true
-	pidns := tracer.PIDNamespaceTranslationModeNone
-	if h.pidNested {
-		pidns = tracer.PIDNamespaceTranslationModeAuto // the same as parca-agent --pid-namespace-translation-mode=auto
-	}
-	trc, err := tracer.NewTracer(ctx, &tracer.Config{
-		ExecutableReporter:          noExec{},
-		TraceReporter:               r,
-		InterpretersConfig:          interp,
-		Intervals:                   times.New(5*time.Second, 5*time.Second, time.Minute),
-		SamplesPerSecond:            cpuHz, // perf sampling is attached only with -ruby-cpu; also sizes the stack ring (8 lost most -lock stacks)
-		FilterErrorFrames:           true,
-		FilterIdleFrames:            true,
-		KernelVersionCheck:          true,
-		TraceBufferSizeMultiplier:   1,
-		PIDNamespaceTranslationMode: pidns,
-	})
+	trc, err := newTracer(ctx, r, max(hz, cpuHz))
 	if err != nil {
 		logf("load tracer: %v", err)
 		if strings.Contains(err.Error(), "system analysis request was not handled") {
@@ -435,34 +497,38 @@ func run() int {
 		return 1
 	}
 	defer trc.Close()
-	trc.StartPIDEventProcessor(ctx)
 	if err := trc.AttachSchedMonitor(); err != nil {
 		logf("sched monitor: %v", err)
 		return 1
 	}
 
 	// An optional part that cannot load is logged, skipped and shown in /status as a warning: the others keep running.
-	skip := func(name string, err error) {
-		logf("%s: skipped: %v", name, err)
-		m.checks = append(m.checks, check{name: name, detail: err.Error()})
-	}
+	skip := func(name string, err error) { m.warn(name, "skipped: "+err.Error()) }
 	var probes []*extProbe
 	if *doNet {
-		probes = append(probes, netProbe(r.onDur, *server))
+		r.np = newNetProbe(*server, r.onDur, func(what string, err error) { m.warn(what, err.Error()) })
+		probes = append(probes, r.np.extProbe)
 	}
 	var waits []*waitProbe
 	if *doFsync {
 		waits = append(waits, fsyncProbe())
 	}
-	if *doLock {
+	if *doLock && can(partLock) {
 		waits = append(waits, lockProbe())
 	}
-	if *doFileio {
+	if *doFileio && can(partFileio) {
 		waits = append(waits, fileioProbe())
 	}
-	if *doRunq {
+	if *doRunq && can(partRunq) {
 		if w, err := runqProbe(); err != nil {
-			skip("probe runq_wait", err)
+			skip(measures["runq_wait"], err)
+		} else {
+			waits = append(waits, w)
+		}
+	}
+	if *doOffCPU {
+		if w, err := offcpuProbe(); err != nil {
+			skip(measures["offcpu_wait"], err)
 		} else {
 			waits = append(waits, w)
 		}
@@ -481,7 +547,13 @@ func run() int {
 	for _, p := range probes {
 		if err := trc.Enable(ctx, p); err != nil {
 			_ = p.Unload() // what it attached before the error
-			skip("probe "+p.meta.SampleTypes[0].Type, err)
+			skip(measures[p.meta.SampleTypes[0].Type], err)
+			switch { // its maps are closed: nothing to read at a flush
+			case r.np != nil && p == r.np.extProbe:
+				r.np = nil
+			case in != nil && p == in.extProbe:
+				in = nil
+			}
 			for i, w := range waits { // a skipped wait probe is not flushed: its maps are closed
 				if w.extProbe == p {
 					waits = append(waits[:i], waits[i+1:]...)
@@ -495,15 +567,18 @@ func run() int {
 		attached++
 		logf("probe %s attached", p.meta.SampleTypes[0].Type)
 	}
-	if *doRubyCPU { // the perf events close with the tracer (trc.Close)
-		if err := trc.AttachTracer(nil); err != nil {
-			skip("-ruby-cpu", err)
-		} else if err := trc.EnableProfiling(); err != nil {
-			skip("-ruby-cpu", err)
+	if hz > 0 || *doRubyCPU {
+		r.cpu = newCPUSampler(hz, auto, *doRubyCPU, func() error { // the perf events close with the tracer (trc.Close)
+			if err := trc.AttachTracer(nil); err != nil {
+				return err
+			}
+			return trc.EnableProfiling()
+		})
+		if err := r.cpu.check(agentRuns()); err != nil {
+			skip("-cpu", err)
+			r.cpu = nil
 		} else {
-			r.cpu = newAgg("prioby_cpu", "samples", "count")
 			attached++
-			logf("Ruby CPU sampling at %d Hz attached", cpuHz)
 		}
 	}
 
@@ -521,38 +596,12 @@ func run() int {
 	if *doGC {
 		kinds = append(kinds, kindGC)
 	}
-	chans, gcs := newAgg("prioby_chan", "chan_wait", "nanoseconds"), newAgg("prioby_gc", "gc_pause", "nanoseconds")
-	gcs.count = "pauses"
-	gcFrame := []frame{{Fn: "[GC stop-the-world]"}}
+	gw := newGoWaits()
 	var gp *grpcProbe
-	if len(kinds) > 0 {
-		if h.uprobeMulti != nil {
-			logf("grpc: Go gRPC and HTTP calls, mutex and channel waits and GC pauses are not timed: %v", h.uprobeMulti)
-		} else if h.pidNested { // its events carry the kernel's PIDs, which /proc here does not show: calls would be lost or mislabelled
-			logf("grpc: Go gRPC calls, mutex and channel waits and GC pauses are not timed in a nested PID namespace (kind); HTTP calls are timed as network rounds")
-		} else if gp, err = newGrpcProbe(goFuncsOf(kinds...), func(k seriesKey, fs []frame, dur uint64, e uint) {
+	if len(kinds) > 0 && can(partGo) {
+		if gp, err = newGrpcProbe(goFuncsOf(kinds...), func(k seriesKey, fs []frame, dur uint64, e uint) {
 			claimNs, claimN := ppsClaim(dur, e)
-			add := func(a *agg) { // fs nil: not unwound, its time shared among the stacks that were
-				if fs == nil {
-					a.addRest(k, int64(dur), 1)
-				} else {
-					a.addW(k, fs, int64(dur), claimNs, claimN)
-				}
-			}
-			switch kind := k.Proto; kind {
-			case "go-mutex":
-				k.Proto, k.Op = "", kind
-				add(r.waits["lock_wait"].agg)
-			case "chan":
-				k.Proto = ""
-				if fs != nil && !userWait(fs) {
-					fs = dropFrames // the runtime's own goroutines: they take their share of the waits not unwound, then are left out
-				}
-				add(chans)
-			case "gc":
-				k.Proto = ""
-				gcs.add(k, gcFrame, int64(dur))
-			default:
+			if !gw.add(k, fs, dur, claimNs, claimN) {
 				r.netCall(k, fs, dur, time.Now().UnixNano()-int64(dur), claimNs, claimN) // sent when the call returns
 			}
 		}); err != nil {
@@ -566,7 +615,7 @@ func run() int {
 	}
 
 	var cc *callCounter
-	if len(calls) > 0 {
+	if len(calls) > 0 && can(partCalls) {
 		if cc, err = newCallCounter(calls); err != nil {
 			skip("-calls", err)
 			cc = nil
@@ -580,8 +629,8 @@ func run() int {
 	}
 	if *metricsAddr != "" {
 		m.lock = r.waits["lock_wait"] // after the probes: a skipped one is gone from r.waits
-		m.waits = waits
-		m.serve(*metricsAddr) // after the probes: m.checks is final
+		m.waits, m.calls = waits, cc
+		m.serve(*metricsAddr)
 	}
 
 	// buffered: the tracer drains its ring into this channel every 250 ms; a slow HandleTrace (a new process
@@ -596,39 +645,42 @@ func run() int {
 	snd := &sender{server: *server, token: token, max: 30, m: m}
 	last, lastStats := time.Now(), time.Now()
 	var idleLogged [2]uint64 // idle futex waits (count, ns) at the last log line: the counters stay totals for /metrics
-	flush := func(ctx context.Context, now time.Time, final bool) {
-		// a call that waits longer (or the round before a longer idle gap) loses its stack, not its time
-		for _, e := range r.j.expire(now, 2*time.Minute) {
-			r.onDur(noStackBit, e)
+	flush := func(ctx context.Context, final bool) {
+		now := time.Now() // not the ticker's: after a slow write its tick is old, and the window would say less time than it has
+		if r.np != nil {
+			for _, e := range r.j.settle(now, final, r.np.sweep) { // lost its stack, not its time
+				r.unwoundNot(e)
+			}
 		}
 		if in != nil {
-			in.sweep()
-			for _, e := range r.inj.expire(now, 2*time.Minute) {
-				r.onReq(noStackBit, e)
+			for _, e := range r.inj.settle(now, final, in.sweep) {
+				r.in.addRest(r.reqKey(seriesKey{PID: int64(e.pid)}, e), int64(e.dur), 1)
 			}
 			r.routes.forget()
 		}
 		ss := append(append(r.net.flush(last, now.Sub(last)), r.slow.flush(last, now.Sub(last))...), r.in.flush(last, now.Sub(last))...)
 		for _, w := range waits {
-			ss = append(ss, w.flush(last, now.Sub(last))...)
+			ss = append(ss, w.flush(last, now.Sub(last), final)...)
 		}
-		ss = append(append(ss, chans.flush(last, now.Sub(last))...), gcs.flush(last, now.Sub(last))...)
+		ss = append(ss, gw.flush(last, now.Sub(last))...)
 		if r.cpu != nil {
-			ss = append(ss, cpuSeries(r.cpu.flush(last, now.Sub(last)))...)
+			ss = append(ss, r.cpu.flush(last, now.Sub(last))...)
 		}
 		if cc != nil {
 			ss = append(ss, cc.flush(last, now.Sub(last))...)
 		}
 		procs.forget() // after the flush: the processes that exited in this window kept their labels
 		addLabels(ctx, ss, *node, mc)
+		noNames.tell(ctx, mc)
+		m.tally(ss, now)
 		snd.send(ctx, ss)
 		logf("flushed %d series; traces=%d unjoined=%d in_unjoined=%d", len(ss), r.traces.Load(), r.j.unjoined(), r.inj.unjoined())
 		last = now
 		if now.Sub(lastStats) >= time.Minute {
-			logf("frames (type=total/unnamed; native names come from the server): %s", r.fr.summary())
-			logf("sampling (shift per stream): %s", streamShifts())
+			logf("frames (type=total/unnamed; native ones are named at the flush): %s", r.fr.summary())
+			logf("sampling (per stream: 2^n ns): %s", streamShifts())
 			if n, miss := r.handoffs.Load(), r.missed.Load(); n+miss > 0 {
-				logf("hand-off threads: %d rounds charged to the waking thread, %d without its stack", n, miss)
+				logf("hand-off threads: %d calls charged to the waking thread, %d without its stack", n, miss)
 			}
 			if l := r.waits["lock_wait"]; l != nil {
 				if n, ns := l.idleN.Load(), l.idleNs.Load(); n > idleLogged[0] {
@@ -649,11 +701,14 @@ func run() int {
 			case <-ctx.Done():
 				// SIGTERM: write the current window and the pending ones, within 5 s (Docker kills after 10 s).
 				fctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				flush(fctx, time.Now(), true)
+				flush(fctx, true)
 				cancel()
+				if n, _ := snd.windows(); n > 0 {
+					logf("stopping: %d windows that Parca has not taken are lost", n)
+				}
 				return
-			case now := <-t.C:
-				flush(ctx, now, false)
+			case <-t.C:
+				flush(ctx, false)
 			}
 		}
 	}()
@@ -663,6 +718,15 @@ func run() int {
 			tickStreams()
 		}
 	}()
+	if r.cpu != nil {
+		go func() {
+			for range time.Tick(time.Minute) {
+				if err := r.cpu.check(agentRuns()); err != nil {
+					logf("-cpu: %v", err)
+				}
+			}
+		}()
+	}
 
 	// executables started since the last scan: reading a large one takes seconds, so not in flush, which
 	// would write late
@@ -692,7 +756,14 @@ func run() int {
 			}
 		case <-trc.Done():
 			logf("tracer stopped: unrecoverable error")
-			return 1 // non-zero, so restart: on-failure / Kubernetes restart it
+			stop()
+			<-flushed // as at SIGTERM
+			return 1  // non-zero, so restart: on-failure / Kubernetes restart it
+		case err := <-ringBroken:
+			logf("%v: starting again", err)
+			stop()
+			<-flushed
+			return 1
 		case <-ctx.Done():
 			<-flushed // the last window is written (or 5 s passed)
 			return 0

@@ -1,5 +1,7 @@
 # Release readiness: what stands between Prioby and its users
 
+> **History.** This page is a record and is not kept up to date: it describes older versions, with a Parca agent beside the collector. What is open today is in [gaps.md](gaps.md); how Prioby works today is in the [docs](../README.md).
+
 Written 2026-12-17. Goal: give Prioby to users as a **plug-and-play tool** that finds the I/O blockers in their code by function name (database, network, disk), compares functions before and after a deploy, and covers what the kernel cannot see through one-line SDKs. Easy guides are part of the goal.
 
 How this list was made: seven reviewers read the repository (collector and install, SDKs, user journey and guides, open plan items, engineering and release, the lab's measured comparison) and public vendor pages (competitors). A separate reviewer per area then tried to refute each finding against the files and pages it cites. Of 170 findings, 134 were confirmed, 36 were corrected (the corrected wording is used here) and none were refuted. A final reviewer looked for whole topics nobody covered. Duplicates are merged below. Each item names the file that shows the current state.

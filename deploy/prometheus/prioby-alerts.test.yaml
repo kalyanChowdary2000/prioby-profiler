@@ -43,4 +43,4 @@ tests:
           - exp_labels: { severity: info, job: prioby, instance: "idle:9464" }
             exp_annotations:
               summary: "Prioby on idle:9464 has written nothing for an hour"
-              description: "Normal on an idle host (nothing waited). On a busy one, its probes see nothing: check its log for 'probe ... attached' and the Health page."
+              description: "Normal only on an idle host whose CPU a Parca agent samples. Else its probes see nothing: check its log for 'probe ... attached' and the Health page."

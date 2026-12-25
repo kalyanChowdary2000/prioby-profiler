@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 // What running Prioby costs the apps it watches, and what it uses itself.
-// For each mode (no profiler; Parca agent only; agent + collector with its defaults; + every optional probe:
-// -lock -fileio -runq -in -chan -gc), each app
+// For each mode (off: no profiler; prioby: the collector with its defaults; prioby-all: + every optional probe,
+// -lock -fileio -runq -in -chan -gc; agent: only a stock Parca agent of your own, to compare), each app
 // gets the same mixed load (CPU, memory, disk, database, HTTP endpoints, 8 workers) while capped at --cpus CPUs, so
 // time the profiler takes from the app shows as fewer requests per second and slower requests. Rounds interleave the
 // modes (each round starts at a different one) so drift on the host is spread over all of them. During each load the
 // collector, the agent and Parca are sampled with docker stats.
 // usage: node overhead.mjs [--seconds 30] [--rounds 3] [--cpus 1] [--targets go-plain,node-noflags,python-plain,java-plain]
-//          [--modes off,agent,prioby,prioby-all] [--compose "-p prioby-ob -f deploy/compose.yml -f override.yml"]
+//          [--modes off,prioby,prioby-all] [--compose "-p prioby-ob -f deploy/compose.yml -f override.yml"]
 // needs: the tool-matrix base and the plain apps up (docker compose -f docker-compose.yml up -d; and
 // docker compose -f apps/<lang>/compose.yml --profile plain up -d <service>), the Prioby compose stack (deploy/compose.yml).
-// It stops and starts the collector and the agent of that stack, and leaves them on with the defaults at the end.
+// It stops and starts the collector of that stack (and stops the --agent container, if there is one), and leaves it on with the defaults at the end.
 import { execFile } from "node:child_process"
 import { writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
@@ -26,16 +26,16 @@ const COMPOSE = arg("compose", "-p prioby-ob -f deploy/compose.yml").split(/\s+/
 const COLLECTOR = arg("collector", "prioby-ob-prioby-1"), AGENT = arg("agent", "prioby-ob-parca-agent-1"), PARCA = arg("parca", "prioby-ob-parca-1")
 const TARGETS = { "go-plain": "tm-go-plain", "node-noflags": "tm-node-noflags", "python-plain": "tm-python-plain", "java-plain": "tm-java-plain", "dotnet-plain": "tm-dotnet-plain", "ruby-plain": "tm-ruby-plain" }
 const SELECTED = arg("targets", "go-plain,node-noflags,python-plain,java-plain").split(",")
-const MODES = arg("modes", "off,agent,prioby,prioby-all").split(",")
+const MODES = arg("modes", "off,prioby,prioby-all").split(",")
 const LOAD = [["GET", "/cpu", 15], ["POST", "/memory", 15], ["POST", "/disk", 15], ["GET", "/db", 25], ["GET", "/net", 25]]
 for (const t of SELECTED) if (!TARGETS[t]) throw new Error(`unknown target ${t}`)
 for (const m of MODES) if (!["off", "agent", "prioby", "prioby-all"].includes(m)) throw new Error(`unknown mode ${m}`)
 
 const docker = (...a) => exec("docker", a, { maxBuffer: 1 << 24 })
 async function setMode(mode) {
-  if (mode === "off" || mode === "agent") await docker("stop", COLLECTOR).catch(() => {})
-  if (mode === "off") await docker("stop", AGENT).catch(() => {})
-  else await docker("start", AGENT)
+  if (!mode.startsWith("prioby")) await docker("stop", COLLECTOR).catch(() => {})
+  if (mode === "agent") await docker("start", AGENT)
+  else await docker("stop", AGENT).catch(() => {}) // none in the install; one of your own would take the CPU samples over
   if (mode.startsWith("prioby")) {
     const on = String(mode === "prioby-all")
     await exec("docker", ["compose", ...COMPOSE, "up", "-d", "--no-deps", "--force-recreate", "prioby"],

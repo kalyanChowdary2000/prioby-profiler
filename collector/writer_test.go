@@ -2,12 +2,18 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
-	"errors"
+	"encoding/pem"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,9 +22,22 @@ import (
 
 func writeFile(p, s string) error { return os.WriteFile(p, []byte(s), 0o600) }
 
+// parcaServer is a server that answers a write as Parca does; f sees the body first, and may answer itself (true).
+func parcaServer(t *testing.T, f func(w http.ResponseWriter, r *http.Request, body string) bool) *httptest.Server {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if !f(w, r, string(b)) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, "{}")
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
 func window(name string) []series {
 	a := newAgg(name, "wait", "nanoseconds")
-	a.add(seriesKey{Comm: "app", PID: 7, Container: "abc"}, []frame{{Fn: "f"}}, 5)
+	a.add(seriesKey{Comm: "app", PID: 7, Container: "abc"}, []frame{marker("f")}, 5)
 	return a.flush(time.Unix(100, 0), 10*time.Second)
 }
 
@@ -31,12 +50,10 @@ func TestWriteRawTokenAndLabels(t *testing.T) {
 		}
 	}
 	var auth string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := parcaServer(t, func(_ http.ResponseWriter, r *http.Request, b string) bool {
 		auth = r.Header.Get("Authorization")
-		b, _ := io.ReadAll(r.Body)
-		json.Unmarshal(b, &body)
-	}))
-	defer srv.Close()
+		return json.Unmarshal([]byte(b), &body) != nil
+	})
 	ss := window("prioby_net")
 	addLabels(context.Background(), ss, "n1", nil)
 	if err := writeRaw(context.Background(), srv.URL, "tok", ss); err != nil {
@@ -49,7 +66,7 @@ func TestWriteRawTokenAndLabels(t *testing.T) {
 	for _, l := range body.Series[0].Labels.Labels {
 		names = append(names, l.Name+"="+l.Value)
 	}
-	if got := strings.Join(names, ","); got != "__name__=prioby_net,comm=app,container_id=abc,node=n1,pid=7,prioby_version=dev" {
+	if got := strings.Join(names, ","); got != "__name__=prioby_net,comm=app,container=abc,container_id=abc,node=n1,prioby_version=dev" {
 		t.Errorf("labels %s", got)
 	}
 	if err := writeRaw(context.Background(), srv.URL, "", ss); err != nil || auth != "" {
@@ -60,19 +77,18 @@ func TestWriteRawTokenAndLabels(t *testing.T) {
 func TestSenderRetriesAndDrops(t *testing.T) {
 	var up atomic.Bool
 	var got []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := parcaServer(t, func(w http.ResponseWriter, _ *http.Request, b string) bool {
 		if !up.Load() {
 			http.Error(w, "down", http.StatusServiceUnavailable)
-			return
+			return true
 		}
-		b, _ := io.ReadAll(r.Body)
 		for _, n := range []string{"w1", "w2", "w3", "w4"} {
-			if strings.Contains(string(b), `"value":"`+n+`"`) {
+			if strings.Contains(b, `"value":"`+n+`"`) {
 				got = append(got, n)
 			}
 		}
-	}))
-	defer srv.Close()
+		return false
+	})
 	m := &metrics{}
 	s := &sender{server: srv.URL, max: 2, m: m}
 	ctx := context.Background()
@@ -94,8 +110,11 @@ func TestSenderRetriesAndDrops(t *testing.T) {
 }
 
 func TestMetricsText(t *testing.T) {
-	n := func(v uint64) func() uint64 { return func() uint64 { return v } }
-	m := &metrics{traces: n(12), unjoined: n(3), inUnjoined: n(5), missed: n(6), lock: &waitProbe{}}
+	r := newTraceReporter(1)
+	r.traces.Add(12)
+	r.missed.Add(6)
+	r.j.dropped, r.inj.dropped = 3, 5
+	m := &metrics{r: r, lock: &waitProbe{}}
 	m.waits = []*waitProbe{m.lock, {}}
 	m.lock.tracesLost.Add(4)
 	m.waits[1].tracesLost.Add(5)
@@ -112,9 +131,10 @@ func TestMetricsText(t *testing.T) {
 }
 
 func TestStatusJSON(t *testing.T) {
-	n := func(v uint64) func() uint64 { return func() uint64 { return v } }
-	m := &metrics{traces: n(12), unjoined: n(3), inUnjoined: n(0), missed: n(0), node: "n1",
-		checks: []check{{name: "BTF", ok: true}, {name: "arch", detail: "tested on arm64 only"}, {name: "tracefs", detail: "mount it", fatal: true}}}
+	r := newTraceReporter(1)
+	r.traces.Add(12)
+	m := &metrics{r: r, node: "n1", checks: []check{{name: "BTF", ok: true}, {name: "arch", detail: "tested on arm64 only"}, {name: "tracefs", detail: "mount it", fatal: true}}}
+	m.warn("net: DNS lookups are not timed", "no such function") // after the start too
 	m.windowsDropped.Add(4)
 	var b strings.Builder
 	if err := m.status(&b); err != nil {
@@ -124,12 +144,14 @@ func TestStatusJSON(t *testing.T) {
 		Node           string
 		WindowsDropped uint64
 		Traces         uint64
+		CPU            string
+		Untimed        []untimedConn
 		Checks         []struct{ Name, Status, Detail string }
 	}
 	if err := json.Unmarshal([]byte(b.String()), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Node != "n1" || got.WindowsDropped != 4 || got.Traces != 12 || len(got.Checks) != 3 ||
+	if got.Node != "n1" || got.WindowsDropped != 4 || got.Traces != 12 || got.CPU != "off" || got.Untimed == nil || len(got.Checks) != 4 || got.Checks[3].Status != "warn" ||
 		got.Checks[0].Status != "ok" || got.Checks[1].Status != "warn" || got.Checks[2].Status != "fail" || got.Checks[2].Detail != "mount it" {
 		t.Errorf("status: %s", b.String())
 	}
@@ -137,19 +159,18 @@ func TestStatusJSON(t *testing.T) {
 
 func TestSenderDropsRejectedWindow(t *testing.T) {
 	var got []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		if strings.Contains(string(b), `"value":"bad"`) {
+	srv := parcaServer(t, func(w http.ResponseWriter, _ *http.Request, b string) bool {
+		if strings.Contains(b, `"value":"bad"`) {
 			http.Error(w, "too large", http.StatusRequestEntityTooLarge)
-			return
+			return true
 		}
-		if strings.Contains(string(b), `"value":"slow"`) {
+		if strings.Contains(b, `"value":"slow"`) {
 			http.Error(w, "slow down", http.StatusTooManyRequests)
-			return
+			return true
 		}
 		got = append(got, "ok")
-	}))
-	defer srv.Close()
+		return false
+	})
 	m := &metrics{}
 	s := &sender{server: srv.URL, max: 30, m: m}
 	s.send(context.Background(), window("bad"))
@@ -163,8 +184,11 @@ func TestSenderDropsRejectedWindow(t *testing.T) {
 	}
 }
 
+// The certificate is read again for each connection: one renewed on disk needs no restart, which would lose the kept windows.
 func TestUseClientCert(t *testing.T) {
-	if err := useClientCert("", ""); err != nil || httpClient != http.DefaultClient {
+	old := httpClient
+	defer func() { httpClient = old }()
+	if err := useClientCert("", ""); err != nil || httpClient != old {
 		t.Fatalf("none: %v", err)
 	}
 	if err := useClientCert("c.pem", ""); err == nil {
@@ -173,18 +197,175 @@ func TestUseClientCert(t *testing.T) {
 	if err := useClientCert("/nonexistent/c.pem", "/nonexistent/k.pem"); err == nil {
 		t.Fatal("missing files accepted")
 	}
+	cert, key := filepath.Join(t.TempDir(), "c.pem"), filepath.Join(t.TempDir(), "k.pem")
+	issue := func(serial int64) {
+		pub, priv, _ := ed25519.GenerateKey(nil)
+		c := &x509.Certificate{SerialNumber: big.NewInt(serial), NotAfter: time.Now().Add(time.Hour)}
+		der, err := x509.CreateCertificate(rand.Reader, c, c, pub, priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pk, _ := x509.MarshalPKCS8PrivateKey(priv)
+		_ = writeFile(cert, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+		_ = writeFile(key, string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pk})))
+	}
+	var seen int64
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.TLS.PeerCertificates[0].SerialNumber.Int64()
+		_, _ = io.WriteString(w, "{}")
+	}))
+	srv.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert}
+	srv.StartTLS()
+	defer srv.Close()
+	for serial := int64(1); serial <= 2; serial++ {
+		issue(serial)
+		if serial == 1 {
+			if err := useClientCert(cert, key); err != nil {
+				t.Fatal(err)
+			}
+			httpClient.Transport.(*http.Transport).TLSClientConfig.InsecureSkipVerify = true
+		}
+		if err := writeRaw(context.Background(), srv.URL, "", window("w")); err != nil || seen != serial {
+			t.Errorf("certificate %d on disk, the server saw %d: %v", serial, seen, err)
+		}
+		srv.CloseClientConnections()
+	}
+}
+
+// Only Parca's own answer means stored. A window stays for every answer that can change, and goes when it cannot.
+func TestSenderAnswers(t *testing.T) {
+	logs := captureLog(t)
+	for _, c := range []struct {
+		code       int
+		loc, body  string
+		kept, says string
+	}{
+		{302, "/login", "", "kept", "PRIOBY_TOKEN"},
+		{307, "/login?state=abc", "", "kept", "sends on to /login: "},
+		{200, "", "<html>Sign in</html>", "kept", "not Parca's answer"},
+		{401, "", "no", "kept", "401"},
+		{404, "", "no route", "kept", "404"},
+		{429, "", "slow down", "kept", "429"},
+		{503, "", "down", "kept", "503"},
+		{400, "", `{"code":3, "message":"read tcp 10.0.0.1:7070->10.0.0.2:5: i/o timeout"}`, "kept", "i/o timeout"},
+		{400, "", `{"code":3, "message":"failed to parse profile"}`, "dropped", "parse"},
+		{413, "", "too large", "dropped", "413"},
+	} {
+		asked := 0
+		srv := parcaServer(t, func(w http.ResponseWriter, r *http.Request, _ string) bool {
+			asked++
+			if r.URL.Path == "/login" { // what a client that follows the redirect sees
+				return false
+			}
+			w.Header().Set("Location", c.loc)
+			w.WriteHeader(c.code)
+			_, _ = io.WriteString(w, c.body)
+			return true
+		})
+		s := &sender{server: srv.URL, max: 30, m: &metrics{}}
+		s.send(context.Background(), window("w"))
+		kept := "kept"
+		if len(s.pending) == 0 {
+			kept = "dropped"
+		}
+		if l := logs(); kept != c.kept || asked != 1 || s.m.lastWrite.Load() != 0 || !strings.Contains(l, c.says) {
+			t.Errorf("%d %s%s: %s after %d requests (want %s after 1), last write %d; logged %q (want %q in it)", c.code, c.loc, c.body, kept, asked, c.kept, s.m.lastWrite.Load(), l, c.says)
+		}
+	}
+}
+
+// An outage is one line when it begins, and one when it is over.
+func TestSenderLogsOutageOnce(t *testing.T) {
+	logs := captureLog(t)
+	var up atomic.Bool
+	srv := parcaServer(t, func(w http.ResponseWriter, _ *http.Request, _ string) bool {
+		if !up.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+		return !up.Load()
+	})
+	s := &sender{server: srv.URL, max: 3, m: &metrics{}}
+	for range 40 {
+		s.send(context.Background(), window("w"))
+	}
+	if l := logs(); strings.Count(l, "\n") != 1 || *s.m.writeError.Load() == nil {
+		t.Errorf("40 failed flushes logged %q", l)
+	}
+	up.Store(true)
+	s.send(context.Background(), window("w"))
+	s.send(context.Background(), window("w"))
+	if l := logs(); strings.Count(l, "\n") != 1 || !strings.Contains(l, "37 windows dropped") || *s.m.writeError.Load() != nil {
+		t.Errorf("the end of the outage logged %q", l)
+	}
+}
+
+// captureLog collects what logf writes; each call of the result returns it and starts again.
+func captureLog(t *testing.T) func() string {
+	old := os.Stderr
+	f, err := os.CreateTemp(t.TempDir(), "log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = f
+	t.Cleanup(func() { os.Stderr = old; f.Close() })
+	return func() string {
+		b, _ := os.ReadFile(f.Name())
+		_ = f.Truncate(0)
+		_, _ = f.Seek(0, 0)
+		return string(b)
+	}
+}
+
+// A window of a busy node goes in several writes: a proxy's usual limit is 1 MiB. It counts as one window, sent or not.
+func TestSenderSplitsWindow(t *testing.T) {
+	var got, writes, largest int
+	fail := 0
+	srv := parcaServer(t, func(w http.ResponseWriter, _ *http.Request, b string) bool {
+		if writes++; writes == fail {
+			w.WriteHeader(http.StatusBadGateway)
+			return true
+		}
+		got, largest = got+strings.Count(b, `"rawProfile"`), max(largest, len(b))
+		return false
+	})
+	var ss []series
+	for range 5 {
+		ss = append(ss, busyWindow()...)
+	}
+	s := &sender{server: srv.URL, max: 2, m: &metrics{}}
+	fail = 2
+	s.send(context.Background(), ss) // its first part is stored, the second fails
+	if n, _ := s.windows(); n != 1 || s.m.pendingWindows.Load() != 1 || writes != 2 {
+		t.Fatalf("%d windows wait after %d writes", n, writes)
+	}
+	s.send(context.Background(), nil)
+	if got != len(ss) || largest >= 1<<20 || len(s.pending) != 0 || s.m.windowsDropped.Load() != 0 {
+		t.Errorf("%d of %d series stored in %d writes, the largest %d bytes; %d wait", got, len(ss), writes, largest, len(s.pending))
+	}
+	srv.Close()
+	for range 4 {
+		s.send(context.Background(), ss)
+	}
+	if n, _ := s.windows(); n != 2 || s.m.windowsDropped.Load() != 2 {
+		t.Errorf("%d windows wait (want 2), %d dropped (want 2)", n, s.m.windowsDropped.Load())
+	}
 }
 
 func TestAgentNodes(t *testing.T) {
 	var q string
+	answer := `{"series":[{"labelset":{"labels":[{"name":"node","value":"ob-node"}]}},{"labelset":{"labels":[{"name":"node","value":"a"}]}}]}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q = r.URL.Query().Get("query") + " " + r.URL.Query().Get("sumBy")
-		w.Write([]byte(`{"series":[{"labelset":{"labels":[{"name":"node","value":"ob-node"}]}},{"labelset":{"labels":[{"name":"node","value":"a"}]}}]}`))
+		w.Write([]byte(answer))
 	}))
 	defer srv.Close()
 	got, err := agentNodes(context.Background(), srv.URL, "")
 	if err != nil || strings.Join(got, ",") != "a,ob-node" || q != "parca_agent:samples:count:cpu:nanoseconds:delta{} node" {
 		t.Fatalf("nodes %v %v, query %q", got, err, q)
+	}
+	answer = "<!DOCTYPE html>" // Parca v0.30.1 without data
+	if got, err = agentNodes(context.Background(), srv.URL, ""); len(got) != 0 || err != nil {
+		t.Errorf("a new Parca: nodes %v %v", got, err)
 	}
 	for _, c := range []struct {
 		agent []string
@@ -199,16 +380,5 @@ func TestAgentNodes(t *testing.T) {
 		if l := nodeLine("docker-host", c.agent, c.err); !strings.HasPrefix(l, c.want) {
 			t.Errorf("%v %v: %s", c.agent, c.err, l)
 		}
-	}
-}
-
-func TestPermanent(t *testing.T) {
-	for code, want := range map[int]bool{400: true, 413: true, 401: false, 403: false, 408: false, 429: false, 500: false, 503: false} {
-		if got := permanent(&statusError{code: code}); got != want {
-			t.Errorf("%d: permanent=%v, want %v", code, got, want)
-		}
-	}
-	if permanent(errors.New("dial: refused")) {
-		t.Error("a network error is not permanent")
 	}
 }

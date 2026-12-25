@@ -374,16 +374,32 @@ func readTaskStruct(coll *cebpf.CollectionSpec, maps map[string]*cebpf.Map,
 
 // determineStackPtregs determines the offset of `struct pt_regs` within the entry stack
 // when the `stack` field offset within `task_struct` is already known.
+//
+// The program answers for any thread of this process that enters a system call. Two at the
+// same time mix their answers: the read fails, or gives one thread's registers with the
+// other's stack, and every stack unwound from the kernel is then wrong. The offset is the
+// same for all threads: read until two answers agree.
 func determineStackPtregs(coll *cebpf.CollectionSpec, maps map[string]*cebpf.Map,
 	vars *SysConfigVars,
 ) error {
-	data, ptregs, err := readTaskStruct(coll, maps, libpf.SymbolValue(vars.task_stack_offset))
-	if err != nil {
-		return err
+	const maxStackSize = 64 * 1024
+	var err error
+	last := uint64(0)
+	for range 50 {
+		data, ptregs, readErr := readTaskStruct(coll, maps, libpf.SymbolValue(vars.task_stack_offset))
+		if err = readErr; errors.Is(err, errSystemAnalysisFailed) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		offset := ptregs - binary.LittleEndian.Uint64(data)
+		if offset == last && offset < maxStackSize {
+			vars.stack_ptregs_offset = uint32(offset)
+			return nil
+		}
+		last = offset
 	}
-	stackBase := binary.LittleEndian.Uint64(data)
-	vars.stack_ptregs_offset = uint32(ptregs - stackBase)
-	return nil
+	return errors.Join(errors.New("no two reads of the entry stack agree"), err)
 }
 
 // determineTargetPIDNamespaceLevel reads the profiler's own task_struct to discover

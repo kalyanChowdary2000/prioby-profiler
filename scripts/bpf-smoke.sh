@@ -5,6 +5,7 @@
 #   sh scripts/bpf-smoke.sh            # compose.yml's capabilities (all others dropped), default probes (-fsync -net)
 #   sh scripts/bpf-smoke.sh all        # --privileged, every probe (-fsync -net -lock -fileio -runq -in -chan -gc)
 #   sh scripts/bpf-smoke.sh caps-all   # compose.yml's capabilities, every probe (the LSM's default profile applies)
+#   sh scripts/bpf-smoke.sh kernel     # no Parca: collector/kernel_test.go, what the probes measure against what an app did
 # Starts its own Parca and collector (containers prioby-smoke*, network prioby-smoke), removed at the end.
 # Not next to another prioby that runs -lock, -fileio or -in: a collector with those clears prioby's kprobe events at start.
 set -eu
@@ -17,7 +18,14 @@ case $mode in
   default) run=$caps flags="-fsync -net" want=2 ;;
   all) run=--privileged flags=$all want=6 ;; # -chan and -gc attach with -net's Go probes: no line of their own
   caps-all) run=$caps flags=$all want=6 ;;
-  *) echo "unknown mode: $mode (default, all, caps-all)"; exit 2 ;;
+  kernel)
+    cd "$(dirname "$0")/.."
+    docker build -q --target build -t prioby:kerneltest -f collector/Dockerfile .
+    # -c: "go test" alone builds a binary without a symbol table, where -calls finds nothing. -v /tmp: the test files on
+    # the host's disk, not only on the container's overlayfs.
+    exec docker run --rm --privileged --pid host -v /sys/kernel/debug:/sys/kernel/debug -v /tmp prioby:kerneltest \
+      sh -c "go test -c -o /tmp/kernel.test . && /tmp/kernel.test -test.v -test.run ${2:-Kernel}" ;;
+  *) echo "unknown mode: $mode (default, all, caps-all, kernel)"; exit 2 ;;
 esac
 
 cleanup() {
@@ -60,7 +68,7 @@ fail=""
 [ "$(docker inspect -f '{{.State.Running}}' prioby-smoke)" = true ] || fail="$fail; the collector exited"
 [ "$got" -ge "$want" ] || fail="$fail; $got of $want probes attached"
 [ "$last" != 0 ] || fail="$fail; no write to Parca"
-if docker logs prioby-smoke 2>&1 | grep -q 'grpc: .*not timed'; then
+if docker logs prioby-smoke 2>&1 | grep -q '(uprobe_multi)'; then
   echo "note: Go per-goroutine probes (-net's Go calls, -chan, -gc, Go mutex) are off on this kernel (they need uprobe_multi, 6.6+)"
 fi
 [ -z "$fail" ] || { echo "FAILED${fail}"; exit 1; }

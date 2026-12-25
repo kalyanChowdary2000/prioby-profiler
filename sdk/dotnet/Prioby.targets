@@ -1,0 +1,7 @@
+<Project>
+  <!-- in the NuGet package: the SDK's folder beside the app, in its build output and when it is published -->
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)../prioby/**" Link="prioby/%(RecursiveDir)%(Filename)%(Extension)" Visible="false"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+</Project>

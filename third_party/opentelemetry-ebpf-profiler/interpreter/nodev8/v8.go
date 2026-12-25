@@ -222,7 +222,7 @@ const (
 
 	// lruFileToDebugIDCacheSize is the LRU size for caching file name to debug ID mappings.
 	// Node.js applications (including dependencies) can typically have a large number of JS files.
-	lruFileToDebugIDCacheSize = 128 * 1024
+	lruFileToDebugIDCacheSize = 1024 // 128 * 1024 took 8 MiB for every Node.js process
 
 	// The native pointer size in bytes for 64-bit architectures
 	pointerSize = 8
@@ -1262,15 +1262,18 @@ func (i *v8Instance) readCode(taggedPtr, sfiPtr libpf.Address, sfi *v8SFI) (*v8C
 	codeKind := uint8((codeFlags & vms.CodeKind.FieldMask) >> vms.CodeKind.FieldShift)
 
 	// Read in full source position tables
+	var codePositionTable []byte
 	sourcePositionPtr := npsr.Ptr(code, uint(vms.Code.SourcePositionTable))
-	sourcePositionPtr, err = i.getTypedObject(sourcePositionPtr, types.SourcePositionTable)
-	if err != nil {
-		return nil, fmt.Errorf("code source position pointer read: %v", err)
-	}
-	codePositionTable, err := i.readFixedTable(sourcePositionPtr, 1, 0)
-	if err != nil {
-		return nil, fmt.Errorf("code source position table read: %v", err)
-	}
+	if isHeapObject(sourcePositionPtr) || codeKind == vms.CodeKind.Baseline {
+		sourcePositionPtr, err = i.getTypedObject(sourcePositionPtr, types.SourcePositionTable)
+		if err != nil {
+			return nil, fmt.Errorf("code source position pointer read: %v", err)
+		}
+		codePositionTable, err = i.readFixedTable(sourcePositionPtr, 1, 0)
+		if err != nil {
+			return nil, fmt.Errorf("code source position table read: %v", err)
+		}
+	} // else V8 kept no positions for this code: its frames show the function, without the line
 
 	// Baseline Code does not have deoptimization data
 	if codeKind == vms.CodeKind.Baseline {
@@ -1289,6 +1292,15 @@ func (i *v8Instance) readCode(taggedPtr, sfiPtr libpf.Address, sfi *v8SFI) (*v8C
 
 	// Read the deoptimization data
 	deoptimizationDataPtr := npsr.Ptr(code, uint(vms.Code.DeoptimizationData))
+	if !isHeapObject(deoptimizationDataPtr) { // V8 kept none, so nothing was inlined here
+		return &v8Code{
+			codeDeltaToPosition: make(map[uint32]sourcePosition),
+			sfi:                 sfi,
+			codePositionTable:   codePositionTable,
+			sfiPtr:              sfiPtr,
+			codeKind:            codeKind,
+		}, nil
+	}
 	deoptimizationDataPtr, err = i.getTypedObject(deoptimizationDataPtr, types.DeoptimizationData)
 	if err != nil {
 		return nil, fmt.Errorf("deoptimization data pointer read: %v", err)

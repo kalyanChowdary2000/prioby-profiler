@@ -1,11 +1,11 @@
 // The page's pure logic (ui/views.js), without a browser: node --test ui/views.test.mjs
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { compareRows, dataStart, rangeOf, timeOf, toLocalInput, sortValue, groupApps, healthLine, nodeMismatch, gettingStarted, compareWindows, compareCommand, chartTable } from "./views.js"
+import { compareRows, dataStart, rangeOf, timeOf, toLocalInput, sortValue, groupApps, healthLine, nodeMismatch, gettingStarted, compareWindows, compareCommand, buildsOf, chartTable } from "./views.js"
 import { WAITS } from "../tools/compare/compare.mjs"
 
 const side = (calls, nsPerCall) => ({ calls, ns: calls * nsPerCall, nsPerCall })
-const row = (fn, a, b) => ({ fn, a, b })
+const row = (fn, a, b, more) => ({ fn, a, b, ratio: b.nsPerCall / a.nsPerCall, ...more })
 
 test("compareRows: every wait kind of compare.mjs has a row, past the kinds with a label of their own", () => {
   // one row in each of WAITS' tables, as /api/compare answers; the page labels only the first few (UI-1: it threw here)
@@ -17,31 +17,33 @@ test("compareRows: every wait kind of compare.mjs has a row, past the kinds with
   const last = rows.find((r) => r.fn === `f${WAITS.length - 1}`)
   assert.deepEqual(last.sig, [WAITS.at(-1)[0], "var(--wait)"]) // no label: its title
   assert.equal(last.change, 100)
+  // a route is no function: the page makes no link of it
+  const [get] = compareRows({ waits: { [WAITS.at(-1)[0]]: [row("GET /", side(20, 1e6), side(20, 1e6), { route: true })] }, cpu: [] }, () => null, [])
+  assert.deepEqual([get.route, get.what], [true, "per request"])
 })
 
-test("compareRows: judged like the gate, most slower first", () => {
-  const out = {
-    waits: { Net: [row("few", side(5, 1e6), side(5, 9e6)), row("slower", side(10, 1e6), side(10, 1.5e6))] },
-    cpu: [
-      { fn: "perCall", a: { ...side(10, 1e6), share: 0.2 }, b: { ...side(10, 0.5e6), share: 0.1 } },
-      { fn: "share", a: { ns: 1, calls: 0, nsPerCall: null, share: 0.1 }, b: { ns: 1, calls: 0, nsPerCall: null, share: 0.13 } },
-      { fn: "tiny", a: { ns: 1, calls: 0, nsPerCall: null, share: 0.001 }, b: { ns: 1, calls: 0, nsPerCall: null, share: 0.5 } },
-      { fn: "fewCpu", a: { ...side(3, 1e6), share: 0.3 }, b: { ...side(3, 1e6), share: 0.6 } },
-    ],
-  }
-  const rows = compareRows(out, () => null, ["CPU", "x"])
-  assert.deepEqual(rows.map((r) => r.fn), ["slower", "share", "perCall", "few", "tiny", "fewCpu"])
-  const by = Object.fromEntries(rows.map((r) => [r.fn, r]))
-  assert.equal(by.slower.change, 50)
-  assert.equal(by.perCall.change, -50)
-  assert.equal(by.perCall.what, "CPU per call")
-  assert.ok(Math.abs(by.share.change - 30) < 1e-9)
-  assert.equal(by.few.note, "too few calls to judge")
-  assert.equal(by.tiny.note, "too small to judge")
-  assert.equal(by.fewCpu.change, null) // counted calls on both sides, too few: compare.mjs does not fall back to the share
-  // a rise compare.mjs's gate called noise (too few CPU samples, under 1 ms more per call) is not shown as slower
-  const noisy = compareRows({ waits: { Net: [{ ...row("dns", side(50, 1e5), side(50, 2e5)), gate: "noise" }] }, cpu: [] }, () => null, ["CPU", "x"])
-  assert.equal(noisy[0].change, null); assert.equal(noisy[0].note, "+100%, within noise")
+test("compareRows: what the gate said of each row, what got slower first", () => {
+  const cpu = (fn, a, b, more) => ({ fn, a: { ns: 1, calls: 0, nsPerCall: null, share: a }, b: { ns: 1, calls: 0, nsPerCall: null, share: b }, ...more }), slower = (how, ratio) => ({ gate: "slower", how, ratio })
+  const rows = compareRows({
+    waits: {
+      Net: [row("few", side(5, 1e6), side(5, 9e6), { why: "too few calls to judge" }), row("faster", side(50, 4e6), side(50, 1e6)), row("same", side(50, 1e6), side(50, 1.1e6)), row("time", side(50, 1e6), side(50, 5e6), slower("time", 5)),
+        row("items", side(60, 2e7), side(6000, 1e6), slower("calls", 100)), row("fresh", side(0, null), side(90, 2e7), slower("new", null))],
+      Failed: [row("down", side(0, null), side(6000, 1e6), slower("failed", null))],
+    },
+    cpu: [cpu("share", 0.9, 0.99, slower("cpu", 10)), cpu("other", 0.1, 0.01, { ratio: 1 }), { ...row("counted", side(10, 1e6), side(10, 0.5e6)), a: { ...side(10, 1e6), share: 0.2 }, b: { ...side(10, 0.5e6), share: 0.1 } }],
+  }, () => null, ["CPU", "x"])
+  const by = Object.fromEntries(rows.map((r) => [r.fn, r])), show = (r) => [r.before, r.what, r.after, r.slower]
+  assert.deepEqual(rows.map((r) => r.fn), ["time", "items", "fresh", "down", "share", "same", "other", "counted", "faster", "few"])
+  assert.deepEqual(show(by.time), ["1.00 ms", "per call", "5.00 ms", "5.0× the time"]); assert.deepEqual(show(by.items), ["60", "calls", "6,000", "100× the calls"])
+  assert.deepEqual(show(by.fresh), ["—", "per call", "20.0 ms", "new"]); assert.deepEqual(show(by.down), ["0", "calls", "6,000", "fails more often"]); assert.deepEqual(show(by.share), ["90.0%", "share of CPU", "99.0%", "10× the CPU"])
+  // a share that fell because another function grew is no change; one that has a note has no number to read as a verdict
+  assert.equal(by.other.change, 0); assert.equal(by.counted.what, "CPU per call"); assert.equal(by.counted.change, -50); assert.equal(by.few.change, null); assert.equal(by.few.note, "too few calls to judge")
+})
+
+test("buildsOf: each build once, oldest first; a canary after the build it runs beside; one namespace or all", () => {
+  const at = (version, namespace, last, cpuNs) => ({ container: "api", version, namespace, last, spark: { cpuNs } })
+  const apps = [at("7", "staging", 50e5, [1, 1, 1, 1]), at("7", "prod", 99e5 + 1e4, [1, 1, 1, 1]), at("9", "prod", 99e5, [0, 0, 1, 1]), at("8", "prod", 60e5, [0, 1, 0, 0]), { ...at("1", "prod", 1e5, [1, 0, 0, 0]), container: "db" }]
+  assert.deepEqual(buildsOf(apps, "api"), ["8", "7", "9"]); assert.deepEqual(buildsOf(apps, "api", "staging"), ["7"]); assert.deepEqual(buildsOf(apps, "shop"), [])
 })
 
 test("dataStart: the first slice with data, the server's dataFrom when given", () => {
@@ -72,15 +74,6 @@ test("sortValue reads times as shown", () => {
   assert.ok(sortValue("5.97 s") > sortValue("604 ms"))
 })
 
-test("compareRows: idle kinds are shown, not judged; a zero CPU per call in build A is no change", () => {
-  const w = (calls, a, b) => ({ fn: "f", a: { calls, nsPerCall: a }, b: { calls, nsPerCall: b } })
-  const out = { waits: { "Channel waits (Go)": [w(20, 1e6, 9e6)] }, cpu: [{ fn: "g", a: { calls: 20, nsPerCall: 0, share: 0 }, b: { calls: 20, nsPerCall: 5e6, share: 0.1 } }] }
-  const rows = compareRows(out, () => null, ["CPU", "c"], new Set(["Channel waits (Go)"]))
-  const idle = rows.find((r) => r.fn === "f"), cpu = rows.find((r) => r.fn === "g")
-  assert.equal(idle.change, null); assert.equal(idle.note, "includes idle time, not judged")
-  assert.equal(cpu.change, null)
-})
-
 test("groupApps: an app's builds fold into one row, newest version first; null stays not measured", () => {
   const row = (version, last, cpu, net) => ({ container: "shop", namespace: "", version, last, cpuNs: cpu, netNs: net, netCalls: net && 1, fsyncNs: null, fsyncCalls: null, memBytes: null, memKind: null,
     allocBytes: null, runtime: null, nodes: ["n1"], collector: net != null, sdk: false, spark: { cpuNs: [cpu, 0] } })
@@ -92,15 +85,16 @@ test("groupApps: an app's builds fold into one row, newest version first; null s
 
 test("healthLine: Parca, agents and collectors in one line", () => {
   const now = 1e7, h = (o) => ({ parcaError: null, collectors: [], nodes: [{ node: "n1", agent: now - 8e3, collector: now - 20e3 }], ...o })
-  assert.deepEqual(healthLine(h(), now), { state: "good", text: "1 host · agent sending on 1 · collector on 1 · last data 8 s ago" })
+  assert.deepEqual(healthLine(h(), now), { state: "good", text: "1 host · CPU from 1 · waits from 1 · last data 8 s ago" })
   assert.equal(healthLine(h({ parcaError: "ECONNREFUSED" }), now).state, "bad")
   assert.equal(healthLine(h({ collectors: [{ error: "timeout" }] }), now).state, "warn")
-  assert.equal(healthLine(h({ nodes: [{ node: "n1", agent: now - 6 * 6e4, collector: 0 }] }), now).state, "bad") // the agent stopped
+  assert.equal(healthLine(h({ nodes: [{ node: "n1", agent: now - 6 * 6e4, collector: 0 }] }), now).state, "bad") // no CPU samples any more
   // one host under two names: the collector's NODE_NAME is not the agent's --node
   const split = h({ nodes: [{ node: "docker-host", agent: 0, collector: now - 8e3 }, { node: "ob-node", agent: now - 8e3, collector: 0 }] })
   assert.match(healthLine(split, now).text, /node names differ/); assert.equal(healthLine(split, now).state, "warn")
   assert.deepEqual(nodeMismatch(split), { agent: ["ob-node"], collector: ["docker-host"], fix: nodeMismatch(split).fix }); assert.match(nodeMismatch(split).fix, /NODE_NAME/)
   assert.equal(nodeMismatch(h()), null)
+  assert.equal(nodeMismatch({ ...split, collectors: [{ node: "docker-host", cpu: "prioby" }] }), null) // samples the CPU itself: ob-node is another host
   assert.equal(nodeMismatch(h({ nodes: [{ node: "n1", agent: now, collector: 0 }, { node: "n2", agent: now, collector: now }] })), null) // a host with no collector: not a mismatch
 })
 
@@ -109,7 +103,7 @@ test("gettingStarted: what is missing, from the hosts, types and apps", () => {
   const fresh = gettingStarted({ hosts, types: [], apps: [], shown: 0 })
   assert.deepEqual(fresh.map((s) => s.ok), [true, null, null, false, null, false])
   const busy = gettingStarted({ hosts: { ...hosts, configured: ["h:9464"], collectors: [{ node: "n1", seriesWritten: 3, checks: [{ name: "BTF", status: "warn", detail: "none" }] }], nodes: [{ node: "n1", agent: 1 }] }, types: [], apps: [{}], shown: 0 })
-  assert.deepEqual(busy.map((s) => [s.title, s.ok]), [["The page reaches Parca", true], ["A Prioby collector answers", true], ["Start-up warnings", null], ["The collector writes to Parca", true], ["The Parca agent sends CPU", true], ["Apps are labelled", true], ["Your apps show up", null]])
+  assert.deepEqual(busy.map((s) => [s.title, s.ok]), [["The page reaches Parca", true], ["A Prioby collector answers", true], ["Start-up warnings", null], ["The collector writes to Parca", true], ["CPU samples arrive", true], ["Apps are labelled", true], ["Your apps show up", null]])
   assert.match(busy[2].detail, /n1: BTF: none/)
 })
 
@@ -117,10 +111,10 @@ test("compare by time: the windows from the URL, else the range and the period b
   assert.deepEqual(compareWindows(new URLSearchParams(""), [1000, 1600]), { aFrom: 400 - 10e3, aTo: 1000 - 10e3, bFrom: 1000, bTo: 1600 })
   assert.deepEqual(compareWindows(new URLSearchParams("aFrom=1&aTo=2&bFrom=5&bTo=9"), [1000, 1600]), { aFrom: 1, aTo: 2, bFrom: 5, bTo: 9 })
   assert.equal(compareCommand({ container: "bun-shop", a: { from: 1, to: 2 }, b: { from: 5, to: 9 }, since: "1h", match: "own-files", top: 15, gate: 25 }),
-    "node tools/compare/compare.mjs --parca \"$PARCA\" --container '^bun-shop$' --a '1/2' --b '5/9' --match 'own-files' --top 15 --fail-over 25")
+    "node tools/compare/compare.mjs --parca \"$PARCA\" --container 'bun-shop' --a '1/2' --b '5/9' --match 'own-files' --top 15 --fail-over 25")
   assert.equal(compareCommand({ container: "it's", a: { version: "1.0" }, b: { version: "2.0" }, since: "6h", match: "", top: 10, gate: 25 }),
-    "node tools/compare/compare.mjs --parca \"$PARCA\" --container '^it'\\''s$' --a 'version=1.0' --b 'version=2.0' --since 6h --top 10 --fail-over 25")
-  assert.match(compareCommand({ container: "api", namespace: "prod", a: { version: "1" }, b: { version: "2" }, since: "1h", match: "", top: 15, gate: 25 }), / --container '\^api\$' --namespace 'prod' --a /)
+    "node tools/compare/compare.mjs --parca \"$PARCA\" --container 'it'\\''s' --a 'version=1.0' --b 'version=2.0' --since 6h --top 10 --fail-over 25")
+  assert.match(compareCommand({ container: "api", namespace: "prod", a: { version: "1" }, b: { version: "2" }, since: "1h", match: "", top: 15, gate: 25 }), / --container 'api' --namespace 'prod' --a /)
 })
 
 test("chartTable: a row per time, a column per line, — for a gap", () => {

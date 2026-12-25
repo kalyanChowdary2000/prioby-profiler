@@ -1,3 +1,4 @@
+# Only for a host that already runs the stock parca-agent (docs/existing-parca.md); Prioby does not need it.
 # Labels the stock agent puts on every profile (Prometheus relabelling; parca-agent --config-path).
 relabel_configs:
   - source_labels: [__meta_process_executable_name]

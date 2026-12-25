@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unique"
 
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
@@ -24,10 +25,9 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 	"go.opentelemetry.io/ebpf-profiler/nativeunwind/elfunwindinfo"
-	"go.opentelemetry.io/ebpf-profiler/process"
 )
 
-//go:generate go tool bpf2go -target amd64,arm64 -cc clang grpc bpf/grpc.bpf.c -- -Ibpf -O2 -g
+//go:generate go tool bpf2go -type call -target amd64,arm64 -cc clang grpc bpf/grpc.bpf.c -- -Ibpf -O2 -g
 
 // Kinds of Go calls and waits (KIND_ in grpc.bpf.c); kindNames[kind] is the proto label of the network
 // kinds, and how main.go tells the others apart.
@@ -100,9 +100,48 @@ func goFuncsOf(kinds ...int) []goProbeFn {
 	return out
 }
 
+// goWaits sums the Go waits that are no network calls. The mutex waits do not share the futex waits' agg (lockProbe):
+// they are timed also where that probe could not load.
+type goWaits struct{ mutex, chans, gcs *agg }
+
+func newGoWaits() *goWaits {
+	w := &goWaits{newAgg("prioby_lock", "lock_wait", "nanoseconds"), newAgg("prioby_chan", "chan_wait", "nanoseconds"), newAgg("prioby_gc", "gc_pause", "nanoseconds")}
+	w.mutex.opLabel, w.gcs.count = "lock", "pauses"
+	return w
+}
+
+// add takes one timed wait from grpcProbe with its claim on those not unwound (agg.addW). false: it is a network call.
+func (w *goWaits) add(k seriesKey, fs []frame, dur uint64, claimNs, claimN float64) bool {
+	var a *agg
+	switch k.Proto {
+	case "go-mutex":
+		a, k.Op = w.mutex, k.Proto
+	case "chan":
+		a = w.chans
+		if fs != nil && !userWait(fs) {
+			fs = dropFrames // the runtime's own goroutines: they take their share of the waits not unwound, then are left out
+		}
+	case "gc":
+		a, fs = w.gcs, []frame{marker("[GC stop-the-world]")}
+	default:
+		return false
+	}
+	k.Proto = ""
+	if fs == nil { // not unwound: its time is shared among the stacks that were
+		a.addRest(k, int64(dur), 1)
+	} else {
+		a.addW(k, fs, int64(dur), claimNs, claimN)
+	}
+	return true
+}
+
+func (w *goWaits) flush(start time.Time, dur time.Duration) []series {
+	return slices.Concat(w.mutex.flush(start, dur), w.chans.flush(start, dur), w.gcs.flush(start, dur))
+}
+
 // userWait: a channel wait of the program, not only of the Go runtime's own goroutines (every frame in runtime).
 func userWait(fs []frame) bool {
-	return slices.ContainsFunc(fs, func(f frame) bool { return !strings.HasPrefix(f.Fn, "runtime.") })
+	return slices.ContainsFunc(fs, func(f frame) bool { return !strings.HasPrefix(fnOf(f), "runtime.") })
 }
 
 // goFunc is one probed function: file offsets of the instructions probed in it.
@@ -124,27 +163,40 @@ type goExe struct {
 	names map[uint64]frame // by file address: naming from the line table is slow, call sites are few (read() only)
 }
 
-// readGoExe finds fns in a Go executable (position-dependent or PIE) through its line table
-// (.gopclntab), which stripped binaries (-ldflags "-s -w") keep. nil, nil: not a Go executable, or
-// none of fns in it. A function that cannot be probed safely is left out, with an error.
-func readGoExe(path string, fns []goProbeFn) (*goExe, error) {
-	f, err := elf.Open(path)
-	if err != nil {
-		return nil, nil
-	}
-	defer f.Close()
-	if f.Section(".gopclntab") == nil || f.Section(".text") == nil || (f.Type != elf.ET_EXEC && f.Type != elf.ET_DYN) {
-		return nil, nil
-	}
+// errNoNames: a Go executable whose line table cannot be read, so none of its functions has a name (nameless).
+var errNoNames = errors.New("no readable Go line table (removed after the build, or packed; -ldflags \"-s -w\" keeps it)")
+
+// openGoTable reads the line table of the Go executable path: the names of its functions. Binaries stripped with
+// -ldflags "-s -w" keep it; a PIE of Go 1.25 or older has it in a section of another name, which the library finds.
+// nil, nil: not a Go executable.
+func openGoTable(path string) (*elfunwindinfo.Gopclntab, error) {
 	pf, err := pfelf.Open(path)
-	if err != nil {
-		return nil, err
+	if err != nil { // not a 64-bit ELF
+		return nil, nil
 	}
-	defer pf.Close() // the table keeps its own reference to the mapping, unmapped when e is collected
+	defer pf.Close() // the table keeps its own reference to the mapping, unmapped when the table is collected
+	if !pf.IsGolang() {
+		return nil, nil
+	}
 	tab, err := elfunwindinfo.NewGopclntab(pf)
 	if err != nil {
+		return nil, fmt.Errorf("%w: %v", errNoNames, err)
+	}
+	return tab, nil
+}
+
+// readGoExe finds fns in a Go executable (position-dependent or PIE) through its line table. nil, nil: not a Go
+// executable, or none of fns in it. A function that cannot be probed safely is left out, with an error.
+func readGoExe(path string, fns []goProbeFn) (*goExe, error) {
+	tab, err := openGoTable(path)
+	if tab == nil {
 		return nil, err
 	}
+	f, err := elf.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
 	e := &goExe{tab: tab, pie: f.Type == elf.ET_DYN, names: map[uint64]frame{}}
 	for _, p := range f.Progs {
 		if p.Type == elf.PT_LOAD {
@@ -290,27 +342,25 @@ func scanCode(m elf.Machine, code []byte, addr, target uint64) (rets, calls, aft
 
 // frames names a call's stack. Every address but the first is a return address: the call is the
 // instruction before it. The first, an address inside the probed function, is named by the function's
-// entry, so that all its calls share one frame.
+// entry, so that all its calls share one frame; nil if it is in none: not a stack of this executable.
 func (e *goExe) frames(ips []uint64, bias uint64) []frame {
+	at := slices.IndexFunc(e.funcs, func(g goFunc) bool { return ips[0]-bias >= g.addr && ips[0]-bias < g.end })
+	if at < 0 {
+		return nil
+	}
 	out := make([]frame, 0, len(ips))
 	for i, ip := range ips {
-		pc := ip - bias
-		if i > 0 {
-			pc--
-		} else {
-			for _, g := range e.funcs {
-				if pc >= g.addr && pc < g.end {
-					pc = g.addr
-				}
-			}
+		pc := ip - bias - 1
+		if i == 0 {
+			pc = e.funcs[at].addr
 		}
 		f, ok := e.names[pc]
 		if !ok {
-			// the names point into the mapping: copied, they outlive it
+			// the names point into the mapping: Intern copies them, they outlive it
 			if file, line, fn := e.tab.Symbolize(uintptr(pc)); fn != "" {
-				f = frame{Fn: strings.Clone(fn), File: strings.Clone(file), Line: int64(line)}
+				f = unique.Make(libpf.Frame{FunctionName: libpf.Intern(fn), SourceFile: libpf.Intern(file), SourceLine: libpf.SourceLineno(line)})
 			} else {
-				f = frame{Fn: fmt.Sprintf("0x%x", pc)}
+				f = marker(fmt.Sprintf("0x%x", pc))
 			}
 			e.names[pc] = f
 		}
@@ -337,6 +387,7 @@ func httpPort(scheme, host string) uint16 {
 
 type grpcProc struct {
 	exe  *goExe
+	id   string // the fileID of exe
 	key  seriesKey
 	bias uint64
 }
@@ -365,10 +416,9 @@ func newGrpcProbe(fns []goProbeFn, onCall func(seriesKey, []frame, uint64, uint)
 	if err != nil {
 		return nil, err
 	}
-	if err := spec.Variables["self_pid"].Set(uint32(os.Getpid())); err != nil {
+	if err := fit(spec); err != nil {
 		return nil, err
 	}
-	sizeMaps(spec)
 	if err := spec.LoadAndAssign(&g.objs, nil); err != nil {
 		return nil, fmt.Errorf("load grpc: %w", err)
 	}
@@ -408,21 +458,31 @@ func (g *grpcProbe) read(rec []byte) {
 	if !decodeCall(rec, c) {
 		return
 	}
+	kind, e := min(int(c.Kind&0xff), kindGC), uint(c.Kind>>8)
+	var fs []frame
 	p, ok := g.proc(c.Pid)
+	if c.N > 0 {
+		goStreams[min(kind, kindChan)].seen()
+		if ok {
+			fs = p.exe.frames(c.Ip[:c.N], p.bias)
+		}
+		if ok && fs == nil { // the process has started another program since it was read (exec: gosu, a secrets wrapper)
+			g.mu.Lock()
+			delete(g.procs, c.Pid)
+			g.mu.Unlock()
+			if p, ok = g.proc(c.Pid); ok {
+				fs = p.exe.frames(c.Ip[:c.N], p.bias)
+			}
+		}
+	}
 	if !ok {
 		grpcDropped.Add(1)
 		return
 	}
-	kind, e := min(int(c.Kind&0xff), kindGC), uint(c.Kind>>8)
 	k := p.key
 	k.Proto = kindNames[kind]
 	if kind == kindHTTP {
 		k.DPort = httpPort(string(bytes.TrimRight(c.Scheme[:], "\x00")), string(c.Host[:min(int(c.HostLen), len(c.Host))]))
-	}
-	var fs []frame
-	if c.N > 0 {
-		goStreams[min(kind, kindChan)].seen()
-		fs = p.exe.frames(c.Ip[:c.N], p.bias)
 	}
 	g.onCall(k, fs, c.Dur, e)
 }
@@ -445,7 +505,7 @@ func decodeCall(rec []byte, c *grpcCall) bool {
 	return true
 }
 
-// proc returns the executable and labels of a process, cached until it exits.
+// proc returns the executable and labels of a process, cached until it exits or starts another program.
 func (g *grpcProbe) proc(pid uint32) (grpcProc, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -453,14 +513,14 @@ func (g *grpcProbe) proc(pid uint32) (grpcProc, bool) {
 		return p, true
 	}
 	ps := strconv.Itoa(int(pid))
-	e := g.exes[fileID(ps)]
+	id := fileID(ps)
+	e := g.exes[id]
 	if e == nil {
 		return grpcProc{}, false
 	}
-	comm, _ := os.ReadFile("/proc/" + ps + "/comm")
-	meta := process.New(libpf.PID(pid), libpf.PID(pid)).GetProcessMeta(nil)
-	p := grpcProc{exe: e, key: seriesKey{Comm: strings.TrimSpace(string(comm)), Container: meta.ContainerID.String(), PID: int64(pid)}}
-	if e.pie { // the stack holds run-time addresses; the line table, the file's
+	p := grpcProc{exe: e, id: id, key: procKey(pid)}
+	procs.warm(pid) // has its container asked for
+	if e.pie {      // the stack holds run-time addresses; the line table, the file's
 		var st syscall.Stat_t
 		maps, err := os.ReadFile("/proc/" + ps + "/maps")
 		if err != nil || syscall.Stat("/proc/"+ps+"/exe", &st) != nil {
@@ -482,11 +542,11 @@ func (g *grpcProbe) timesHTTP(pid uint32) bool {
 	return ok && p.exe.has(kindHTTP)
 }
 
-// scan attaches to executables not searched yet and forgets processes that exited and files no
-// process has run for 10 minutes: a restarted process finds its file still read and probed.
+// scan attaches to executables not searched yet and forgets processes that exited or started another program, and
+// files no process has run for a while: a restarted process finds its file still read and probed.
 func (g *grpcProbe) scan() {
 	self, now := strconv.Itoa(os.Getpid()), time.Now()
-	pids, todo := map[uint32]bool{}, map[string]string{}
+	pids, todo := map[uint32]string{}, map[string]string{}
 	dirs, _ := filepath.Glob("/proc/[0-9]*")
 	g.mu.Lock()
 	for _, d := range dirs {
@@ -496,27 +556,34 @@ func (g *grpcProbe) scan() {
 			continue
 		}
 		n, _ := strconv.Atoi(ps)
-		g.seen[id], pids[uint32(n)] = now, true
-		if _, done := g.exes[id]; !done {
-			todo[id] = d + "/exe"
+		pids[uint32(n)] = id
+		if _, done := g.exes[id]; done {
+			g.seen[id] = now
+		} else {
+			todo[id] = ps
 		}
 	}
 	g.mu.Unlock()
-	// Reading a large executable's line table takes seconds: the lock would stop read() meanwhile, and the
-	// ring buffer would overflow. Only this goroutine writes exes and links.
-	for id, exe := range todo {
-		e, l := g.attach(exe, id)
-		g.mu.Lock()
-		g.exes[id] = e
-		if l != nil {
-			g.links[id] = l
+	for id, ps := range todo {
+		f, err := openExe(ps, id)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
 		}
+		if err == nil {
+			err = g.attach(f, id, ps)
+			f.Close()
+		}
+		if err != nil {
+			logf("grpc: %s: %v", exeName(ps), err)
+		}
+		g.mu.Lock()
+		g.seen[id] = now
 		g.mu.Unlock()
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for id, t := range g.seen {
-		if now.Sub(t) > 10*time.Minute {
+		if now.Sub(t) > exeKept {
 			if l := g.links[id]; l != nil {
 				_ = l.Close()
 			}
@@ -525,8 +592,8 @@ func (g *grpcProbe) scan() {
 			delete(g.seen, id)
 		}
 	}
-	for pid := range g.procs {
-		if !pids[pid] {
+	for pid, p := range g.procs {
+		if pids[pid] != p.id {
 			delete(g.procs, pid)
 		}
 	}
@@ -542,22 +609,33 @@ func infraExe(path string) bool {
 	return slices.Contains(infraExes, n) || strings.HasPrefix(n, "containerd-shim")
 }
 
-// attach probes the goFuncs in one executable. nil, nil: nothing to probe.
-func (g *grpcProbe) attach(exe, id string) (*goExe, link.Link) {
-	if target, err := os.Readlink(exe); err == nil && infraExe(target) {
-		return nil, nil
+// attach probes the goFuncs in one executable, if it has any, and notes it in exes: nil when there is nothing to probe.
+// Reading a large one's line table takes seconds. The lock would stop read() meanwhile, and the ring buffer would
+// overflow, so it is taken only to note the result; only scan's goroutine writes exes and links.
+func (g *grpcProbe) attach(f *os.File, id, pid string) (err error) {
+	set := func(e *goExe, l link.Link) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.exes[id] = e
+		if l != nil {
+			g.links[id] = l
+		}
 	}
-	e, err := readGoExe(exe, g.fns)
-	if err != nil {
-		logf("grpc: %s: %v", exe, err)
+	if target, err := os.Readlink(fdPath(f)); err == nil && infraExe(target) {
+		set(nil, nil)
+		return nil
+	}
+	e, err := readGoExe(fdPath(f), g.fns)
+	set(e, nil) // before the probes: their first call finds it
+	if errors.Is(err, errNoNames) {
+		noNames.add(id, pid, err)
+		return nil
 	}
 	if e == nil {
-		return nil, nil
+		return err
 	}
-	ex, err := link.OpenExecutable(exe)
-	if err != nil {
-		logf("grpc: open %s: %v", exe, err)
-		return nil, nil
+	if err != nil { // some of the functions are left out
+		logf("grpc: %s: %v", exeName(pid), err)
 	}
 	var addrs, cookies []uint64
 	add := func(at []uint64, role uint64, kind int) { // role: ROLE_ in grpc.bpf.c
@@ -579,17 +657,23 @@ func (g *grpcProbe) attach(exe, id string) (*goExe, link.Link) {
 			add(f.resumes, 3, f.kind)
 		}
 	}
+	ex, err := link.OpenExecutable(fdPath(f))
+	if err != nil {
+		set(nil, nil)
+		return err
+	}
 	l, err := ex.UprobeMulti(nil, g.objs.GoCall, &link.UprobeMultiOptions{Addresses: addrs, Cookies: cookies})
 	if err != nil {
-		logf("grpc: attach %s: %v", exe, err)
-		return nil, nil
+		set(nil, nil)
+		return fmt.Errorf("attach: %w", err)
 	}
+	set(e, l)
 	var what []string
 	for _, f := range e.funcs {
 		if n := kindNames[f.kind]; !slices.Contains(what, n) {
 			what = append(what, n)
 		}
 	}
-	logf("grpc: timing %s in %s (file %s)", strings.Join(what, ", "), exe, id)
-	return e, l
+	logf("grpc: timing %s in %s (file %s)", strings.Join(what, ", "), exeName(pid), id)
+	return nil
 }

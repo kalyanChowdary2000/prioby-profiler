@@ -13,3 +13,5 @@ __pycache__/
 # SDK build output (sdk/java/build.sh)
 /sdk/java/build/
 /sdk/dotnet/build/
+# Settings of an install from a copy of the repository (docs/install.md); it can hold a token
+/deploy/.env

@@ -2,7 +2,7 @@
 # version and appVersion follow the repository's VERSION (scripts/bump-version.sh).
 apiVersion: v2
 name: prioby
-description: Prioby collector (one per node) and the Prioby page, next to a Parca server and agent
+description: Prioby collector (one per node) and the Prioby page, sending to a Parca server
 type: application
 version: 1.2.1
 appVersion: "v1.2.1"

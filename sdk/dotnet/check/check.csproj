@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- the app that run.sh starts with the SDK on: built once for .NET 8, run on each .NET -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <CheckEolTargetFramework>false</CheckEolTargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault><!-- as PublishAot in a project file sets it, and the SDK's libraries need it -->
+    <NoWarn>$(NoWarn);IL3000</NoWarn><!-- Assembly.Location, which the plugin needs, in the single-file one -->
+  </PropertyGroup>
+</Project>

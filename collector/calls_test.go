@@ -66,3 +66,21 @@ func TestProcCacheKeepsExitedProcess(t *testing.T) {
 		t.Fatal("a live process forgotten")
 	}
 }
+
+func TestUnitOf(t *testing.T) {
+	for cgroup, want := range map[string]string{
+		"0::/system.slice/shop.service\n": "shop.service",
+		"0::/../shop.service\n":           "shop.service", // read in a container
+		"0::/system.slice/system-postgresql.slice/postgresql@16-main.service\n":                 "postgresql@16-main.service",
+		"0::/system.slice/shop.service/workers\n":                                               "shop.service", // a service with groups of its own
+		"0::/user.slice/user-1000.slice/user@1000.service/app.slice/shop.service\n":             "shop.service",
+		"0::/user.slice/user-1000.slice/session-358.scope\n":                                    "user-1000.slice",
+		"0::/user.slice/user-1000.slice/user@1000.service/app.slice/vte-spawn-1.scope\n":        "user-1000.slice", // a terminal of a desktop
+		"12:pids:/system.slice/shop.service\n1:name=systemd:/system.slice/shop.service\n0::/\n": "shop.service",    // cgroup v1
+		"0::/init.scope\n": "", "0::/\n": "", "": "",
+	} {
+		if got := unitOf(cgroup); got != want || got != "" && !isUnit(got) {
+			t.Errorf("%q: %q, want %q", cgroup, got, want)
+		}
+	}
+}

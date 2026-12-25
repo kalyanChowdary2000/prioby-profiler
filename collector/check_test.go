@@ -2,7 +2,10 @@ package main
 
 import (
 	"errors"
+	"io/fs"
+	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -18,40 +21,66 @@ func TestKernelVersion(t *testing.T) {
 	}
 }
 
-func TestHostChecks(t *testing.T) {
-	all := "CapEff:\t000001ffffffffff\n"
-	good := host{osrelease: "6.8.0", status: all, arch: "arm64", exists: func(string) bool { return true }}
+func every(string) bool { return true }
+
+func reportLines(h host, use func(string) bool) (string, bool) {
 	var out []string
-	if !report(hostChecks(good, true), func(l string) { out = append(out, l) }) {
-		t.Fatalf("good host failed: %v", out)
-	}
-	for _, l := range out {
-		if !strings.HasPrefix(l, "ok") {
-			t.Errorf("good host: %s", l)
-		}
+	good := report(hostChecks(h, use), func(l string) { out = append(out, l) })
+	return strings.Join(out, "\n"), good
+}
+
+func TestHostChecks(t *testing.T) {
+	const all = "CapEff:\t000001ffffffffff\n"
+	good := host{osrelease: "6.8.0", status: all, arch: "arm64", exists: func(string) bool { return true }}
+	txt, ok := reportLines(good, every)
+	if !ok || strings.Contains(txt, "warn") || strings.Contains(txt, "info") {
+		t.Fatalf("good host:\n%s", txt)
 	}
 
-	// Old kernel, no BTF, own PID namespace, only CAP_SYS_ADMIN, no uprobe_multi.
+	// Old kernel, no BTF, own PID namespace, only CAP_SYS_ADMIN, nothing that newer kernels have.
+	no := errors.New("not supported")
 	bad := host{osrelease: "5.4.0", status: "CapEff:\t0000000000200000\n", arch: "amd64", pid1Self: true,
-		exists: func(p string) bool { return p == "/sys/kernel/debug/tracing/events" }, uprobeMulti: errors.New("not supported"),
-		kprobeWrite: errors.New("permission denied")}
-	out = nil
-	if report(hostChecks(bad, true), func(l string) { out = append(out, l) }) {
+		exists: func(p string) bool { return p == "/sys/kernel/debug/tracing/events" }, uprobeMulti: no, lock: no, runq: no, memlock: syscall.EPERM,
+		kprobeWrite: syscall.EROFS}
+	txt, ok = reportLines(bad, every)
+	if ok {
 		t.Fatal("bad host passed")
 	}
-	txt := strings.Join(out, "\n")
 	for _, want := range []string{"FAIL  kernel 5.4.0", "FAIL  BTF", "ok    tracefs", "FAIL  host PID namespace",
-		"ok    CAP_BPF", "ok    CAP_CHECKPOINT_RESTORE", "warn  CAP_SYS_PTRACE", "warn  architecture amd64", "call counting is turned off", "warn  schedstat",
-		"warn  kernel 5.15+ (for -lock)", "warn  kernel 6.4+ (for -runq)", "warn  tracefs kprobe_events writable: -lock, -fileio and -in add return probes there, and cannot: permission denied"} {
+		"ok    CAP_BPF", "ok    CAP_CHECKPOINT_RESTORE", "warn  CAP_SYS_PTRACE", "FAIL  CAP_SYSLOG", "FAIL  CAP_SYS_RESOURCE", "warn  CAP_DAC_READ_SEARCH",
+		"info  architecture amd64",
+		"warn  Go's gRPC and HTTP calls under the function that makes them (-net): they show under Go's own connection goroutines: needs Linux 6.6",
+		"warn  lock waits (-lock): not measured: needs Linux 5.15", "warn  waits for a CPU (-runq): not measured: needs Linux 6.4",
+		"warn  file reads and writes (-fileio): not measured: no return probes: read-only file system: mount the host's /sys/kernel/debug"} {
 		if !strings.Contains(txt, want) {
 			t.Errorf("missing %q in:\n%s", want, txt)
 		}
 	}
+	// docs/install.md's docker run: Docker's own capabilities, with DAC_OVERRIDE, and the six.
+	good.status = "CapEff:\t000001c4a90c25fb\n"
+	if txt, ok = reportLines(good, every); !ok || strings.Contains(txt, "warn") {
+		t.Errorf("docker run without --cap-drop:\n%s", txt)
+	}
 	// Without SYS_ADMIN, CHECKPOINT_RESTORE is required.
-	out = nil
-	report(hostChecks(host{osrelease: "6.8", status: "CapEff:\t0000000000000000\n", exists: func(string) bool { return true }}, false), func(l string) { out = append(out, l) })
-	if txt := strings.Join(out, "\n"); !strings.Contains(txt, "FAIL  CAP_CHECKPOINT_RESTORE") {
+	txt, _ = reportLines(host{osrelease: "6.8", status: "CapEff:\t0000000000000000\n", exists: func(string) bool { return true }}, every)
+	if !strings.Contains(txt, "FAIL  CAP_CHECKPOINT_RESTORE") {
 		t.Errorf("no caps: %s", txt)
+	}
+}
+
+// What only a flag that is not given needs is no warning, and what the collector cannot do is said for the flags that are.
+func TestHostChecksByFlag(t *testing.T) {
+	ubuntu := host{osrelease: "7.0.0-34-generic", status: "CapEff:\t000001c401080004\n", arch: "arm64", exists: func(string) bool { return true },
+		profile: "docker-default (enforce)", outside: &fs.PathError{Op: "readlink", Path: "/proc/1/exe", Err: syscall.EACCES}, kprobeWrite: syscall.EACCES}
+	txt, ok := reportLines(ubuntu, func(f string) bool { return f == "net" || f == "fsync" })
+	warns := regexp.MustCompile("(?m)^(warn|FAIL) .*$").FindAllString(txt, -1)
+	if !ok || len(warns) != 2 || !strings.Contains(warns[0], "docker-default (enforce) hides those programs: run prioby without its security profile (Docker: security_opt apparmor=unconfined") || !strings.Contains(warns[1], "disk waits of many threads at once (-fsync)") ||
+		!strings.Contains(txt, "\ninfo  lock waits (-lock): not measured") || !strings.Contains(txt, "\nok    Go channel waits (-chan)") {
+		t.Errorf("Docker on Ubuntu, -net -fsync: %q in:\n%s", warns, txt)
+	}
+	kind := host{osrelease: "7.0", status: "CapEff:\t000001ffffffffff\n", arch: "arm64", exists: func(string) bool { return true }, pidNested: true}
+	if txt, _ = reportLines(kind, every); !strings.Contains(txt, "warn  Go channel waits (-chan): not measured: not possible where the node's PIDs") || !strings.Contains(txt, "ok    call counts (-calls)") {
+		t.Errorf("kind:\n%s", txt)
 	}
 }
 
@@ -66,24 +95,6 @@ func TestValidate(t *testing.T) {
 	}{{"parca:7070", "", 10e9}, {"ftp://x", "", 10e9}, {"http://", "", 10e9}, {"http://p:7070", "", 1e8}, {"http://p:7070", "a,,b", 10e9}, {"http://p:7070", "a b", 10e9}} {
 		if _, err := validate(c.server, c.calls, timeDur(c.every)); err == nil {
 			t.Errorf("accepted %+v", c)
-		}
-	}
-}
-
-func TestKernelMinimumsPerFlag(t *testing.T) {
-	for rel, want := range map[string]string{"5.10.0": "warn warn", "5.15.0": "ok warn", "6.1.0": "ok warn", "6.4.0": "ok ok", "7.0": "ok ok"} {
-		var lock, runq string
-		for _, c := range hostChecks(host{osrelease: rel, exists: func(string) bool { return true }}, false) {
-			v := map[bool]string{true: "ok", false: "warn"}[c.ok]
-			switch c.name {
-			case "kernel 5.15+ (for -lock)":
-				lock = v
-			case "kernel 6.4+ (for -runq)":
-				runq = v
-			}
-		}
-		if got := lock + " " + runq; got != want {
-			t.Errorf("%s: -lock, -runq %s, want %s", rel, got, want)
 		}
 	}
 }

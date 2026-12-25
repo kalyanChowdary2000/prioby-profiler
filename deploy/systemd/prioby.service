@@ -1,11 +1,11 @@
-# The collector on a host without Docker or Kubernetes (docs/systemd.md). The stock parca-agent runs beside it, as
-# Parca documents it. Install:
+# The collector on a host without Docker or Kubernetes (docs/systemd.md). Install:
 #   sudo install -m 0755 prioby-linux-$(dpkg --print-architecture) /usr/local/bin/prioby   # from the release assets
 #   sudo install -m 0644 prioby.service /etc/systemd/system/prioby.service
+#   sudo install -m 0600 /dev/null /etc/default/prioby   # root's only: it may hold a token
 #   echo 'PARCA_URL=http://parca.internal:7070' | sudo tee /etc/default/prioby
 #   sudo systemctl daemon-reload && sudo systemctl enable --now prioby
 [Unit]
-Description=Prioby collector: the function behind database, network and disk waits, sent to Parca
+Description=Prioby collector: CPU, database, network and disk waits per function, sent to Parca
 Documentation=https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/docs/systemd.md
 After=network-online.target
 Wants=network-online.target

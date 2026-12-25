@@ -1,0 +1,77 @@
+# SQL text, tab, the operation label (docs/sdk/spec.md, section 5). Escapes: \\ \n \t
+SELECT * FROM orders	SELECT orders
+select id from orders where id = 1	SELECT orders
+SELECT * FROM public.orders	SELECT public.orders
+SELECT * FROM "public"."orders"	SELECT public.orders
+SELECT * FROM `shop`.`orders`	SELECT shop.orders
+SELECT TOP 5 * FROM [dbo].[Order Details]	SELECT dbo.Order Details
+SELECT * FROM "Order Items" WHERE id = $1	SELECT Order Items
+SELECT * FROM `order-items`	SELECT order-items
+SELECT o.id FROM orders o JOIN users u ON u.id = o.user_id	SELECT orders
+SELECT a FROM t1, t2	SELECT t1
+SELECT * FROM ONLY orders	SELECT orders
+SELECT * FROM generate_series(1, 10)	SELECT generate_series
+SELECT * FROM größe	SELECT größe
+SELECT * FROM заказы	SELECT заказы
+SELECT * FROM 2024_orders	SELECT 2024_orders
+WITH x AS (SELECT * FROM a) SELECT * FROM x	WITH
+SELECT * FROM (SELECT * FROM inner_t) s	SELECT inner_t
+SELECT * FROM ((SELECT * FROM inner_t) UNION (SELECT * FROM b)) s	SELECT inner_t
+SELECT (SELECT max(x) FROM b) AS m FROM a	SELECT a
+SELECT (SELECT max(x) FROM b) AS m	SELECT
+SELECT exists(SELECT 1 FROM b), count(*) FROM a	SELECT a
+SELECT * FROM a WHERE id IN (SELECT id FROM b)	SELECT a
+(SELECT * FROM a) UNION (SELECT * FROM b)	SELECT a
+(SELECT 1) UNION (SELECT x FROM b)	SELECT
+SELECT 1; DELETE FROM orders	SELECT
+INSERT INTO items(a) VALUES (1)	INSERT items
+INSERT INTO "Order Items" (a) VALUES (1)	INSERT Order Items
+INSERT IGNORE INTO items VALUES (1)	INSERT items
+INSERT INTO archive SELECT * FROM orders	INSERT archive
+INSERT items VALUES ('go into bob')	INSERT
+REPLACE INTO items VALUES (1)	REPLACE items
+  UPDATE `carts` SET n = 1	UPDATE carts
+UPDATE ONLY carts SET n = 1	UPDATE carts
+UPDATE LOW_PRIORITY IGNORE carts SET n = 1	UPDATE carts
+UPDATE OR IGNORE carts SET n = 1	UPDATE carts
+UPDATE carts SET n = o.n FROM orders o WHERE o.id = carts.id	UPDATE carts
+DELETE FROM items USING orders WHERE items.o = orders.id	DELETE items
+DELETE FROM ONLY items	DELETE items
+DELETE t1 FROM t1 JOIN t2 ON t1.a = t2.a	DELETE t1
+SELECT extract(epoch FROM paid_at) FROM orders	SELECT orders
+SELECT trim(both ' ' from name) FROM users	SELECT users
+SELECT substring(lower(name) from 4711) FROM users	SELECT users
+SELECT count(*) FILTER (WHERE a IS NOT DISTINCT FROM b) FROM orders	SELECT orders
+SELECT total IS DISTINCT FROM 4711 AS changed FROM orders	SELECT orders
+SELECT DISTINCT a FROM orders	SELECT orders
+SELECT a.from, date_from from_date FROM orders	SELECT orders
+SELECT "from", [from], `from` FROM orders	SELECT orders
+-- a comment\nSELECT * FROM orders	SELECT orders
+/* a */ -- b\n /* c */ SELECT * FROM orders	SELECT orders
+SELECT a /* taken from the old table */ FROM orders	SELECT orders
+SELECT a, -- moved from legacy\n b FROM /* new */ orders	SELECT orders
+SELECT id, -- the customer's note\n 'a gift from anna' AS note FROM orders	SELECT orders
+SELECT /* don't */ 'a gift from anna' AS note	SELECT
+-- only a comment	
+SELECT 'a gift from anna' AS note	SELECT
+SELECT 'it''s from anna' AS note FROM orders	SELECT orders
+SELECT "a gift from anna" AS note FROM orders	SELECT orders
+SELECT "it's", 'a gift from anna' AS note	SELECT
+SELECT $$a gift from anna$$ AS note FROM orders	SELECT orders
+SELECT $t$a gift from anna$t$ AS note	SELECT
+SELECT $1, $2 FROM orders	SELECT orders
+SELECT * FROM orders WHERE path LIKE 'C:\\\\temp\\\\%'	SELECT orders
+SELECT 'a\\nb' AS x FROM orders	SELECT orders
+SELECT 'it\\'s from anna' AS note FROM orders	SELECT
+SELECT q'[it's from anna]' FROM orders	SELECT
+SELECT 1 # don't\n, 'a gift from anna' FROM orders	SELECT
+SELECT data #> '{a}' FROM orders	SELECT orders
+SELECT 'a gift from anna	SELECT
+SELECT a /* from anna	SELECT
+BEGIN	BEGIN
+COMMIT;	COMMIT
+CALL sp('x from bob')	CALL
+EXPLAIN SELECT * FROM orders	EXPLAIN
+	
+42	
+SELECT * FROM aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	SELECT aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

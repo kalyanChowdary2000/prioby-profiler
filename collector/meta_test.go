@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -44,35 +48,42 @@ func TestDockerSource(t *testing.T) {
 }
 
 type countSource struct {
-	n int
+	n atomic.Int64
 	m map[string]map[string]string
 }
 
 func (c *countSource) list(context.Context) (map[string]map[string]string, error) {
-	c.n++
+	c.n.Add(1)
 	return c.m, nil
 }
 
 func TestMetaCacheRateLimit(t *testing.T) {
-	src := &countSource{m: map[string]map[string]string{"a": {"container": "x"}}}
-	mc := newMetaCache(src)
-	now := time.Unix(1000, 0)
-	mc.now = func() time.Time { return now }
-	ctx := context.Background()
-	mc.labels(ctx, "a")
-	mc.labels(ctx, "a")       // cached
-	mc.labels(ctx, "unknown") // within 15 s: not asked again
-	if src.n != 1 {
-		t.Fatalf("asked %d times", src.n)
-	}
-	now = now.Add(16 * time.Second)
-	mc.labels(ctx, "unknown")
-	if src.n != 2 {
-		t.Fatalf("asked %d times after 16 s", src.n)
-	}
-	if mc.labels(ctx, "") != nil || (*metaCache)(nil).labels(ctx, "a") != nil {
-		t.Fatal("empty id or no cache must give nil")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		src := &countSource{m: map[string]map[string]string{"a": {"container": "x"}}}
+		mc := newMetaCache(src)
+		ctx := context.Background()
+		mc.labels(ctx, "a")
+		mc.labels(ctx, "a") // cached
+		src.m["b"] = map[string]string{"container": "y"}
+		mc.labels(ctx, "b") // within 15 s: not yet asked again
+		if src.n.Load() != 1 {
+			t.Fatalf("asked %d times", src.n.Load())
+		}
+		time.Sleep(16 * time.Second)
+		if l := mc.labels(ctx, "b"); src.n.Load() != 2 || l["container"] != "y" {
+			t.Fatalf("asked %d times after 16 s: %v", src.n.Load(), l)
+		}
+		if mc.labels(ctx, "") != nil || (*metaCache)(nil).labels(ctx, "") != nil {
+			t.Fatal("no container, no labels")
+		}
+		// a systemd unit is its own name, and nobody is asked for it; without anybody to ask, a container has its short ID
+		if l := mc.labels(ctx, "shop.service"); l["container"] != "shop.service" || src.n.Load() != 2 {
+			t.Fatalf("a service: %v, asked %d times", l, src.n.Load())
+		}
+		if l := (*metaCache)(nil).labels(ctx, strings.Repeat("0123456789abcdef", 4)); l["container"] != "0123456789ab" {
+			t.Fatalf("no source: %v", l)
+		}
+	})
 }
 
 func TestKubeSource(t *testing.T) {
@@ -134,26 +145,128 @@ func (f fakeSource) list(context.Context) (map[string]map[string]string, error) 
 
 // An ID no list has is asked for again after 15 s, then twice as long each time (up to 10 min); new IDs are not held back.
 func TestMetaCacheBackoff(t *testing.T) {
-	src := &countSource{m: map[string]map[string]string{"a": {"container": "x"}}}
-	mc := newMetaCache(src)
-	now := time.Unix(1000, 0)
-	mc.now = func() time.Time { return now }
-	ctx := context.Background()
-	for i := 0; i < 360; i++ { // an hour of 10 s flushes asking for an ID that never comes (it listed 180 times before)
-		mc.labels(ctx, "dind")
-		now = now.Add(10 * time.Second)
-	}
-	asks := src.n
-	if asks > 12 { // after 15 s, 30 s, 1, 2, 4, 8 min, then every 10 min: 11 in the hour
-		t.Fatalf("listed %d times in an hour for one unknown ID", asks)
-	}
-	src.m = map[string]map[string]string{"a": {"container": "x"}, "new": {"container": "y"}} // a pod started: found within 15 s
-	now = now.Add(15 * time.Second)
-	if l := mc.labels(ctx, "new"); l["container"] != "y" || src.n != asks+1 {
-		t.Fatalf("new ID: %v after %d lists", l, src.n)
-	}
-	mc.labels(ctx, "other") // read right after that list and not in it: waits for the next one
-	if _, ok := mc.miss["other"]; !ok {
-		t.Fatal("an ID missing from a fresh list is not held back")
+	synctest.Test(t, func(t *testing.T) {
+		src := &countSource{m: map[string]map[string]string{"a": {"container": "x"}}}
+		mc := newMetaCache(src)
+		ctx := context.Background()
+		for range 360 { // an hour of 10 s flushes asking for an ID that never comes (it listed 180 times before)
+			mc.labels(ctx, "dind")
+			time.Sleep(10 * time.Second)
+		}
+		asks := src.n.Load()
+		if asks > 12 { // after 15 s, 30 s, 1, 2, 4, 8 min, then every 10 min: 11 in the hour
+			t.Fatalf("listed %d times in an hour for one unknown ID", asks)
+		}
+		src.m = map[string]map[string]string{"a": {"container": "x"}, "new": {"container": "y"}} // a pod started
+		time.Sleep(15 * time.Second)
+		if l := mc.labels(ctx, "new"); l["container"] != "y" || src.n.Load() != asks+1 {
+			t.Fatalf("new ID: %v after %d lists", l, src.n.Load())
+		}
+	})
+}
+
+// listFunc is a source that answers as the test says.
+type listFunc func() (map[string]map[string]string, error)
+
+func (f listFunc) list(context.Context) (map[string]map[string]string, error) { return f() }
+
+// A source that hangs (the API server drops packets) holds a flush up once, for a moment, however many containers are new;
+// its answer is there for a later flush.
+func TestMetaCacheHangingSource(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mc := newMetaCache(listFunc(func() (map[string]map[string]string, error) {
+			time.Sleep(20 * time.Second)
+			return map[string]map[string]string{"c7": {"pod": "shop-7"}}, nil
+		}))
+		flush := func() (pods int, took time.Duration) {
+			var ss []series
+			for i := range 30 {
+				ss = append(ss, series{labels: map[string]string{"container_id": fmt.Sprint("c", i)}})
+			}
+			t0 := time.Now()
+			addLabels(context.Background(), ss, "n1", mc)
+			for _, s := range ss {
+				pods += len(s.labels["pod"]) / len("shop-7")
+			}
+			return pods, time.Since(t0)
+		}
+		if n, took := flush(); n != 0 || took != metaWait {
+			t.Errorf("30 new containers held the flush up for %v (%d pods)", took, n)
+		}
+		time.Sleep(10 * time.Second)
+		if n, took := flush(); n != 0 || took != 0 {
+			t.Errorf("the next flush waited %v for the same list (%d pods)", took, n)
+		}
+		time.Sleep(10 * time.Second)
+		if n, _ := flush(); n != 1 {
+			t.Error("the late answer was not used")
+		}
+		time.Sleep(time.Hour) // the end of every list
+	})
+}
+
+// A container keeps its labels for its last windows: one that was replaced, and one that lived shorter than a window.
+func TestMetaCacheKeepsGoneContainers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		running := map[string]map[string]string{"old": {"container": "shop", "version": "1.0"}}
+		mc := newMetaCache(listFunc(func() (map[string]map[string]string, error) { return running, nil }))
+		mc.every = time.Second
+		name := func(id string) string {
+			l := mc.labels(context.Background(), id)
+			return l["container"] + l["version"]
+		}
+		if n := name("old"); n != "shop1.0" {
+			t.Fatal(n)
+		}
+		time.Sleep(time.Hour)
+		running = map[string]map[string]string{"new": {"container": "shop", "version": "1.1"}}
+		if n, o := name("new"), name("old"); n != "shop1.1" || o != "shop1.0" {
+			t.Errorf("after the replacement: new %q, old %q", n, o)
+		}
+		running = map[string]map[string]string{"job": {"container": "job"}}
+		mc.see("job") // its first event, right after that list
+		time.Sleep(3 * time.Second)
+		synctest.Wait() // the race detector knows that the list is read
+		running = nil   // docker run --rm: gone before the flush
+		if n := name("job"); n != "job" {
+			t.Errorf("a short job is named %q", n)
+		}
+		time.Sleep(metaMaxWait)
+		name("another")
+		if n := name("old"); n != "" {
+			t.Errorf("old kept for good: %q", n)
+		}
+	})
+}
+
+// Region and zone are asked for again after an error that passes, not after one that stays.
+func TestNodeTopologyRetry(t *testing.T) {
+	for code, want := range map[int]int{http.StatusServiceUnavailable: 3, http.StatusForbidden: 1, http.StatusNotFound: 1} {
+		asked := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/v1/nodes/n1" {
+				w.Write([]byte(`{"items":[{"metadata":{"name":"p"},"spec":{"containers":[{"name":"app"}]},"status":{"containerStatuses":[{"name":"app","containerID":"containerd://c1"}]}}]}`))
+				return
+			}
+			if asked++; asked < 3 {
+				w.WriteHeader(code)
+				return
+			}
+			w.Write([]byte(`{"metadata":{"labels":{"topology.kubernetes.io/zone":"z1"}}}`))
+		}))
+		defer srv.Close()
+		tok := filepath.Join(t.TempDir(), "token")
+		_ = writeFile(tok, "x")
+		k := &kubeSource{c: srv.Client(), api: srv.URL, node: "n1", tokenFile: tok}
+		var m map[string]map[string]string
+		for range 4 {
+			var err error
+			if m, err = k.list(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if asked != want || (m["c1"]["zone"] == "z1") != (want == 3) {
+			t.Errorf("%d: the node was read %d times (want %d), zone %q", code, asked, want, m["c1"]["zone"])
+		}
 	}
 }

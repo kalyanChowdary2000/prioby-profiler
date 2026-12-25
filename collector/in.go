@@ -3,9 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -18,7 +18,7 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/tracer"
 )
 
-//go:generate go tool bpf2go -target amd64,arm64 -cc clang in bpf/in.bpf.c -- -Ibpf -O2 -g
+//go:generate go tool bpf2go -target amd64,arm64 -cc clang in bpf/in.bpf.c -- -Ibpf -O2 -g -mcpu=v3
 
 // inIdle: a request whose response has had no write for this long is taken as answered (sweep):
 // the last request on an idle keep-alive connection would otherwise wait for the next one.
@@ -29,59 +29,38 @@ const inIdle = time.Second
 type inProbe struct {
 	*extProbe
 	reqs  *ebpf.Map
-	onReq func(id uint64, e netEvent)
+	onReq func(id uint64, e netEvent, sweep bool)
 }
 
-func newInProbe(onReq func(id uint64, e netEvent)) *inProbe {
+func newInProbe(onReq func(id uint64, e netEvent, sweep bool)) *inProbe {
 	p := &inProbe{extProbe: &extProbe{meta: typeMeta("request_time")}, onReq: onReq}
 	p.attach = func(ref *tracer.CollectTrampolineRef) ([]io.Closer, error) {
 		spec, err := loadIn()
 		if err != nil {
 			return nil, err
 		}
-		if err := spec.Variables["self_pid"].Set(uint32(os.Getpid())); err != nil {
-			return nil, err
-		}
-		if err := spec.Variables["own_gap"].Set(ownGap()); err != nil {
-			return nil, err
-		}
-		sizeMaps(spec)
 		var o inObjects
-		if err := spec.LoadAndAssign(&o, loadOpts(ref)); err != nil {
+		if err := errors.Join(fit(spec), spec.LoadAndAssign(&o, loadOpts(ref))); err != nil {
 			return nil, fmt.Errorf("load in: %w", err)
 		}
 		cl := []io.Closer{&o}
 		ringLost.add(o.Lost)
+		skipped.add(o.RecvEnter, o.RecvPiece, o.SendEnter, o.PageEnter, o.StateChange, o.ListenEnter)
 		if err := inStream.bind(o.Cfg); err != nil {
 			return cl, fmt.Errorf("in sampling: %w", err)
 		}
 		if err := ref.InsertInto(o.Progs, 0); err != nil {
 			return cl, err
 		}
-		l, err := link.Kprobe("inet_csk_listen_start", o.ListenEnter, nil)
-		if err != nil {
-			logf("in: listen probe: %v (servers started later are found within 10 s)", err)
-		} else {
+		if cl, err = attachListen(cl, "in", o.ListenEnter, o.Listeners); err != nil {
+			return cl, err
+		}
+		if l, err := link.Kprobe("tcp_sendpage", o.PageEnter, nil); err == nil { // kernels before 6.5 have it
 			cl = append(cl, l)
 		}
-		if err := listeners.add(o.Listeners, err == nil); err != nil {
-			return cl, fmt.Errorf("listening ports: %w", err)
-		}
-		// Server threads wait for the next request inside tcp_recvmsg: room for 4,096 at once (waits.go).
-		ret, err := link.Kretprobe("tcp_recvmsg", o.RecvExit, retOpts)
-		if err != nil {
-			return cl, fmt.Errorf("attach tcp_recvmsg return: %w", err)
-		}
-		cl = append(cl, ret)
-		for _, a := range []struct {
-			sym string
-			prg *ebpf.Program
-		}{{"tcp_recvmsg", o.RecvEnter}, {"tcp_sendmsg", o.SendEnter}, {"tcp_close", o.CloseEnter}} {
-			l, err := link.Kprobe(a.sym, a.prg, nil)
-			if err != nil {
-				return cl, fmt.Errorf("attach %s: %w", a.sym, err)
-			}
-			cl = append(cl, l)
+		if cl, err = attachAll(cl, []callHook{{sym: "inet_sock_set_state", prg: o.StateChange, raw: true}, {sym: "tcp_rcv_space_adjust", prg: o.RecvPiece, raw: true},
+			{sym: "tcp_sendmsg", prg: o.SendEnter}, {sym: "tcp_recvmsg", prg: o.RecvEnter}}, nil); err != nil {
+			return cl, err
 		}
 		rd, err := ringbuf.NewReader(o.Events)
 		if err != nil {
@@ -92,7 +71,7 @@ func newInProbe(onReq func(id uint64, e netEvent)) *inProbe {
 		go readRing(rd, 50*time.Millisecond, "in ringbuf", func(b []byte) {
 			var e inHttpReq
 			if decodeReq(b, &e) {
-				p.onReq(e.Id, reqEvent(e))
+				p.onReq(e.Id, reqEvent(e), false)
 			}
 		})
 		return cl, nil
@@ -103,13 +82,14 @@ func newInProbe(onReq func(id uint64, e netEvent)) *inProbe {
 // decodeReq reads a record of struct http_req (in.bpf.c) by hand: binary.Read's reflection cost 1.6 µs
 // a request. false: too short.
 func decodeReq(b []byte, r *inHttpReq) bool {
-	const lineAt = 32 // start@0 last@8 id@16 pid@24 port@28 status@30 line@32
+	const lineAt = 48 // start@0 last@8 id@16 pid@24 port@28 status@30 fp@32 bursts@36 first@40 line@48
 	if len(b) < lineAt+len(r.Line) {
 		return false
 	}
 	le := binary.LittleEndian
 	r.Start, r.Last, r.Id = le.Uint64(b), le.Uint64(b[8:]), le.Uint64(b[16:])
 	r.Pid, r.Port, r.Status = le.Uint32(b[24:]), le.Uint16(b[28:]), le.Uint16(b[30:])
+	r.Fp, r.Bursts, r.First = le.Uint32(b[32:]), le.Uint32(b[36:]), le.Uint64(b[40:])
 	copy(r.Line[:], b[lineAt:])
 	return true
 }
@@ -120,34 +100,27 @@ func reqEvent(r inHttpReq) netEvent {
 	if i := bytes.IndexByte(line, 0); i >= 0 {
 		line = line[:i]
 	}
-	return netEvent{dur: r.Last - r.Start, pid: r.Pid, start: times.KTime(r.Start).UnixNano(), dport: r.Port, status: r.Status, line: string(line)}
+	return netEvent{dur: r.Last - r.Start, pid: r.Pid, fp: r.Fp, start: times.KTime(r.Start).UnixNano(), dport: r.Port, status: r.Status, line: string(line)}
 }
 
-// sweep ends the requests whose response has had no write for inIdle (the connection is idle, or
-// closed by a path tcp_close does not see). A request the probe ends at the same moment is sent
-// twice: the second copy finds no stack and is counted again as not unwound.
-// shortcut: that double count needs the probe to end it within the microseconds between the read
-// and the delete below; dedupe by id in the joiner if it shows up.
-func (p *inProbe) sweep() {
-	if p.reqs == nil {
-		return
-	}
-	now := uint64(times.GetKTime())
-	var k uint64
-	var r inHttpReq
-	var done []uint64
-	it := p.reqs.Iterate()
-	for it.Next(&k, &r) {
-		if r.Status != 0 && now-r.Last > uint64(inIdle) {
-			p.onReq(r.Id, reqEvent(r))
-			done = append(done, k)
+// sweep reports the requests whose response has had no write for inIdle (the connection is idle), all with a response if final,
+// and returns the ids of those that are open or were reported; nil if the map could not be read.
+func (p *inProbe) sweep(final bool) map[uint64]bool {
+	now, open := uint64(times.GetKTime()), map[uint64]bool{}
+	if err := readMap(p.reqs, func(_ uint64, v []inHttpReq) {
+		r := v[0]
+		if r.Status == 0 || r.Last == 0 { // no response yet, or a probe is writing it just now
+			return
 		}
+		open[r.Id] = true
+		if final || r.Last+uint64(inIdle) < now {
+			p.onReq(r.Id, reqEvent(r), !final)
+		}
+	}); err != nil {
+		logf("in: read the open requests: %v", err)
+		return nil
 	}
-	for _, k := range done {
-		// shortcut: a request that starts on this connection between the read and the delete is lost (a
-		// window of microseconds, on a connection idle for a second); compare-and-delete needs a BPF program.
-		_ = p.reqs.Delete(k)
-	}
+	return open
 }
 
 // maxRoutes: distinct routes kept per process; later ones are "other".
@@ -185,7 +158,7 @@ func (r *routes) forget() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for pid := range r.by {
-		if _, err := os.Stat(fmt.Sprintf("/proc/%d", pid)); err != nil {
+		if procGone(uint32(pid)) {
 			delete(r.by, pid)
 		}
 	}

@@ -2,14 +2,15 @@
 
 **Start here**
 
-1. [Is my system supported?](support.md): hosts, kernels, platforms, and what you get per language
-2. [Quick start in 5 minutes](quickstart.md): Prioby, a Parca server and a demo shop with known slow functions
-3. [How to use Prioby](how-to-use.md): the whole guide in one place: Docker, Kubernetes, plain hosts, when you need an SDK, the page, CI
-4. [The Prioby page](ui.md): apps, a function's call paths and history, Explore with flame graphs, compare, SDK data, hosts
+1. [Overview](overview.md): how it works, in one picture, and what it cannot do
+2. [Is my system supported?](support.md): hosts, kernels, platforms, and what you get per language
+3. [Quick start in 5 minutes](quickstart.md): Prioby, a Parca server and a demo shop with known slow functions
+4. [How to use Prioby](how-to-use.md): the whole guide in one place: Docker, Kubernetes, when you need an SDK, the page, CI
+5. [The Prioby page](ui.md): apps, a function's call paths and history, Explore with flame graphs, compare, SDK data, hosts
 
 **Install**
 
-- [Install with Docker](install.md): one command, settings, flags, install without Compose
+- [Install with Docker](install.md): one file, settings, flags, install without Compose
 - [Install on Kubernetes](kubernetes.md): manifests or the Helm chart
 - [Install without Docker (systemd)](systemd.md)
 - [Add Prioby to a Parca you already run](existing-parca.md)
@@ -17,7 +18,7 @@
 
 **Use**
 
-- [Understanding the numbers](numbers.md): profile types, exact vs sampled, what a call is, memory
+- [Understanding the numbers](numbers.md): what is exact, what is an estimate, what is not timed, what it costs
 - [Compare two deploys](compare.md): before and after per function, and a CI/CD gate with a pull request comment
 - [The page's HTTP API](api.md): every endpoint, pprof downloads, Prometheus metrics and an alert rule
 - [SDKs](sdk/README.md): async waits and memory for Node.js, Bun, Python, Ruby, Java, .NET
@@ -27,8 +28,7 @@
 **Background**
 
 - [Security](../SECURITY.md): what the collector can access and what it sends
-- [How the collector works](architecture.html) (download and open in a browser; GitHub shows its source)
-- [Measured results, compared with other tools](overview.md#compared-with-other-tools) and the evidence behind them ([NOTES](project/NOTES.md))
-- [What is still open before release](project/release-readiness.md)
+- [Compared with other tools](overview.md#compared-with-other-tools)
+- [What is still open](project/gaps.md)
 - [End-to-end test](../tests/e2e/README.md): the scenarios and how to run them
-- Project records: [plan](project/plan.md), [implementation log](project/IMPLEMENTATION.md)
+- Project records, not kept up to date: [plan](project/plan.md), [implementation log](project/IMPLEMENTATION.md), [measurements](project/NOTES.md), [release readiness](project/release-readiness.md), [plan of the page](project/ui-plan.md), [picture of the first collector](architecture.html)

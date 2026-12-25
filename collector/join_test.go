@@ -3,24 +3,28 @@ package main
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unique"
+
+	"go.opentelemetry.io/ebpf-profiler/libpf"
 )
 
 func TestJoinEitherOrder(t *testing.T) {
 	j := newJoiner()
 	now := time.Unix(100, 0)
 	k := seriesKey{Comm: "app", PID: 7}
-	fr := []frame{{Fn: "listProducts"}}
+	fr := []frame{marker("listProducts")}
 
 	if _, ok := j.addStack(1, k, fr, now); ok {
 		t.Fatal("stack alone must not complete a round")
 	}
 	h, ok := j.addDur(1, netEvent{dur: 30e6, dport: 5432, kind: kindConnect | 4, start: 99}, now)
-	if !ok || h.dur != 30e6 || h.dport != 5432 || h.kind != kindConnect|4 || h.start != 99 || h.key != k || h.frames[0].Fn != "listProducts" {
+	if !ok || h.dur != 30e6 || h.dport != 5432 || h.kind != kindConnect|4 || h.start != 99 || h.key != k || fnOf(h.frames[0]) != "listProducts" {
 		t.Fatalf("stack then dur: got %+v %v", h, ok)
 	}
 
@@ -32,27 +36,66 @@ func TestJoinEitherOrder(t *testing.T) {
 		t.Fatalf("dur then stack: got %+v %v", h, ok)
 	}
 
-	j.addStack(3, k, fr, now)
 	j.addDur(4, netEvent{dur: 7e6, pid: 42, dport: 5432}, now) // its stack never comes: its time is returned
-	durs := j.expire(now.Add(time.Minute), 30*time.Second)
-	if len(j.pending) != 0 || j.dropped != 2 || len(durs) != 1 || durs[0].dur != 7e6 || durs[0].pid != 42 {
-		t.Fatalf("expire: pending=%d dropped=%d durs=%+v", len(j.pending), j.dropped, durs)
+	none := func(bool) map[uint64]bool { return map[uint64]bool{} }
+	if durs := j.settle(now.Add(stackWait), false, none); len(durs) != 0 {
+		t.Fatalf("given up too early: %+v", durs)
+	}
+	durs := j.settle(now.Add(stackWait+1), false, none)
+	if len(j.pending) != 0 || j.dropped != 1 || len(durs) != 1 || durs[0].dur != 7e6 || durs[0].pid != 42 {
+		t.Fatalf("settle: pending=%d dropped=%d durs=%+v", len(j.pending), j.dropped, durs)
+	}
+	j.addDur(5, netEvent{dur: 1}, now)
+	if durs := j.settle(now, true, none); len(durs) != 1 { // the last flush waits for nothing
+		t.Fatalf("final: %+v", durs)
+	}
+}
+
+// A call keeps its stack for as long as it is open, however long that is.
+func TestStackOfLongCall(t *testing.T) {
+	j := newJoiner()
+	now := time.Unix(100, 0)
+	open := map[uint64]bool{1: true, wakerBit | 1: true}
+	sweep := func(bool) map[uint64]bool { return open }
+	for id := range uint64(2) {
+		j.addStack(1+id, seriesKey{}, []frame{marker("export")}, now)
+		j.addWaker(wakerBit|(1+id), []frame{marker("caller")}, now)
+	}
+	for i := range 100 {
+		j.settle(now.Add(time.Duration(i)*time.Minute), false, sweep)
+		if want := []int{2, 1}[min(i, 1)]; len(j.pending) != want || len(j.wakers) != want { // the other's end may still be on its way at the first sweep
+			t.Fatalf("sweep %d: %d stacks, %d wakers", i, len(j.pending), len(j.wakers))
+		}
+	}
+	delete(open, 1) // it ends: its event comes after a sweep that no longer found it
+	j.settle(now, false, sweep)
+	if h, ok := j.addDur(1, netEvent{dur: 6000e9, wid: wakerBit | 1}, now); !ok || fnOf(h.frames[0]) != "export" {
+		t.Fatalf("got %+v %v", h, ok)
+	}
+	j.addStack(3, seriesKey{}, nil, now)
+	for _, c := range []struct {
+		after time.Duration
+		left  int
+	}{{time.Minute, 1}, {3 * time.Minute, 0}} { // the open calls cannot be read
+		if j.settle(now.Add(c.after), false, func(bool) map[uint64]bool { return nil }); len(j.pending) != c.left {
+			t.Fatalf("after %v: %d left", c.after, len(j.pending))
+		}
 	}
 }
 
 func TestWaker(t *testing.T) {
 	j := newJoiner()
 	now := time.Unix(100, 0)
-	sender := []frame{{Fn: "tcp_sendmsg", Kernel: true}, {Fn: "SocketConnection.DoSendAsync"}}
-	j.addWaker(wakerBit|9, []frame{{Fn: "futex_wake", Kernel: true}, {Fn: "pthread_cond_signal"}, {Fn: "RedisCartStore.GetCartAsync"}}, now)
+	sender := []frame{kernelFrame("tcp_sendmsg"), marker("SocketConnection.DoSendAsync")}
+	j.addWaker(wakerBit|9, []frame{kernelFrame("futex_wake"), marker("pthread_cond_signal"), marker("RedisCartStore.GetCartAsync")}, now)
 	j.addStack(4, seriesKey{}, sender, now)
 	h, _ := j.addDur(4, netEvent{dur: 1e6, wid: wakerBit | 9, dport: 6379}, now)
 	fs, ok := j.withWaker(h)
 	var names []string
 	for _, f := range fs {
-		names = append(names, f.Fn)
+		names = append(names, fnOf(f))
 	}
-	if want := "tcp_sendmsg SocketConnection.DoSendAsync " + handedOff + " pthread_cond_signal RedisCartStore.GetCartAsync"; !ok || strings.Join(names, " ") != want {
+	if want := "tcp_sendmsg SocketConnection.DoSendAsync " + fnOf(handedOff) + " pthread_cond_signal RedisCartStore.GetCartAsync"; !ok || strings.Join(names, " ") != want {
 		t.Fatalf("got %q %v, want %q", names, ok, want)
 	}
 	if _, ok := j.withWaker(h); ok { // taken once
@@ -61,32 +104,37 @@ func TestWaker(t *testing.T) {
 	if fs, ok := j.withWaker(half{frames: sender}); !ok || len(fs) != 2 {
 		t.Fatal("a round without a waker keeps its stack")
 	}
-	j.addWaker(wakerBit|10, sender, now)
-	j.expire(now.Add(time.Minute), 30*time.Second)
-	if len(j.wakers) != 0 || j.dropped != 0 {
-		t.Fatalf("expire: wakers=%d dropped=%d", len(j.wakers), j.dropped)
-	}
+}
+
+func kernelFrame(fn string) frame {
+	return unique.Make(libpf.Frame{Type: libpf.KernelFrame, FunctionName: libpf.Intern(fn)})
+}
+
+func nativeFrame(file string, addr uint64) frame {
+	return unique.Make(libpf.Frame{Type: libpf.NativeFrame, AddressOrLineno: libpf.AddressOrLineno(addr),
+		Mapping: libpf.NewFrameMapping(libpf.FrameMappingData{File: libpf.NewFrameMappingFile(libpf.FrameMappingFileData{FileName: libpf.Intern(file)})})})
 }
 
 func TestProfileBuild(t *testing.T) {
 	a := newAgg("prioby_net", "wait", "nanoseconds")
 	k := seriesKey{Comm: "app", PID: 7, Container: "abc"}
-	leafFirst := []frame{{Fn: "tcp_sendmsg", Kernel: true}, {Fn: "listProducts", File: "shop.py", Line: 3}, {Addr: 0x1234, BuildID: "b1", MapFile: "app"}}
+	leafFirst := []frame{kernelFrame("tcp_sendmsg"), unique.Make(libpf.Frame{Type: libpf.PythonFrame, FunctionName: libpf.Intern("listProducts"), SourceFile: libpf.Intern("shop.py"), SourceLine: 3}), nativeFrame("app", 0x1234)}
 	a.add(k, leafFirst, 30)
 	a.add(k, leafFirst, 50)
+	a.add(k, append(slices.Clone(leafFirst[:2]), nativeFrame("app", 0x1238)), 20) // another address with the same name: the same stack
 	out := a.flush(time.Unix(0, 0), 10*time.Second)
 	if len(out) != 1 {
 		t.Fatalf("series: %d", len(out))
 	}
 	p := out[0].prof
-	if len(p.Sample) != 1 || p.Sample[0].Value[0] != 80 || p.Sample[0].Value[1] != 2 {
+	if len(p.Sample) != 1 || p.Sample[0].Value[0] != 100 || p.Sample[0].Value[1] != 3 {
 		t.Fatalf("sample: %+v", p.Sample)
 	}
 	if err := p.CheckValid(); err != nil {
 		t.Fatal(err)
 	}
 	locs := p.Sample[0].Location
-	if locs[1].Line[0].Function.Name != "listProducts" || locs[2].Address != 0x1234 || locs[2].Mapping.BuildID != "b1" {
+	if locs[0].Line[0].Function.Filename != "vmlinux" || locs[1].Line[0].Function.Name != "listProducts" || locs[1].Line[0].Line != 3 || locs[2].Line[0].Function.Name != "[app]" {
 		t.Fatalf("locations: %+v", locs)
 	}
 	if len(a.flush(time.Unix(0, 0), time.Second)) != 0 {
@@ -104,7 +152,7 @@ func TestLatencyBuckets(t *testing.T) {
 
 func TestNetLabels(t *testing.T) {
 	a := newAgg("prioby_net", "net_wait", "nanoseconds")
-	fr := []frame{{Fn: "dial"}}
+	fr := []frame{marker("dial")}
 	a.add(seriesKey{PID: 1, DPort: 5432, Kind: kindConnect | 4, Le: 1 << 20}, fr, 1)
 	a.add(seriesKey{PID: 1, DPort: 53, Kind: kindUDP | 1, Le: math.MaxUint64}, fr, 1)
 	a.add(seriesKey{PID: 1, DPort: 6379, Kind: 3}, fr, 1)
@@ -120,21 +168,25 @@ func TestNetLabels(t *testing.T) {
 }
 
 func TestSlowest(t *testing.T) {
-	s := newSlowest(2)
+	s := newSlowest(2, newAgg("prioby_net", "net_wait", "nanoseconds"))
 	for i, d := range []uint64{5, 50, 20, 1, 40} {
-		s.add(seriesKey{PID: 7, DPort: 5432, Start: int64(100 + i), Dur: d}, []frame{{Fn: "q"}})
+		s.add(seriesKey{PID: 7, DPort: 5432, Start: int64(100 + i), Dur: d}, []frame{marker("q")})
 	}
+	procs.m[8], procs.m[9] = seriesKey{Comm: "web", Container: "abc"}, seriesKey{Comm: "web", Container: "abc"} // two workers of one program
+	defer func() { delete(procs.m, 8); delete(procs.m, 9) }()
 	s.add(seriesKey{PID: 8, Start: 1, Dur: 3}, nil)
+	s.add(seriesKey{PID: 9, Start: 2, Dur: 9}, nil)
+	s.add(seriesKey{PID: 9, Start: 3, Dur: 6}, nil)
 	out := s.flush(time.Unix(0, 0), time.Second)
 	var got []string
 	for _, x := range out {
 		if x.labels["__name__"] != "prioby_slow" || x.prof.Sample[0].Value[0] != mustInt(x.labels["duration"]) {
 			t.Fatalf("series: %v %v", x.labels, x.prof.Sample[0].Value)
 		}
-		got = append(got, x.labels["pid"]+":"+x.labels["start"]+":"+x.labels["duration"])
+		got = append(got, x.labels["container_id"]+":"+x.labels["start"]+":"+x.labels["duration"])
 	}
 	sort.Strings(got)
-	if want := "7:101:50 7:104:40 8:1:3"; strings.Join(got, " ") != want {
+	if want := ":101:50 :104:40 abc:2:9 abc:3:6"; strings.Join(got, " ") != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	if len(s.flush(time.Unix(0, 0), time.Second)) != 0 {
@@ -149,8 +201,8 @@ func mustInt(s string) int64 {
 
 // Every network call carries proto (tcp for TCP rounds and connects), so a regex on proto can select them.
 func TestNetCallProto(t *testing.T) {
-	r := &traceReporter{net: newAgg("prioby_net", "net_wait", "nanoseconds"), slow: newSlowest(5)}
-	fr := []frame{{Fn: "q"}}
+	r := newTraceReporter(5)
+	fr := []frame{marker("q")}
 	r.netCall(seriesKey{PID: 1, DPort: 5432}, fr, 10, 1, 0, 0)
 	r.netCall(seriesKey{PID: 1, DPort: 443, Kind: kindConnect}, fr, 10, 2, 0, 0)
 	r.netCall(seriesKey{PID: 1, DPort: 53, Kind: kindUDP}, fr, 10, 3, 0, 0)
@@ -166,25 +218,64 @@ func TestNetCallProto(t *testing.T) {
 	}
 }
 
-// The in probe can send one request's duration twice (its sweep and its close at the same moment): the second is
-// not counted again, whether it comes after the join or before the stack.
-func TestJoinDuplicateDur(t *testing.T) {
-	j := newJoiner()
-	now := time.Unix(100, 0)
-	k, fr := seriesKey{Comm: "app", PID: 7}, []frame{{Fn: "handler"}}
-	j.addStack(1, k, fr, now)
-	if _, ok := j.addDur(1, netEvent{dur: 5e6}, now); !ok {
-		t.Fatal("first duration must join")
+// A call that a sweep reports is counted once, whatever comes later: its end adds only the time since.
+func TestSweptCalls(t *testing.T) {
+	r := newTraceReporter(1)
+	fr := []frame{marker("handler")}
+	pid := int64(1 << 30)
+	call := func(dur uint64) netEvent {
+		return netEvent{dur: dur, pid: uint32(pid), dport: 80, fp: 9, start: 5, status: 200, line: "GET /a HTTP/1.1"}
 	}
-	if _, ok := j.addDur(1, netEvent{dur: 5e6}, now); ok {
-		t.Fatal("second duration after the join must be dropped")
+	stack := func(j *joiner, id uint64) half {
+		h, _ := j.addStack(id, seriesKey{PID: pid}, fr, time.Now())
+		return h
 	}
-	j.addDur(2, netEvent{dur: 9e6}, now)
-	j.addDur(2, netEvent{dur: 9e6}, now) // twice before its stack
-	if durs := j.expire(now.Add(time.Minute), 30*time.Second); len(durs) != 1 {
-		t.Fatalf("one duration expected at expiry, got %d", len(durs))
+	sums2 := func(a *agg) [2]int64 {
+		return sums(a.flush(time.Unix(0, 0), 10*time.Second))["handler"]
 	}
-	if len(j.joined) != 0 {
-		t.Fatalf("joined ids must be forgotten at expiry: %d left", len(j.joined))
+	for _, p := range []struct {
+		name string
+		j    *joiner
+		a    *agg
+		end  func(id uint64, e netEvent, sweep bool)
+	}{{"net", r.j, r.net, r.onDur}, {"in", r.inj, r.in, r.onReq}} {
+		quiet := func(bool) map[uint64]bool { return map[uint64]bool{1: true, 2: true} }
+		stack(p.j, 1)
+		p.j.settle(time.Now(), false, func(bool) map[uint64]bool {
+			p.end(1, call(100), true)
+			return quiet(false)
+		})
+		if got := sums2(p.a); got != [2]int64{100, 1} {
+			t.Fatalf("%s: a call that fell silent: %v", p.name, got)
+		}
+		p.j.settle(time.Now(), false, func(bool) map[uint64]bool { // still silent
+			p.end(1, call(100), true)
+			return quiet(false)
+		})
+		p.end(1, call(100), false)
+		if got := sums2(p.a); got != [2]int64{} || len(p.j.early) != 0 {
+			t.Fatalf("%s: counted twice: %v, early %v", p.name, got, p.j.early)
+		}
+
+		stack(p.j, 2)
+		p.end(2, call(100), true)
+		p.end(2, call(70_100), false) // the reply went on after a pause
+		if got := sums2(p.a); got != [2]int64{70_100, 1} {
+			t.Fatalf("%s: a reply with a pause: %v", p.name, got)
+		}
+
+		stack(p.j, 3)
+		p.j.settle(time.Now(), false, func(bool) map[uint64]bool { // it ends between the sweep's read of the map and its report
+			p.end(3, call(100), false)
+			p.end(3, call(100), true)
+			return quiet(false)
+		})
+		if got := sums2(p.a); got != [2]int64{100, 1} || len(p.j.early) != 0 {
+			t.Fatalf("%s: ended during a sweep: %v", p.name, got)
+		}
+	}
+	out := r.slow.flush(time.Unix(0, 0), time.Second)
+	if len(out) != 1 || out[0].labels["duration"] != "70100" || out[0].prof.Function[0].Name != "handler" {
+		t.Fatalf("slowest: %v", out)
 	}
 }

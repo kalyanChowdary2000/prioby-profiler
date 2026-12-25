@@ -9,8 +9,11 @@ replace go.opentelemetry.io/ebpf-profiler => ../third_party/opentelemetry-ebpf-p
 require (
 	github.com/cilium/ebpf v0.22.0
 	github.com/google/pprof v0.0.0-20250607225305-033d6d78b36a
+	github.com/ianlancetaylor/demangle v0.0.0-20250628045327-2d64ad6b7ec5
+	github.com/zeebo/xxh3 v1.1.0
 	go.opentelemetry.io/ebpf-profiler v0.0.0-00010101000000-000000000000
 	golang.org/x/arch v0.32.0
+	golang.org/x/sys v0.49.0
 )
 
 require (
@@ -33,7 +36,6 @@ require (
 	github.com/parca-dev/oomprof v0.1.7 // indirect
 	github.com/parca-dev/usdt v0.0.2 // indirect
 	github.com/sirupsen/logrus v1.9.4 // indirect
-	github.com/zeebo/xxh3 v1.1.0 // indirect
 	go.opentelemetry.io/collector/consumer v1.69.0 // indirect
 	go.opentelemetry.io/collector/consumer/xconsumer v0.163.0 // indirect
 	go.opentelemetry.io/collector/featuregate v1.69.0 // indirect
@@ -48,7 +50,6 @@ require (
 	golang.org/x/exp v0.0.0-20261014143641-f0251eb4aa3e // indirect
 	golang.org/x/net v0.60.0 // indirect
 	golang.org/x/sync v0.24.0 // indirect
-	golang.org/x/sys v0.49.0 // indirect
 	golang.org/x/text v0.42.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260928230214-8a89bd6388cc // indirect
 	google.golang.org/grpc v1.84.0 // indirect

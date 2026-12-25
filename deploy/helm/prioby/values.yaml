@@ -11,8 +11,8 @@ image:
   tag: "" # default: the chart's appVersion
   pullPolicy: IfNotPresent
 
-# Collector flags after -server; add -lock, -fileio, -runq, -chan, -gc, -in to turn those kinds on (they cost more:
-# docs/numbers.md#overhead). -metrics :9464 is required: the liveness probe and the page read /status there.
+# Collector flags after -server; add -lock, -fileio, -runq, -chan, -gc, -in, -off-cpu to turn those kinds on (they cost more:
+# docs/numbers.md#overhead); CPU per function is on (-cpu auto). -metrics :9464 is required: the liveness probe and the page read /status there.
 args: ["-fsync", "-net", "-metrics", ":9464"]
 
 # A secret with key "token": sent as PRIOBY_TOKEN to a proxy in front of Parca. Empty: none.

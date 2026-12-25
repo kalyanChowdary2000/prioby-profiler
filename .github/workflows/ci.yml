@@ -79,6 +79,8 @@ jobs:
         run: sh scripts/bpf-smoke.sh
       - name: every probe, privileged
         run: sh scripts/bpf-smoke.sh all
+      - name: what the probes measure against what an app did (collector/kernel_test.go)
+        run: sh scripts/bpf-smoke.sh kernel
       # Informational: whether the LSM's default container profile lets -lock, -fileio and -in write kprobe_events.
       - name: every probe, compose.yml's capabilities
         continue-on-error: true

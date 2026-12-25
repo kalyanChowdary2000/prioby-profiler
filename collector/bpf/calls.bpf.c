@@ -5,12 +5,15 @@
 // arrives as the attach cookie.
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
+#include <bpf/bpf_core_read.h>
+#include "pid.h"
+#include "ownstack.h"
 
 // GPL-compatible: required by the kernel for the helpers used here.
 char LICENSE[] SEC("license") = "GPL";
 
 struct call_key {
-  __u32 pid; // process (tgid) as the host sees it
+  __u32 pid; // process
   __u32 fn;  // index into the -calls list
 };
 
@@ -26,16 +29,16 @@ struct {
 SEC("uprobe.multi/call_enter")
 int call_enter(void *ctx)
 {
-  struct call_key k = {
-    .pid = (__u32)(bpf_get_current_pid_tgid() >> 32),
-    .fn  = (__u32)bpf_get_attach_cookie(ctx),
-  };
-  __u64 *n = bpf_map_lookup_elem(&calls, &k);
-  if (n) {
-    (*n)++; // per-CPU value: no other CPU writes it
-    return 0;
+  __u64 cookie = bpf_get_attach_cookie(ctx);
+  OWN_STACK(ctx, cookie);
+  struct call_key k = {.pid = cur_pid(), .fn = cookie};
+  __u64 one = 1, *n = bpf_map_lookup_elem(&calls, &k);
+  if (!n) {
+    if (!bpf_map_update_elem(&calls, &k, &one, BPF_NOEXIST))
+      return 0;
+    n = bpf_map_lookup_elem(&calls, &k); // another CPU made the entry meanwhile
   }
-  __u64 one = 1;
-  bpf_map_update_elem(&calls, &k, &one, BPF_NOEXIST);
+  if (n) // atomic: this program can be preempted, and the next thread on this CPU counts in the same value
+    __sync_fetch_and_add(n, 1);
   return 0;
 }

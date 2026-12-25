@@ -63,9 +63,8 @@ func TestRoutesCap(t *testing.T) {
 }
 
 func TestInProfile(t *testing.T) {
-	r := &traceReporter{in: newAgg("prioby_in", "request_time", "nanoseconds"), routes: newRoutes()}
-	r.in.count = "requests"
-	fs := []frame{{Fn: "main.slow"}}
+	r := newTraceReporter(1)
+	fs := []frame{marker("main.slow")}
 	for _, d := range []uint64{200e6, 210e6} {
 		r.request(half{key: seriesKey{Comm: "srv", PID: 9}, frames: fs, netEvent: netEvent{dur: d, dport: 8080, status: 200, line: "GET /slow/1 HTTP/1.1"}})
 	}
@@ -89,7 +88,7 @@ func TestInProfile(t *testing.T) {
 }
 
 func TestDecodeReq(t *testing.T) {
-	b := make([]byte, 160)
+	b := make([]byte, 176)
 	le := binary.LittleEndian
 	le.PutUint64(b, 100)
 	le.PutUint64(b[8:], 250)
@@ -97,7 +96,10 @@ func TestDecodeReq(t *testing.T) {
 	le.PutUint32(b[24:], 42)
 	le.PutUint16(b[28:], 8080)
 	le.PutUint16(b[30:], 200)
-	copy(b[32:], "GET /x HTTP/1.1")
+	le.PutUint32(b[32:], 77)
+	le.PutUint32(b[36:], 2)
+	le.PutUint64(b[40:], 200)
+	copy(b[48:], "GET /x HTTP/1.1")
 	var got, want inHttpReq
 	if !decodeReq(b, &got) || binary.Read(bytes.NewReader(b), binary.LittleEndian, &want) != nil || got != want {
 		t.Fatalf("got %+v, want %+v", got, want)

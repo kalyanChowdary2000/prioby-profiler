@@ -1,6 +1,7 @@
+# Only for a cluster that already runs the stock parca-agent (docs/existing-parca.md); Prioby does not need it.
 # parca-agent v0.52.1's own ConfigMap (from its release kubernetes-manifest.yaml) plus two rules that
 # join the agent's profiles to Prioby's: container_id and version. Apply after Parca's agent manifest:
-#   kubectl apply -f deploy/kubernetes/parca-agent-config.yaml
+#   kubectl apply -f parca-agent-config.yaml
 #   kubectl -n parca rollout restart daemonset/parca-agent
 apiVersion: v1
 data:

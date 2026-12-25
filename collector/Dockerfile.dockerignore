@@ -7,9 +7,5 @@ deploy
 scripts
 *.md
 !GPL-SOURCE.md
-collector/fsync_*.go
-collector/fsync_*.o
-collector/net_*.go
-collector/net_*.o
-collector/calls_*_bpfel.go
-collector/calls_*_bpfel.o
+collector/*_bpfel.go
+collector/*_bpfel.o

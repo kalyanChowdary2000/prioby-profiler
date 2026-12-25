@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -54,7 +55,7 @@ func TestWaitValueAndOpLabel(t *testing.T) {
 			t.Errorf("value(%x) = %d %d %q", c.v, d, e, op)
 		}
 		cNs, cN := ppsClaim(d, e)
-		w.agg.addW(seriesKey{Comm: "app", PID: 1, Op: op}, []frame{{Fn: "readCatalog"}}, int64(d), cNs, cN)
+		w.agg.addW(seriesKey{Comm: "app", PID: 1, Op: op}, []frame{marker("readCatalog")}, int64(d), cNs, cN)
 		if op == "read" { // the same claim under dropFrames (a goIdle wait): it takes half the rest, then is left out
 			w.agg.addW(seriesKey{Comm: "app", PID: 1, Op: op}, dropFrames, int64(d), cNs, cN)
 		}
@@ -89,7 +90,7 @@ func TestGoIdle(t *testing.T) {
 	fr := func(fns ...string) []frame {
 		var fs []frame
 		for _, f := range fns {
-			fs = append(fs, frame{Fn: f})
+			fs = append(fs, marker(f))
 		}
 		return fs
 	}
@@ -114,7 +115,7 @@ func TestGoIdle(t *testing.T) {
 func TestAggNames(t *testing.T) {
 	a := newAgg("prioby_gc", "gc_pause", "nanoseconds")
 	a.count, a.opLabel = "pauses", "lock"
-	a.add(seriesKey{PID: 1, Op: "go-mutex"}, []frame{{Fn: "[GC stop-the-world]"}}, 5)
+	a.add(seriesKey{PID: 1, Op: "go-mutex"}, []frame{marker("[GC stop-the-world]")}, 5)
 	ss := a.flush(time.Now(), time.Second)
 	if len(ss) != 1 || ss[0].prof.PeriodType.Type != "pauses" || ss[0].prof.SampleType[1].Type != "pauses" || ss[0].labels["lock"] != "go-mutex" {
 		t.Fatalf("got %+v %+v", ss[0].labels, ss[0].prof.SampleType)
@@ -158,7 +159,7 @@ func TestAddFastGoIdle(t *testing.T) {
 	if len(ss) != 1 || ss[0].labels["op"] != "futex" {
 		t.Fatalf("series: %d %+v", len(ss), ss)
 	}
-	if fn := ss[0].prof.Sample[0].Location[0].Line[0].Function.Name; fn != notUnwound[0].Fn || ss[0].labels["comm"] == "" {
+	if fn := ss[0].prof.Sample[0].Location[0].Line[0].Function.Name; fn != fnOf(notUnwound[0]) || ss[0].labels["comm"] == "" {
 		t.Errorf("frame %q, comm %q", fn, ss[0].labels["comm"])
 	}
 	var v, n int64
@@ -170,46 +171,29 @@ func TestAddFastGoIdle(t *testing.T) {
 	}
 }
 
-func TestSettleKey(t *testing.T) {
-	for _, c := range []struct {
-		name               string
-		prev, walked, recv fastVal
-		wantLost, wantPend fastVal
-	}{
-		{"all arrived in their window", fastVal{}, fastVal{3, 300}, fastVal{3, 300}, fastVal{}, fastVal{}},
-		{"late ones arrive in the next window", fastVal{2, 200}, fastVal{1, 50}, fastVal{2, 200}, fastVal{}, fastVal{1, 50}},
-		{"a whole window late: lost", fastVal{2, 200}, fastVal{1, 50}, fastVal{1, 120}, fastVal{1, 80}, fastVal{1, 50}},
-		{"none arrived", fastVal{}, fastVal{4, 400}, fastVal{}, fastVal{}, fastVal{4, 400}},
-	} {
-		lost, pend := settleKey(c.prev, c.walked, c.recv)
-		if lost != c.wantLost || pend != c.wantPend {
-			t.Errorf("%s: lost %+v pending %+v, want %+v %+v", c.name, lost, pend, c.wantLost, c.wantPend)
-		}
-	}
-}
-
-// A picked wait whose stack never comes is counted lost after a whole window, and its time is kept.
+// A picked wait whose stack never comes is counted lost once its window has had a whole window to settle, with its own
+// time: a stack of the next window does not pay for it.
 func TestSettleKeepsLostTime(t *testing.T) {
-	w := &waitProbe{agg: newAgg("prioby_fsync", "fsync_wait", "nanoseconds"), recv: map[fastKey]fastVal{}, wlast: map[fastKey]fastVal{}, pend: map[fastKey]fastVal{}}
 	pid := uint32(os.Getpid())
-	k := fastKey{PID: pid}
-	w.walked = nil // received ignores stacks without the walked map (nested PID namespace)
-	w.received(pid, 5e6)
-	if len(w.recv) != 0 {
-		t.Fatal("received without a walked map")
+	w := &waitProbe{agg: newAgg("prioby_fsync", "fsync_wait", "nanoseconds"), recv: map[fastKey]fastVal{}}
+	stack := func(win uint32, ns uint64) bool { return w.received(pid, uint64(win)<<55|24<<57|ns) }
+	w.win = 1
+	stack(0, 20e6) // window 0: 2 picked (5 s and 20 ms), the stack of the first is lost
+	walked := map[fastKey]fastVal{walkedKey(pid, 0, 0): {2, 5020e6}, walkedKey(pid, 0, 1): {1, 30e6}}
+	stack(1, 30e6)
+	w.settle(walked, []uint32{0})
+	if got := sums(w.agg.flush(time.Unix(0, 0), time.Second)); w.tracesLost.Load() != 1 || got[fnOf(notUnwound[0])] != [2]int64{5e9, 1} {
+		t.Fatalf("window 0: lost %d, given back %v", w.tracesLost.Load(), got)
 	}
-	// window 1: 3 walked (3 ms), 1 stack arrived (1 ms); window 2: none walked, none arrived
-	w.recv[k] = fastVal{1, 1e6}
-	w.settle(map[fastKey]fastVal{k: {3, 3e6}})
-	if w.tracesLost.Load() != 0 || w.pend[k] != (fastVal{2, 2e6}) {
-		t.Fatalf("window 1: lost %d pending %+v", w.tracesLost.Load(), w.pend[k])
+	if len(w.recv) != 1 {
+		t.Fatalf("window 1 is not settled yet: %v", w.recv)
 	}
-	w.settle(map[fastKey]fastVal{k: {3, 3e6}})
-	if w.tracesLost.Load() != 2 || len(w.pend) != 0 {
-		t.Fatalf("window 2: lost %d pending %+v", w.tracesLost.Load(), w.pend)
+	w.win = 3
+	if stack(1, 30e6) { // settled by now: its time is counted
+		t.Fatal("a stack two windows late counted again")
 	}
-	if got := sums(w.agg.flush(time.Unix(0, 0), time.Second)); got[notUnwound[0].Fn] != [2]int64{2e6, 2} {
-		t.Fatalf("lost time not kept: %v", got)
+	if !stack(2, 1e6) || !stack(3, 1e6) {
+		t.Fatal("a stack of this window or the last one refused")
 	}
 }
 
@@ -244,26 +228,35 @@ func TestInfraExe(t *testing.T) {
 }
 
 func TestCgroupMemoryMax(t *testing.T) {
-	files := map[string]string{"/proc/self/cgroup": "0::/kubepods/pod1/c1\n", "/sys/fs/cgroup/kubepods/pod1/c1/memory.max": "536870912\n"}
-	read := func(f string) ([]byte, error) {
-		if s, ok := files[f]; ok {
-			return []byte(s), nil
+	tree := func(files map[string]string) string {
+		root := t.TempDir()
+		for f, text := range files {
+			_ = os.MkdirAll(filepath.Dir(root+f), 0o755)
+			_ = writeFile(root+f, text)
 		}
-		return nil, os.ErrNotExist
+		return root
 	}
-	if n := cgroupMemoryMax(read); n != 512<<20 {
-		t.Errorf("host cgroupfs: %d", n)
-	}
-	files = map[string]string{"/proc/self/cgroup": "0::/\n", "/sys/fs/cgroup/memory.max": "max\n"} // a namespace, no limit
-	if n := cgroupMemoryMax(read); n != 0 {
-		t.Errorf("unlimited: %d", n)
-	}
-	files["/sys/fs/cgroup/memory.max"] = "1073741824"
-	if n := cgroupMemoryMax(read); n != 1<<30 {
-		t.Errorf("namespace: %d", n)
-	}
-	delete(files, "/proc/self/cgroup")
-	if n := cgroupMemoryMax(read); n != 0 {
-		t.Errorf("no cgroup file: %d", n)
+	pod := map[string]string{"/cgroup.procs": "1\n", "/system.slice/a/cgroup.procs": "70\n", "/kubepods/pod1/memory.max": "1073741824\n",
+		"/kubepods/pod1/c1/cgroup.procs": "7\n8\n", "/kubepods/pod1/c1/memory.max": "536870912\n"}
+	v1 := map[string]string{"/memory/docker/c1/cgroup.procs": "7\n", "/memory/docker/c1/memory.limit_in_bytes": "268435456\n", "/memory/memory.limit_in_bytes": "9223372036854771712\n",
+		"/cpu/docker/c1/cgroup.procs": "7\n"}
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		own   string
+		want  int64
+	}{
+		{"the host's cgroups", pod, "0::/kubepods/pod1/c1\n", 512 << 20},
+		{"the host's cgroups seen from a pod", pod, "0::/\n", 512 << 20},
+		{"a limit on the pod alone", map[string]string{"/pod1/memory.max": "1073741824", "/pod1/c1/cgroup.procs": "7", "/pod1/c1/memory.max": "max"}, "0::/\n", 1 << 30},
+		{"the container's own", map[string]string{"/cgroup.procs": "7", "/memory.max": "1073741824"}, "0::/\n", 1 << 30},
+		{"no limit", map[string]string{"/cgroup.procs": "7", "/memory.max": "max\n"}, "0::/\n", 0},
+		{"cgroup v1", v1, "9:cpu:/docker/c1\n5:memory:/docker/c1\n0::/system.slice/docker.service\n", 256 << 20},
+		{"cgroup v1 without a limit", map[string]string{"/memory/cgroup.procs": "7", "/memory/memory.limit_in_bytes": "9223372036854771712\n"}, "5:memory:/\n", 0},
+		{"nothing to read", nil, "", 0},
+	} {
+		if n := cgroupMemoryMax(tree(c.files), c.own, 7); n != c.want {
+			t.Errorf("%s: %d, want %d", c.name, n, c.want)
+		}
 	}
 }

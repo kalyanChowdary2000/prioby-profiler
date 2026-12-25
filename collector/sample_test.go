@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
+	"maps"
+	"math"
 	"os"
-	"runtime"
 	"testing"
 	"time"
 )
@@ -24,10 +26,10 @@ func TestShareExactAndProportional(t *testing.T) {
 	a := newAgg("prioby_net", "net_wait", "nanoseconds")
 	k := seriesKey{Comm: "app", Container: "c1", PID: 1, DPort: 5432}
 	cn, cc := coinClaim(10, 2) // 30 ns, 3 events
-	a.addW(k, []frame{{Fn: "a"}}, 10, cn, cc)
-	a.addW(k, []frame{{Fn: "a"}}, 10, cn, cc)
+	a.addW(k, []frame{marker("a")}, 10, cn, cc)
+	a.addW(k, []frame{marker("a")}, 10, cn, cc)
 	cn, cc = coinClaim(20, 2) // 60 ns, 3 events
-	a.addW(k, []frame{{Fn: "b"}}, 20, cn, cc)
+	a.addW(k, []frame{marker("b")}, 20, cn, cc)
 	a.addW(k, dropFrames, 20, cn, cc)                                   // counted elsewhere: takes its share, then left out
 	a.addRest(seriesKey{PID: 1, DPort: 5432}, 1000, 10)                 // claims ns 60:60:60, events 6:3:3
 	a.addRest(seriesKey{PID: 1, DPort: 5432, Start: 5, Dur: 9}, 200, 2) // same series once reduced
@@ -43,7 +45,7 @@ func TestShareRounding(t *testing.T) {
 	a := newAgg("prioby_net", "net_wait", "nanoseconds")
 	k := seriesKey{PID: 1}
 	for _, fn := range []string{"a", "b", "c"} {
-		a.addW(k, []frame{{Fn: fn}}, 0, 1, 1)
+		a.addW(k, []frame{marker(fn)}, 0, 1, 1)
 	}
 	a.addRest(k, 100, 10)
 	var ns, n int64
@@ -61,11 +63,11 @@ func TestShareRounding(t *testing.T) {
 func TestShareNotUnwound(t *testing.T) {
 	a := newAgg("prioby_in", "request_time", "nanoseconds")
 	pid := int64(os.Getpid())
-	a.addW(seriesKey{PID: pid, Route: "GET /a"}, []frame{{Fn: "a"}}, 5, 0, 0) // no claim: s = 0
+	a.addW(seriesKey{PID: pid, Route: "GET /a"}, []frame{marker("a")}, 5, 0, 0) // no claim: s = 0
 	a.addRest(seriesKey{PID: pid, Route: "GET /b"}, 70, 7)
 	ss := a.flush(time.Unix(0, 0), time.Second)
 	got := sums(ss)
-	if got["a"] != [2]int64{5, 1} || got[notUnwound[0].Fn] != [2]int64{70, 7} {
+	if got["a"] != [2]int64{5, 1} || got[fnOf(notUnwound[0])] != [2]int64{70, 7} {
 		t.Fatalf("got %v", got)
 	}
 	for _, s := range ss {
@@ -113,69 +115,158 @@ func TestClaims(t *testing.T) {
 	}
 }
 
-// id packs a stack id as bpf/sample.h and net.bpf.c next_id do.
-func id(cpu, bits, s, counter uint64) uint64 { return cpu<<48 | bits | s<<40 | counter&(1<<40-1) }
+// id packs a stack id as bpf/shape.h and net.bpf.c next_id do.
+func id(cpu, bits, s, counter uint64) uint64 { return cpu<<48 | bits | s<<40 | counter&(1<<38-1) }
 
 func TestSampledIDs(t *testing.T) {
-	r := &traceReporter{net: newAgg("prioby_net", "net_wait", "nanoseconds"), slow: newSlowest(5), j: newJoiner(),
-		in: newAgg("prioby_in", "request_time", "nanoseconds"), inj: newJoiner(), routes: newRoutes()}
+	r := newTraceReporter(5)
 	now := time.Now()
 	// not unwound: summed at once, never in the joiner
-	r.onDur(id(3, noStackBit, 6, 1<<40|5), netEvent{pid: 7, dur: 100, dport: 5432})
-	r.onReq(id(3, noStackBit, 6, 6), netEvent{pid: 7, dur: 100, dport: 80, status: 200, line: "GET / HTTP/1.1"})
+	r.onDur(id(3, noStackBit, 6, 1<<40|5), netEvent{pid: 7, dur: 100, dport: 5432}, false)
+	r.onReq(id(3, noStackBit, 6, 6), netEvent{pid: 7, dur: 100, dport: 80, status: 200, line: "GET / HTTP/1.1"}, false)
 	if len(r.j.pending) != 0 || len(r.inj.pending) != 0 || len(r.net.rest) != 1 || len(r.in.rest) != 1 {
 		t.Fatalf("pending %d %d, rest %d %d", len(r.j.pending), len(r.inj.pending), len(r.net.rest), len(r.in.rest))
 	}
-	// unwound, handed off: the waker's id keeps its bit and s; the round joins and carries s
-	w := id(3, wakerBit, 6, 7)
-	if w&noStackBit != 0 || idShift(w) != 6 {
+	// unwound, handed off: the waker's id keeps its bit and s; the call joins and carries s
+	w := id(3, wakerBit|2<<38, 6, 7)
+	if w&noStackBit != 0 || idShift(w) != 6 || idStream(w) != 2 {
 		t.Fatalf("waker id %x", w)
 	}
-	r.j.addWaker(w, []frame{{Fn: "caller"}}, now)
+	r.j.addWaker(w, []frame{marker("caller")}, now)
 	rid := id(3, 0, 6, 8)
-	r.onDur(rid, netEvent{pid: 7, dur: 100, dport: 5432, wid: w})
-	if h, ok := r.j.addStack(rid, seriesKey{Comm: "app", PID: 7}, []frame{{Fn: "writer"}}, now); ok {
+	r.onDur(rid, netEvent{pid: 7, dur: 100, dport: 5432, wid: w}, false)
+	if h, ok := r.j.addStack(rid, seriesKey{Comm: "app", PID: 7}, []frame{marker("writer")}, now); ok {
 		r.round(h)
 	}
 	if len(r.j.pending) != 0 || len(r.j.wakers) != 0 || r.missed.Load() != 0 {
-		t.Fatal("round or waker not joined")
+		t.Fatal("call or waker not joined")
 	}
 	got := sums(r.net.flush(now, time.Second))
-	// the round claims 63 x 100 ns and 63 calls; the one round not unwound (100 ns) is in its series
+	// the call claims 63 x 100 ns and 63 calls; the one call not unwound (100 ns) is in its series
 	if got["writer"] != [2]int64{200, 2} {
 		t.Fatalf("got %v", got)
 	}
 }
 
-func TestOwnGapHalfBudget(t *testing.T) {
-	if perSec, budget := float64(time.Second)/float64(ownGap()), float64(walksPerCPU*runtime.NumCPU()); perSec > budget/2*1.001 { // 0.1%: the gap is whole ns
-		t.Fatalf("own walks %.2f/s, over half the budget %.0f/s", perSec, budget)
+// Calls not unwound go to the stacks of their own shape: in their latency bucket where one was unwound there, else
+// to those the shape's calls came from in the last minutes, never to another shape's.
+func TestShapes(t *testing.T) {
+	a := newAgg("prioby_net", "net_wait", "nanoseconds")
+	call := func(fp uint32, le uint64) seriesKey {
+		return seriesKey{PID: 1 << 30, DPort: 5432, Proto: "tcp", Le: le, Shape: fp}
+	}
+	flush := func(dur time.Duration) map[string][2]int64 { return sums(a.flush(time.Unix(0, 0), dur)) }
+	fast, slow := uint64(1<<20), uint64(1<<30)
+	busy, rare := []frame{marker("busy")}, []frame{marker("rare")}
+	cn, cc := coinClaim(10, 4)
+	a.addW(call(3, fast), busy, 10, cn, cc)
+	a.addW(call(5, fast), rare, 50, 0, 0) // the first of its period: stands for itself
+	a.addRest(call(3, fast), 150, 15)
+	a.addRest(call(5, slow), 7000, 1) // slow, and not unwound
+	a.addRest(call(0, fast), 9, 1)    // too many new shapes at once: nothing known
+	got := flush(10 * time.Second)
+	if got["busy"] != [2]int64{160, 16} || got["rare"] != [2]int64{7050, 2} || got[fnOf(notUnwound[0])] != [2]int64{9, 1} {
+		t.Fatalf("got %v", got)
+	}
+	a.addRest(call(5, slow), 7000, 1) // a later window with no call of it unwound
+	if got := flush(time.Minute); got["rare"] != [2]int64{7000, 1} || len(got) != 1 {
+		t.Fatalf("a later window: %v", got)
+	}
+	if fs := a.mostly(call(5, 0)); len(fs) != 1 || fnOf(fs[0]) != "rare" {
+		t.Fatalf("mostly: %v", fs)
+	}
+	for range 5 {
+		flush(time.Minute)
+	}
+	a.addRest(call(5, slow), 7000, 1)
+	if got := flush(time.Minute); got[fnOf(notUnwound[0])] != [2]int64{7000, 1} || len(a.known) != 0 {
+		t.Fatalf("forgotten after some minutes: %v, %d known", got, len(a.known))
+	}
+
+	// one series in Parca, whatever the number of shapes
+	a.addW(call(3, fast), busy, 10, 0, 0)
+	a.addW(call(5, fast), rare, 10, 0, 0)
+	a.addW(call(7, fast), rare, 10, 0, 0)
+	if ss := a.flush(time.Unix(0, 0), time.Second); len(ss) != 1 || len(ss[0].prof.Sample) != 2 {
+		t.Fatalf("series: %v", ss)
+	}
+}
+
+// A slow call that was not unwound gets the function its shape's calls come from, if that is one; none that is counted elsewhere is kept.
+func TestSlowestNotUnwound(t *testing.T) {
+	r := newTraceReporter(1)
+	call := func(pid, fp uint32) seriesKey {
+		return seriesKey{Comm: fmt.Sprint("app-", pid), PID: int64(pid), DPort: 5432, Shape: fp}
+	}
+	at := func(line uint64) []frame { return []frame{nativeFrame("app", line), marker("export")} } // two places in one function
+	r.netCall(call(1, 3), at(1), 10, 1, 0, 0)
+	r.netCall(call(1, 3), at(2), 10, 2, 0, 0)
+	r.netCall(call(1, 3), nil, 9000, 3, 0, 0)
+	r.netCall(call(2, 3), []frame{marker("a")}, 10, 1, 0, 0) // two functions make its calls
+	r.netCall(call(2, 3), []frame{marker("b")}, 10, 2, 0, 0)
+	r.netCall(call(2, 3), nil, 9000, 3, 0, 0)
+	r.netCall(call(3, 3), dropFrames, 10, 1, 0, 0) // timed under its caller
+	r.netCall(call(3, 3), nil, 9000, 2, 0, 0)
+	r.netCall(call(4, 3), nil, 9000, 2, 0, 0) // known only after it was kept
+	r.netCall(call(4, 3), dropFrames, 10, 1, 0, 0)
+	r.net.flush(time.Unix(0, 0), time.Second)
+	got := map[string]string{}
+	for _, s := range r.slow.flush(time.Unix(0, 0), time.Second) {
+		l := s.prof.Sample[0].Location
+		got[s.labels["comm"]] = l[len(l)-1].Line[0].Function.Name + " " + s.labels["duration"]
+	}
+	if want := map[string]string{"app-1": "export 9000", "app-2": "[not unwound] 9000"}; !maps.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+// The period of a stream of calls settles where it costs at most the budget.
+func TestPeriodBudget(t *testing.T) {
+	const budget = 16.0
+	for _, c := range []struct {
+		shapes int
+		want   uint32 // the period, 2^want ns; over periodMax: fewer picks
+	}{{1, 30}, {5, 33}, {30, 34}, {100, 36}, {500, 39}, {5000, 40}} {
+		s := &stream{v: 33, lo: 27, hi: 40, period: true}
+		var due, total float64
+		for sec := range 1200 {
+			p := min(s.v, periodMax)
+			picks := 6 / float64(uint64(1)<<(s.v-p)) // four to eight, halved with each step over the longest period
+			due += (1 + picks) * float64(c.shapes) * 1e9 / float64(uint64(1)<<p)
+			s.n.Add(uint64(due))
+			if sec >= 600 {
+				total += math.Floor(due)
+			}
+			due -= math.Floor(due)
+			s.v = s.next(budget)
+		}
+		if rate := total / 600; s.v != c.want || rate > budget && s.v < s.hi {
+			t.Errorf("%d shapes: period 2^%d ns, want 2^%d; %.1f walks a second", c.shapes, s.v, c.want, rate)
+		}
 	}
 }
 
 func TestSlowestOff(t *testing.T) {
-	s := newSlowest(0)
+	net := newAgg("prioby_net", "net_wait", "nanoseconds")
+	s := newSlowest(0, net)
 	s.add(seriesKey{PID: 1, Dur: 5, Start: 1}, nil) // -slow 0: nothing kept, no panic
 	if out := s.flush(time.Unix(0, 0), time.Second); len(out) != 0 {
 		t.Fatalf("got %d series", len(out))
 	}
-	s = newSlowest(1)
+	s = newSlowest(1, net)
 	for _, d := range []uint64{5, 9, 7} {
-		s.add(seriesKey{Comm: "a", PID: 1, Dur: d, Start: int64(d)}, []frame{{Fn: "f"}})
+		s.add(seriesKey{Comm: "a", PID: 1, Dur: d, Start: int64(d)}, []frame{marker("f")})
 	}
 	if out := s.flush(time.Unix(0, 0), time.Second); len(out) != 1 || out[0].labels["duration"] != "9" {
 		t.Fatalf("got %v", out)
 	}
 }
 
-// The stack key keeps the old text form, and adding to an existing stack allocates nothing.
+// Adding to a stack already seen allocates nothing: it runs for every event.
 func TestStackKey(t *testing.T) {
-	fs := []frame{{Fn: "main.save", File: "main.go", Line: 42}, {Addr: 0x1f2e, BuildID: "abc"}}
-	if got := string(appendStackKey(nil, fs)); got != "main.save|main.go|42|0|;||0|1f2e|abc;" {
-		t.Fatalf("key %q", got)
-	}
-	if string(appendStackKey(nil, fs[:1])) == string(appendStackKey(nil, []frame{{Fn: "main.save", File: "main.go", Line: 4}})) {
-		t.Fatal("different lines, same key")
+	fs := []frame{marker("main.save"), nativeFrame("app", 0x1f2e)}
+	if keyOf(fs) != keyOf([]frame{marker("main.save"), nativeFrame("app", 0x1f2e)}) || keyOf(fs) == keyOf(fs[:1]) || keyOf(fs) == keyOf([]frame{fs[1], fs[0]}) {
+		t.Fatal("equal stacks must have one key, others another")
 	}
 	a := newAgg("prioby_lock", "lock_wait", "nanoseconds")
 	k := seriesKey{Comm: "app", PID: 1}

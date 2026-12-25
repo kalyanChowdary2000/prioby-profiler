@@ -55,23 +55,24 @@ export function groupApps(apps, buckets) {
 
 // ---------- health ----------
 const FRESH = 5 * 60e3 // data newer than this: the part is sending
-// Node names that do not meet, from /api/hosts: the collector writes node=X and the agent node=Y (NODE_NAME set for
-// one of them only), so a host looks like two, each missing a part. null when every collector's node has the agent's data.
+// Node names that do not meet, from /api/hosts: beside a Parca agent of the host's own the collector writes node=X and
+// the agent node=Y, so a host looks like two, each missing a part. null when every collector's node has CPU data, or
+// samples the CPU itself.
 export function nodeMismatch(h) {
-  const agent = new Set(h.nodes.filter((x) => x.agent).map((x) => x.node))
+  const agent = new Set([...h.nodes.filter((x) => x.agent).map((x) => x.node), ...h.collectors.filter((c) => c.cpu === "prioby").map((c) => c.node)])
   const collector = new Set([...h.nodes.filter((x) => x.collector).map((x) => x.node), ...h.collectors.filter((c) => !c.error && c.node).map((c) => c.node)])
   const a = [...agent].filter((x) => !collector.has(x)), c = [...collector].filter((x) => !agent.has(x))
-  return a.length && c.length ? { agent: a, collector: c, fix: `The collector writes node="${c.join('", "')}" and the agent node="${a.join('", "')}". On one host, give both the same name: NODE_NAME (Compose sets it for both), or the agent's --node.` } : null
+  return a.length && c.length ? { agent: a, collector: c, fix: `The collector writes node="${c.join('", "')}" and the Parca agent node="${a.join('", "')}". On one host, give both the same name: NODE_NAME for the collector (else it is the host's name), --node for the agent.` } : null
 }
-// The health strip from /api/hosts: one line on Parca, the agents and the collectors; state good, warn or bad
+// The health strip from /api/hosts: one line on Parca, the hosts and the collectors; state good, warn or bad
 export function healthLine(h, now = Date.now()) {
   if (h.parcaError) return { state: "bad", text: "Parca unreachable" }
   const n = h.nodes.length, fresh = (t) => t > 0 && now - t < FRESH
   if (!n) return { state: "bad", text: "no data in Parca in the last hour" }
-  const agents = h.nodes.filter((x) => fresh(x.agent)).length, cols = h.nodes.filter((x) => fresh(x.collector)).length, down = h.collectors.filter((c) => c.error).length
+  const cpu = h.nodes.filter((x) => fresh(x.agent)).length, cols = h.nodes.filter((x) => fresh(x.collector)).length, down = h.collectors.filter((c) => c.error).length
   const last = Math.max(0, ...h.nodes.flatMap((x) => [x.agent, x.collector])), differ = nodeMismatch(h)
-  return { state: !agents ? "bad" : down || differ || agents < n ? "warn" : "good",
-    text: [`${n} host${n === 1 ? "" : "s"}`, `agent sending on ${agents}`, `collector on ${cols}`, ...(differ ? ["node names differ"] : []), ...(down ? [`${down} collector${down === 1 ? "" : "s"} not answering`] : []), `last data ${ago(last, now)}`].join(" · ") }
+  return { state: !cpu ? "bad" : down || differ || cpu < n ? "warn" : "good",
+    text: [`${n} host${n === 1 ? "" : "s"}`, `CPU from ${cpu}`, `waits from ${cols}`, ...(differ ? ["node names differ"] : []), ...(down ? [`${down} collector${down === 1 ? "" : "s"} not answering`] : []), `last data ${ago(last, now)}`].join(" · ") }
 }
 // Getting started: the steps from install to the first app, each ok (true), a problem (false) or waiting (null), with
 // a fix. hosts: /api/hosts; types: /api/types' list; apps: /api/apps' rows; shown: the rows left after hiding
@@ -85,8 +86,8 @@ export function gettingStarted({ hosts, types, apps, shown }) {
       fix: hosts.configured.length ? "Run prioby -check on the host, or see docker compose logs prioby." : "Give this page PRIOBY_STATUS=<host>:9464, the collectors' -metrics addresses (the Compose file and Kubernetes manifest do)." },
     ...(warns.length ? [{ ok: null, title: "Start-up warnings", detail: warns.join("; "), fix: "Each says what the collector cannot do on that host (docs/troubleshooting.md)." }] : []),
     { ok: wrote || null, title: "The collector writes to Parca", detail: wrote ? "Prioby's data is in Parca" : "no write yet", fix: up.some((c) => c.pendingWindows) ? "Windows wait to be sent: check the collector's Parca address and PRIOBY_TOKEN." : "It writes when an app makes network calls or disk flushes: send some traffic." },
-    { ok: agent || (hosts.parcaError ? null : false), title: "The Parca agent sends CPU", detail: agent ? "CPU profiles arrive" : hosts.parcaError ? "unknown until Parca answers" : "no CPU profiles in the last hour", fix: "The agent is not running or not sending: docker compose ps, docker compose logs parca-agent." },
-    { ok: apps.length ? true : agent ? false : null, title: "Apps are labelled", detail: apps.length ? `${apps.length} container${apps.length === 1 ? "" : "s"}` : "CPU arrives with no container label", fix: "Add the agent's relabel rules that add container, container_id and version (deploy/parca-agent.yaml, docs/existing-parca.md)." },
+    { ok: agent || (hosts.parcaError ? null : false), title: "CPU samples arrive", detail: agent ? "CPU profiles arrive" : hosts.parcaError ? "unknown until Parca answers" : "no CPU profiles in the last hour", fix: "The collector takes them, unless CPU_HZ=0 or a Parca agent runs on the host: docker compose ps, docker compose logs prioby." },
+    { ok: apps.length ? true : agent ? false : null, title: "Apps are labelled", detail: apps.length ? `${apps.length} app${apps.length === 1 ? "" : "s"}` : "CPU arrives with no container label", fix: "A Parca agent of your own needs the relabel rules that add container, container_id and version (docs/existing-parca.md)." },
     { ok: shown ? true : apps.length || hosts.parcaError ? null : false, title: "Your apps show up", detail: shown ? `${shown} app${shown === 1 ? "" : "s"}` : apps.length ? "only Prioby's and Parca's own containers in this time range" : "none yet", fix: "Start your app, or pick a longer time range." },
   ]
 }
@@ -102,34 +103,38 @@ export function compareWindows(q, [from, to]) {
 }
 // The compare.mjs command for a Compare view: each side { version } or { from, to } (epoch ms, as the CLI takes them);
 // since: how far back version sides look; namespace: the app's Kubernetes namespace, or none. The CLI's --container is
-// a regular expression: anchored, as the page's app
+// a regular expression for the whole name
 export function compareCommand({ container, namespace, a, b, since, match, top, gate }) {
-  container = `^${container.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`
+  container = container.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
   const sq = (x) => `'${String(x).replaceAll("'", "'\\''")}'`, side = (s) => sq(s.from != null ? `${s.from}/${s.to}` : `version=${s.version}`)
   return `node tools/compare/compare.mjs --parca "$PARCA" --container ${sq(container)}${namespace ? ` --namespace ${sq(namespace)}` : ""} --a ${side(a)} --b ${side(b)}${a.from == null || b.from == null ? ` --since ${since}` : ""}${match ? ` --match ${sq(match)}` : ""} --top ${top} --fail-over ${gate}`
 }
 
-// Compare's rows, one per function and kind: before, after and the change in percent, most slower first. Waits are
-// judged per call; CPU per call when both builds count calls, else by its share of the app's CPU (compare.mjs's gate).
-// sigOf(title, i): [label, color] for a wait kind of out.waits, or nothing to use its title; cpuSig: [label, color];
-// idle: the titles the gate skips because they include idle time (compare.mjs IDLE).
-// A rise the gate let pass as noise (compare.mjs r.gate: too few samples or calls, under 1 ms more per call, the host's disk) is no change.
-const noise = (r, row) => r.gate === "noise" ? { ...row, note: `+${Math.round(row.change)}%, within noise`, change: null } : row
-export function compareRows(out, sigOf, cpuSig, idle = new Set()) {
-  const t = (ns) => ns == null ? "—" : amount(ns, "nanoseconds"), rows = []
-  Object.entries(out.waits).forEach(([title, list], i) => {
-    const sig = sigOf(title, i) || [title, "var(--wait)"]
-    for (const r of list) {
-      const judged = !idle.has(title) && r.a.calls >= 10 && r.b.calls >= 10
-      rows.push(noise(r, { fn: r.fn, sig, before: t(r.a.nsPerCall), after: t(r.b.nsPerCall), what: "per call", change: judged && r.a.nsPerCall ? 100 * (r.b.nsPerCall - r.a.nsPerCall) / r.a.nsPerCall : null, note: idle.has(title) ? "includes idle time, not judged" : judged ? "" : "too few calls to judge" }))
-    }
-  })
-  for (const r of out.cpu) {
-    const perCall = r.a.calls >= 10 && r.b.calls >= 10, byShare = !perCall && !(r.a.calls && r.b.calls) && r.a.share >= 0.01
-    rows.push(noise(r, { fn: r.fn, sig: cpuSig, before: perCall ? t(r.a.nsPerCall) : pct(r.a.share), after: perCall ? t(r.b.nsPerCall) : pct(r.b.share), what: perCall ? "CPU per call" : "share of CPU",
-      change: perCall ? (r.a.nsPerCall ? 100 * (r.b.nsPerCall - r.a.nsPerCall) / r.a.nsPerCall : null) : byShare ? 100 * (r.b.share - r.a.share) / r.a.share : null, note: perCall || byShare ? "" : r.a.calls && r.b.calls ? "too few calls to judge" : "too small to judge" }))
+// An app's builds, oldest first: by their last data and, of two that still run (a canary), by which one started first
+export function buildsOf(apps, container, namespace) {
+  const by = new Map()
+  for (const a of apps) if (a.container === container && a.version && (!namespace || a.namespace === namespace)) {
+    const x = by.get(a.version) ?? { last: 0, first: Infinity }
+    by.set(a.version, { last: Math.max(x.last, a.last), first: Math.min(x.first, a.spark.cpuNs.findIndex((v) => v > 0)) })
   }
-  return rows.sort((x, y) => (y.change ?? -Infinity) - (x.change ?? -Infinity))
+  const now = Math.max(...[...by.values()].map((x) => x.last)), end = (x) => now - x.last < 6e4 ? now : x.last
+  return [...by].sort(([, x], [, y]) => end(x) - end(y) || x.first - y.first).map(([v]) => v)
+}
+// Compare's rows, one per function and kind, with what the gate (compare.mjs) said of it: slower, by what; else the
+// change in percent for the same work, or a note why there is none. What got slower comes first.
+// sigOf(title, i): [label, color] for a wait kind of out.waits, or nothing to use its title; cpuSig: [label, color]
+const MORE = { time: "the time", calls: "the calls", cpu: "the CPU", lock: "the waiting", new: "the waiting" }
+export function compareRows(out, sigOf, cpuSig) {
+  const t = (ns) => ns == null ? "—" : amount(ns, "nanoseconds"), rows = []
+  const add = (r, sig, what, show) => {
+    if (r.how === "calls" || r.how === "failed") [what, show] = ["calls", (x) => int(x.calls)]
+    rows.push({ fn: r.fn, route: r.route, sig, what, before: show(r.a), after: show(r.b), note: r.why ?? "", change: r.gate || r.why || r.ratio == null ? null : 100 * (r.ratio - 1),
+      slower: !r.gate ? "" : r.how === "failed" ? "fails more often" : r.ratio == null ? "new" : `${fmt(r.ratio, r.ratio < 9.95 ? 1 : 0)}× ${MORE[r.how]}` })
+  }
+  Object.entries(out.waits).forEach(([title, list], i) => { for (const r of list) add(r, sigOf(title, i) || [title, "var(--wait)"], r.route ? "per request" : "per call", (x) => t(x.nsPerCall)) })
+  for (const r of out.cpu) if (r.a.calls && r.b.calls) add(r, cpuSig, "CPU per call", (x) => t(x.nsPerCall)); else add(r, cpuSig, "share of CPU", (x) => pct(x.share))
+  const rank = (r) => r.slower ? Infinity : r.change ?? -Infinity
+  return rows.sort((x, y) => (rank(y) > rank(x)) - (rank(y) < rank(x)))
 }
 
 // A value in the profile's unit, readable: nanoseconds as ms or s, bytes as KiB/MiB/GiB, counts as numbers.
@@ -148,7 +153,7 @@ export const perCall = (v, calls, unit) => calls ? amount(v / calls, unit) : "�
 export const cpuGo = (data, file) => data.sampleType === "samples" && /\.go$/.test(file ?? "")
 
 // ---------- flame graph ----------
-// tree: {n, v, s, f, l, c} from the server (diff: also va, the value on side A, and totals ta/tb).
+// tree: {n, v, s, f, l, c} from the server.
 // Root at the top; click a box to zoom into it, click a row above to zoom out; type in the search box to light up
 // matching functions. opts.onPick(node) is called on a click (for the function panel).
 const ROW = 20
@@ -159,13 +164,13 @@ const hue = (name) => { // the same color for a package or module, wherever it a
   return 20 + (h % 50) // warm hues, like most flame graphs
 }
 export function flameGraph(el, data, opts = {}) {
-  const { unit } = data, diff = !!opts.diff
+  const { unit } = data
   const root = data.tree
   ;(function link(n, parent, depth) { n.parent = parent; n.depth = depth; for (const c of n.c) link(c, n, depth + 1) })(root, null, 0)
   let focus = root, query = opts.search ?? ""
   el.innerHTML = `<div class="fg-bar"><input type="search" placeholder="Search functions (text or /regex/)" value="${H(query)}" aria-label="Search functions">
     <span class="fg-match muted small"></span><button type="button" class="fg-reset secondary" hidden>Reset zoom</button>
-    <span class="muted small">${diff ? "Width: build B. Red: a bigger share in B than in A; green: smaller." : "Width: share of the total. Click a box to zoom in."}</span></div>
+    <span class="muted small">Width: share of the total. Click a box to zoom in.</span></div>
     <div class="fg" role="group" aria-label="Flame graph. Tab to a box, Enter to zoom into it, Escape to zoom out"></div><div class="fg-tip" hidden></div>`
   const box = el.querySelector(".fg"), tip = el.querySelector(".fg-tip"), input = el.querySelector("input"), reset = el.querySelector(".fg-reset")
   const matcher = () => {
@@ -191,11 +196,7 @@ export function flameGraph(el, data, opts = {}) {
       const d = document.createElement("div")
       d.className = "fg-n" + (dim ? " fg-dim" : "") + (n.other ? " fg-other" : "")
       d.style.cssText = `left:${x}px;top:${y * ROW}px;width:${Math.max(w - 1, 1)}px`
-      let bg
-      if (diff) {
-        const d0 = (n.va ?? 0) / root.va, d1 = n.v / root.v, ch = Math.max(-1, Math.min(1, (d1 - d0) / Math.max(d0, d1, 1e-9)))
-        bg = ch > 0.02 ? `hsl(0 70% ${88 - 30 * ch}%)` : ch < -0.02 ? `hsl(130 45% ${88 + 30 * ch}%)` : "hsl(40 10% 86%)"
-      } else bg = n === root ? "hsl(40 10% 80%)" : `hsl(${hue(n.n)} 75% ${70 + (n.depth % 3) * 4}%)`
+      const bg = n === root ? "hsl(40 10% 80%)" : `hsl(${hue(n.n)} 75% ${70 + (n.depth % 3) * 4}%)`
       if (match) {
         if (match.test(n.n)) { d.classList.add("fg-hit"); let a = n.parent, inside = false; while (a) { if (seen.has(a)) inside = true; a = a.parent } if (!inside && !dim) matched += n.v; seen.add(n) }
         else d.classList.add("fg-faint")
@@ -222,7 +223,7 @@ export function flameGraph(el, data, opts = {}) {
     if (!n) { tip.hidden = true; return }
     const share = n.v / root.v, ofParent = n.parent ? n.v / n.parent.v : 1
     tip.innerHTML = `<b class="mono">${H(n.n)}</b><br>` +
-      (diff ? `A: ${amount(n.va ?? 0, unit)} (${pct((n.va ?? 0) / root.va)}) → B: ${amount(n.v, unit)} (${pct(share)})` : `${amount(n.v, unit)}, ${pct(share)} of the total, ${pct(ofParent)} of its caller`) +
+      `${amount(n.v, unit)}, ${pct(share)} of the total, ${pct(ofParent)} of its caller` +
       (n.s ? `<br>itself (not in what it called): ${amount(n.s, unit)}` : "") +
       (n.f ? `<br><span class="mono">${H(n.f)}</span>${n.l && !cpuGo(data, n.f) ? ` line${n.l.length > 1 ? "s" : ""} ${n.l.map(([l, v]) => `${l} (${pct(v / n.v)})`).join(", ")}` : ""}` : "")
     const r = el.getBoundingClientRect()
@@ -237,15 +238,6 @@ export function flameGraph(el, data, opts = {}) {
   const ro = new ResizeObserver(() => box.isConnected ? draw() : ro.disconnect()) // Bottom-up replaces the graph
   ro.observe(box)
   return { search(q) { query = input.value = q; draw() } }
-}
-
-// Two trees into one: B's shape, each node with B's value (v) and A's (va).
-export function diffTree(a, b) {
-  const merge = (na, nb) => {
-    const byName = new Map((na?.c ?? []).map((c) => [c.n, c]))
-    return { ...nb, va: na?.v ?? 0, c: nb.c.map((c) => merge(byName.get(c.n), c)) }
-  }
-  return merge(a, b)
 }
 
 // ---------- time chart ----------

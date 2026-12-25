@@ -1,5 +1,7 @@
 # `plan.md` — Prioby profiler master plan
 
+> **History.** This page is a record and is not kept up to date: it describes older versions, with a Parca agent beside the collector. What is open today is in [gaps.md](gaps.md); how Prioby works today is in the [docs](../README.md).
+
 > **This file is the master plan** (decided 2026-12-16, D15). `NOTES.md` holds the measurements and evidence; this plan cites it.
 > **One repo** (D17): everything we own lives in `prioby-profiler`; paths below are relative to its root. The old `ebpf/plan.md` is superseded. Phase numbers here (P0–P9) are **not** NOTES' "Phase 0–9" (those are the original build); cite those as "NOTES Phase N".
 

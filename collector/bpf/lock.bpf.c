@@ -19,7 +19,7 @@ struct {
   __uint(type, BPF_MAP_TYPE_LRU_HASH);
   __uint(max_entries, 16384);
   __type(key, __u32); // thread id
-  __type(value, __u64); // start, ns
+  __type(value, struct wait_start);
 } lk_start SEC(".maps");
 
 struct comm {
@@ -53,16 +53,6 @@ struct {
 
 #define ETIMEDOUT 110
 
-static __always_inline void begin(void)
-{
-  __u64 pt = bpf_get_current_pid_tgid();
-  if ((__u32)(pt >> 32) == self_pid)
-    return;
-  __u32 tid = (__u32)pt;
-  __u64 now = bpf_ktime_get_ns();
-  bpf_map_update_elem(&lk_start, &tid, &now, BPF_ANY);
-}
-
 // Only where futex_wait is not a function of its own (waits.go).
 SEC("kprobe/do_futex")
 int BPF_KPROBE(futex_enter, void *uaddr, int op)
@@ -73,16 +63,16 @@ int BPF_KPROBE(futex_enter, void *uaddr, int op)
   case 9: // FUTEX_WAIT_BITSET
   case 11: // FUTEX_WAIT_REQUEUE_PI
   case 13: // FUTEX_LOCK_PI2
-    begin();
+    wait_begin(ctx, &lk_start, 0, WAIT_ALONE);
   }
   return 0;
 }
 
 // futex_wait, futex_lock_pi, futex_wait_requeue_pi, sys_futex_waitv: no kretprobe on every wake.
 SEC("kprobe/futex_wait")
-int wait_enter(void *ctx)
+int wait_enter(struct pt_regs *ctx)
 {
-  begin();
+  wait_begin(ctx, &lk_start, 0, WAIT_ALONE);
   return 0;
 }
 
@@ -100,26 +90,21 @@ static __always_inline bool go_runtime(__u32 pid)
 SEC("kretprobe/do_futex")
 int BPF_KRETPROBE(futex_exit, long ret)
 {
-  __u64 pt   = bpf_get_current_pid_tgid();
-  __u32 tid  = (__u32)pt;
-  __u64 *beg = bpf_map_lookup_elem(&lk_start, &tid);
-  if (!beg) {
-    start_gone(pt >> 32);
+  __u32 pid = cur_pid(), tid = bpf_get_current_pid_tgid();
+  struct wait_start s;
+  if (!wait_end(ctx, &lk_start, &s))
     return 0;
-  }
-  __u64 dur = bpf_ktime_get_ns() - *beg;
-  bpf_map_delete_elem(&lk_start, &tid);
   if (bpf_map_lookup_elem(&handed, &tid)) {
     bpf_map_delete_elem(&handed, &tid);
     return 0;
   }
   if ((int)ret == -ETIMEDOUT)
     return 0;
-  if (go_runtime(pt >> 32)) {
-    fast_add(pt >> 32, dur, 1);
+  if (go_runtime(pid)) {
+    fast_add(pid, s.ns, 1);
     return 0;
   }
-  return wait_done(ctx, pt >> 32, dur, 0);
+  return wait_done(ctx, pid, s.ns, 0);
 }
 
 // futex_q is internal to the kernel (not in the x86 header): a local view, relocated by CO-RE.

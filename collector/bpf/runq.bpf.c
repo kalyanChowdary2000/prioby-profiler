@@ -7,6 +7,7 @@
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
+#include <bpf/bpf_core_read.h>
 #include "waits.h"
 
 char LICENSE[] SEC("license") = "GPL";
@@ -33,7 +34,8 @@ SEC("kprobe/finish_task_switch")
 int switch_in(struct pt_regs *ctx)
 {
   struct task_struct *t = bpf_get_current_task_btf();
-  if (!t->mm || t->tgid == self_pid) // a kernel thread; the collector
+  __u32 pid = cur_pid();
+  if (!t->mm || !pid || pid == self_pid) // a kernel thread; the collector
     return 0;
   __u64 *v = bpf_task_storage_get(&seen, t, 0, BPF_LOCAL_STORAGE_GET_F_CREATE);
   if (!v)
@@ -45,5 +47,5 @@ int switch_in(struct pt_regs *ctx)
   *v = rd + 1;
   if (rd <= base)
     return 0;
-  return wait_done(ctx, t->tgid, rd - base, 0);
+  return wait_done(ctx, pid, rd - base, 0);
 }

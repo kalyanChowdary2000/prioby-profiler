@@ -7,10 +7,13 @@ import (
 	"io/fs"
 	"os"
 	"runtime"
+	"sync/atomic"
 	"testing"
 
+	cebpf "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/btf"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/support"
@@ -159,4 +162,36 @@ func TestCalculateFieldOffsetFindsAnonymousCompositeMembers(t *testing.T) {
 	offset, err := calculateFieldOffset(vmArea, "vm_flags")
 	require.NoError(t, err)
 	require.Equal(t, uint(24), offset)
+}
+
+// The offset of the registers is read right while other threads of this process make system calls.
+func TestDetermineStackPtregsBusy(t *testing.T) {
+	m, err := cebpf.NewMap(&cebpf.MapSpec{Type: cebpf.Array, KeySize: 4, ValueSize: 4, MaxEntries: 1})
+	if err != nil {
+		t.Skipf("needs root on Linux: %v", err) // not there in an image build, whose user is root too
+	}
+	m.Close()
+	coll, err := support.LoadCollectionSpec()
+	require.NoError(t, err)
+	analysis, maps, err := prepareAnalysis(coll)
+	require.NoError(t, err)
+	var vars SysConfigVars
+	require.NoError(t, parseBTF(&vars, false, false, PIDNamespaceTranslationModeNone))
+	require.NoError(t, determineStackPtregs(analysis, maps, &vars))
+	want := vars.stack_ptregs_offset
+
+	var stop atomic.Bool
+	defer stop.Store(true)
+	for range max(1, runtime.NumCPU()-1) {
+		go func() {
+			runtime.LockOSThread()
+			for !stop.Load() {
+				unix.Getppid()
+			}
+		}()
+	}
+	for range 40 {
+		require.NoError(t, determineStackPtregs(analysis, maps, &vars))
+		require.Equal(t, want, vars.stack_ptregs_offset)
+	}
 }

@@ -1,21 +1,35 @@
 # Add Prioby to a Parca you already run
 
-If you already run a Parca server and `parca-agent` on your hosts, add only the collector, and two or three relabel rules to your agent. Do not start a second agent: one per host is enough.
+Prioby needs the Parca server only. Send the collectors to it, and keep your Parca agents or stop them, host by host.
 
-## Versions
+## Hosts without a Parca agent
 
-| | Supported | Tested |
-|---|---|---|
-| Parca server | v0.30.1 | v0.30.1 |
-| parca-agent | v0.52.1 | v0.52.1 |
+Install as for any Parca server, with its address in `.env`:
 
-Other versions have not been tested. What Prioby relies on, so you can judge yours: the server's `POST /api/profiles/writeraw` (the collector and SDKs write there) and its query API (the page and `compare.mjs`); the agent's relabel rules with `__meta_docker_*` or Kubernetes labels (`container`, `container_id`, `version`). The collector carries its own copy of the profiler, the one parca-agent v0.52.1 uses, so it does not depend on your agent's version; a much older or newer agent may label profiles differently, which only breaks the join of CPU and waits on one filter. If you run other versions, `prioby -check` (the Parca line) tells you whether writes work; open an issue with your versions either way.
+```sh
+mkdir prioby && cd prioby
+curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.1/compose.yml
+echo PARCA=10.0.0.5:7070 > .env
+docker compose up -d
+```
 
-## 1. Agent labels
+TLS, a token or a CA of your own: [settings](install.md#settings). Kubernetes: the [Helm chart](kubernetes.md#helm) with `--set parca=http://<your Parca Service>:7070`. No Docker: [systemd](systemd.md).
 
-Add these rules to your agent's config (`--config-path`), keeping your own rules, then restart the agent. They let one filter select an app's CPU and its waits, and let the compare script join them.
+## Hosts that run a Parca agent
 
-Docker hosts:
+The same four lines. While a process named `parca-agent` runs on the host, the collector takes no CPU samples of its own (`-cpu auto`), so nothing is counted twice, and the page shows the agent's. The collector looks once a minute: stop the agent, and it takes over by itself. To see which of the two samples the CPU:
+
+```sh
+docker compose logs prioby | grep 'CPU samples'
+```
+
+`left to the stock parca-agent that runs on this host` or `19 a second on each CPU`; the last line counts.
+
+**Do you still need the agent?** Not for Prioby. It runs privileged and samples the same CPU. Keep it for what you use in Parca itself, such as its off-CPU profiles.
+
+### 1. Labels of the agent
+
+The agent's profiles and the collector's join by their labels. Add these rules to the agent's configuration (`--config-path`) beside your own, and restart the agent:
 
 ```yaml
 relabel_configs:
@@ -27,41 +41,37 @@ relabel_configs:
     target_label: version
 ```
 
-Kubernetes: Parca's agent manifest already sets `container`; add `container_id` and `version` as in [deploy/kubernetes/parca-agent-config.yaml](../deploy/kubernetes/parca-agent-config.yaml).
+The release has them as a file, `parca-agent.yaml`, with `pid` and `executable` as well. The agent reads the Docker labels through `/var/run/docker.sock`.
 
-The agent reads Docker labels through the Docker socket (`/var/run/docker.sock`). Recommended agent setting: `--off-cpu-threshold=0.1` ([install](install.md#agent-settings-measured)); Prioby does not need it, it only lowers the agent's own cost.
+### 2. Settings of the collector
 
-## 2. The collector
+Lines for `.env`, each only if it applies:
 
-Docker, next to the agent:
+| Setting | When |
+|---|---|
+| `NODE_NAME=<the agent's --node>` | the agent has a `--node` of its own. Both must write the same `node` label, or one host shows as two half-empty ones. `docker compose run --rm prioby -check -server http://<parca>` compares them |
+| `OFF_CPU=<its --off-cpu-threshold>` | the agent records off-CPU time with another share than 0.1: the page scales its samples with it |
+| `PRIOBY_RUBY_CPU=true` | you have Ruby apps: this agent names no Ruby function, so the collector samples their CPU as well |
 
-```sh
-docker network create prioby
-docker run -d --name prioby --restart unless-stopped --network prioby \
-  --pid host --cgroupns host \
-  --cap-add BPF --cap-add PERFMON --cap-add SYS_PTRACE \
-  --cap-add SYS_RESOURCE --cap-add SYSLOG --cap-add CHECKPOINT_RESTORE \
-  -v /sys/kernel/debug:/sys/kernel/debug \
-  -v /sys/fs/cgroup:/sys/fs/cgroup:ro \
-  -v /var/run/docker.sock:/var/run/docker.sock:ro \
-  -e NODE_NAME=<the agent's --node value> \
-  ghcr.io/kalyanchowdary2000/prioby:v1.2.1 -server http://<parca-host>:7070 -fsync -net -metrics :9464
-```
+### Kubernetes
 
-Use the same `NODE_NAME` as the agent's `--node`, so both write the same `node` label. More on this command: [install](install.md#install-without-compose).
-
-Kubernetes: the Helm chart, in the namespace of your choice: `helm install prioby deploy/helm/prioby -n <ns> --create-namespace --set parca=http://<your Parca Service>:7070` ([kubernetes.md](kubernetes.md#helm); the namespace needs Pod Security level `privileged`). The plain manifests in `deploy/kubernetes` assume Parca's own manifests (namespace `parca`). Hosts without Docker: the binary and a systemd unit ([systemd.md](systemd.md)).
-
-## 3. The Prioby page
+Parca's agent manifest already sets `namespace`, `pod` and `container`. Two more rules, `container_id` and `version`, come with this file, which replaces the agent's ConfigMap (merge it by hand if you changed yours):
 
 ```sh
-docker run -d --name prioby-ui --restart unless-stopped --network prioby -p 127.0.0.1:7171:7171 \
-  -e PARCA=http://<parca-host>:7070 -e PRIOBY_STATUS=prioby:9464 \
-  ghcr.io/kalyanchowdary2000/prioby-ui:v1.2.1
+R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.1
+kubectl apply -f $R/parca-agent-config.yaml
+kubectl -n parca rollout restart daemonset/parca-agent
 ```
 
-Open http://localhost:7171 ([ui.md](ui.md)). Prioby's data appears with the first network or disk activity. If it does not, `docker logs prioby` shows any start-up check that failed, and the page's **Hosts** view shows the collector's status.
+In kind, the agent also needs the flag `--pid-namespace-translation-mode=auto`.
+
+## Versions
+
+Tested with Parca server v0.30.1 and parca-agent v0.52.1; other versions have not been tested. What Prioby relies on, so that you can judge yours:
+
+- **The server:** `POST /api/profiles/writeraw` (the collector and the SDKs write there) and its query API (the page and `compare.mjs`). The line `Parca server` of `prioby -check` tells whether writes work.
+- **The agent, if you keep one:** its relabel rules with `__meta_docker_*` or Kubernetes labels. The collector carries its own copy of the profiler, so it does not depend on the agent's version.
 
 ## Storage
 
-Prioby writes one series per process and destination port with activity every 10 seconds, for each kind turned on (`prioby_net`, `prioby_fsync`, the slowest call per process in `prioby_slow` (`-slow`, default 1), and with their flags `prioby_lock`, `prioby_fileio`, `prioby_runq`, `prioby_in`, `prioby_chan`, `prioby_gc`, `prioby_calls`), plus the SDKs' types. Measured on a busy lab host: about 1.2 KB per series and 15 KB/s (1.25 GB a day) for the collector, about a third of the stock agent's ([install](install.md#upload-volume-per-host)). Without persistence Parca keeps one block in memory and drops it whole when full ([install](install.md#parcas-memory-and-retention)). Size your server for the agent's data first.
+The collector writes one series per kind, program in a container, and port with activity, every 10 seconds ([volume](install.md#upload-volume-per-host)); the SDKs add theirs. How long Parca keeps them depends on how your server stores data; without persistence it is one block in memory that is dropped whole when full ([memory and retention](install.md#parcas-memory-and-retention)).

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -28,16 +30,26 @@ type metaSource interface {
 	list(ctx context.Context) (map[string]map[string]string, error)
 }
 
-// metaCache asks the source again only for an ID it has not seen, at most every 15 s. An ID the source
-// does not list (a container started outside the kubelet, Docker in Docker) is asked for again after
-// 15 s, then twice as long each time, up to 10 minutes.
+// metaCache keeps the labels of the containers. It asks the source in the background when the first event of a new container
+// comes (see), so that one that lives for some seconds is named too; at most once in every. An ID the source does not list
+// (a container started outside the kubelet, Docker in Docker) is asked for again after twice as long each time, up to 10 minutes.
 type metaCache struct {
-	src  metaSource
-	mu   sync.Mutex
-	m    map[string]map[string]string
-	last time.Time
-	miss map[string]retry // IDs the last lists did not have
-	now  func() time.Time
+	src    metaSource
+	every  time.Duration
+	mu     sync.Mutex
+	m      map[string]container
+	last   time.Time        // the end of the last list
+	miss   map[string]retry // IDs the last lists did not have
+	asked  map[string]bool  // the IDs that wait for the list being read
+	busy   chan struct{}    // closed when that list is there; nil: none is being read
+	waited chan struct{}    // the last one labels waited for
+	err    error            // of the last list
+	told   time.Time        // when an error that goes on was last logged
+}
+
+type container struct {
+	labels map[string]string
+	gone   time.Time // since when the lists do not have it: it keeps its labels for its last windows
 }
 
 type retry struct {
@@ -47,45 +59,108 @@ type retry struct {
 
 const metaEvery, metaMaxWait = 15 * time.Second, 10 * time.Minute
 
+// metaWait: how long a flush waits for a list. One that takes longer is there for the next flush: a Kubernetes API that hangs
+// must not hold up the windows.
+const metaWait = 2 * time.Second
+
 func newMetaCache(src metaSource) *metaCache {
-	return &metaCache{src: src, m: map[string]map[string]string{}, miss: map[string]retry{}, now: time.Now}
+	return &metaCache{src: src, every: metaEvery, m: map[string]container{}, miss: map[string]retry{}, asked: map[string]bool{}}
 }
 
+// labels gives the labels of container id. It waits for them if it is the first to want this list. A systemd unit is its own name,
+// and so are the first 12 digits of an ID when there is nobody to ask (no Docker socket): docker ps and crictl ps show those.
 func (c *metaCache) labels(ctx context.Context, id string) map[string]string {
-	if c == nil || id == "" {
+	switch {
+	case isUnit(id):
+		return map[string]string{"container": id}
+	case c == nil && id != "":
+		return map[string]string{"container": id[:min(12, len(id))]}
+	case c == nil:
+		return nil
+	}
+	if list := c.see(id); list != nil && list != c.waited {
+		c.waited = list
+		select {
+		case <-list:
+		case <-time.After(metaWait):
+		case <-ctx.Done():
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.m[id].labels
+}
+
+// see has container id asked for in the background, unless its labels are known or the source did not know it a moment ago.
+// The channel is closed when the answer is there; nil: not asked.
+func (c *metaCache) see(id string) chan struct{} {
+	if c == nil || id == "" || isUnit(id) {
 		return nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if l, ok := c.m[id]; ok {
-		return l
-	}
-	now := c.now()
-	r, missed := c.miss[id]
-	if now.Sub(c.last) < metaEvery || (missed && now.Before(r.at)) {
-		if !missed && !c.last.IsZero() { // not in the list just read: its turn comes when the next list may be
-			c.miss[id] = retry{at: c.last.Add(metaEvery)}
-		}
+	if _, ok := c.m[id]; ok || time.Now().Before(c.miss[id].at) {
 		return nil
 	}
-	c.last = now
-	m, err := c.src.list(ctx)
+	c.asked[id] = true
+	if c.busy == nil {
+		c.busy = make(chan struct{})
+		go c.list(c.busy, c.every-time.Since(c.last))
+	}
+	return c.busy
+}
+
+// trouble is why the last list failed; nil: it did not.
+func (c *metaCache) trouble() error {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+func (c *metaCache) list(done chan struct{}, wait time.Duration) {
+	time.Sleep(wait)
+	m, err := c.src.list(context.Background()) // its client gives up in time
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer close(done)
+	now, asked := time.Now(), c.asked
+	c.busy, c.last, c.err, c.asked = nil, now, err, map[string]bool{}
 	if err != nil {
-		logf("container labels: %v", err)
-		return nil
+		if now.Sub(c.told) >= tellEvery {
+			logf("container labels: %v", err)
+			c.told = now
+		}
+		return
 	}
-	c.m = m // replaces the old set: containers that are gone drop out
-	for k, r := range c.miss {
-		if _, ok := m[k]; ok || now.Sub(r.at) > metaMaxWait { // found, or no longer asked for
-			delete(c.miss, k)
+	c.told = time.Time{}
+	for id, k := range c.m {
+		if _, ok := m[id]; ok {
+			continue
+		}
+		if k.gone.IsZero() {
+			k.gone = now
+			c.m[id] = k
+		} else if now.Sub(k.gone) > metaMaxWait {
+			delete(c.m, id)
 		}
 	}
-	if l, ok := m[id]; ok {
-		return l
+	for id, l := range m {
+		c.m[id] = container{labels: l}
 	}
-	r.wait = min(max(2*r.wait, metaEvery), metaMaxWait)
-	c.miss[id] = retry{now.Add(r.wait), r.wait}
-	return nil
+	for id, r := range c.miss {
+		if _, ok := m[id]; ok || now.Sub(r.at) > metaMaxWait { // found, or no longer asked for
+			delete(c.miss, id)
+		}
+	}
+	for id := range asked {
+		if _, ok := m[id]; !ok {
+			w := min(max(2*c.miss[id].wait, c.every), metaMaxWait)
+			c.miss[id] = retry{now.Add(w), w}
+		}
+	}
 }
 
 const ociVersion = "org.opencontainers.image.version"
@@ -107,7 +182,7 @@ func (d *dockerSource) list(ctx context.Context) (map[string]map[string]string, 
 		Names  []string
 		Labels map[string]string
 	}
-	if err := getJSON(ctx, d.c, "http://docker/containers/json", "", &cs); err != nil {
+	if err := getJSON(ctx, d.c, "http://docker/containers/json?all=1", "", &cs); err != nil { // all: also one that crashed a moment ago
 		return nil, fmt.Errorf("docker: %w", err)
 	}
 	out := map[string]map[string]string{}
@@ -174,8 +249,13 @@ func (k *kubeSource) list(ctx context.Context) (map[string]map[string]string, er
 	if err := getJSON(ctx, k.c, u, strings.TrimSpace(string(tok)), &pods); err != nil {
 		return nil, fmt.Errorf("kubernetes: %w", err)
 	}
+	if len(pods.Items) == 0 { // this collector's own is missing too
+		return nil, fmt.Errorf("kubernetes: no pod runs on a node of the name %q: set NODE_NAME to the node's own name (spec.nodeName)", k.node)
+	}
 	if k.topo == nil {
-		k.topo = k.nodeTopology(ctx, strings.TrimSpace(string(tok)))
+		if k.topo, err = k.nodeTopology(ctx, strings.TrimSpace(string(tok))); err != nil {
+			logf("container labels: no region and zone labels: %v", err)
+		}
 	}
 	out := map[string]map[string]string{}
 	for _, p := range pods.Items {
@@ -225,15 +305,18 @@ func podLabels(in map[string]string) map[string]string {
 	return out
 }
 
-// nodeTopology: region and zone from this node's labels (needs get on nodes: deploy/kubernetes/prioby.yaml).
-// Read once; on an error (an older ClusterRole without nodes) it logs and leaves them out.
-func (k *kubeSource) nodeTopology(ctx context.Context, tok string) map[string]string {
+// nodeTopology: region and zone from this node's labels (needs get on nodes: deploy/kubernetes/prioby.yaml). Read once, or
+// again with the next list after an error; not after one that stays (an older ClusterRole without nodes): then it is empty.
+func (k *kubeSource) nodeTopology(ctx context.Context, tok string) (map[string]string, error) {
 	var n struct {
 		Metadata struct{ Labels map[string]string }
 	}
 	if err := getJSON(ctx, k.c, k.api+"/api/v1/nodes/"+url.PathEscape(k.node), tok, &n); err != nil {
-		logf("container labels: no region and zone labels: %v", err)
-		return map[string]string{}
+		var se *statusError
+		if errors.As(err, &se) && (se.code == http.StatusForbidden || se.code == http.StatusNotFound) {
+			return map[string]string{}, err
+		}
+		return nil, err
 	}
 	out := map[string]string{}
 	for _, l := range []string{"region", "zone"} {
@@ -241,7 +324,7 @@ func (k *kubeSource) nodeTopology(ctx context.Context, tok string) map[string]st
 			out[l] = v
 		}
 	}
-	return out
+	return out, nil
 }
 
 type kubeStatus struct{ Name, ContainerID string }
@@ -260,13 +343,13 @@ func getJSON(ctx context.Context, c *http.Client, u, token string, v any) error 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s: %s", req.URL.Path, resp.Status)
+		return &statusError{what: "GET " + req.URL.Path, code: resp.StatusCode}
 	}
 	return json.NewDecoder(resp.Body).Decode(v)
 }
 
 // newMeta picks the source for -meta: auto = Kubernetes when in a pod, else the Docker
-// socket when it is mounted, else none.
+// socket when it is mounted, else none. node: the node label, unless NODE_NAME says what Kubernetes calls this node.
 func newMeta(mode, node string) (*metaCache, string, error) {
 	sock := "/var/run/docker.sock"
 	if h, ok := strings.CutPrefix(os.Getenv("DOCKER_HOST"), "unix://"); ok {
@@ -286,13 +369,18 @@ func newMeta(mode, node string) (*metaCache, string, error) {
 	case "off":
 		return nil, "off", nil
 	case "docker":
-		return newMetaCache(newDockerSource(sock)), "docker (" + sock + ")", nil
+		mc := newMetaCache(newDockerSource(sock))
+		mc.every = time.Second // a list costs dockerd some milliseconds
+		return mc, "docker (" + sock + ")", nil
 	case "kubernetes":
+		node = cmp.Or(os.Getenv("NODE_NAME"), node)
 		k, err := newKubeSource(node)
 		if err != nil {
 			return nil, "", fmt.Errorf("kubernetes: %w", err)
 		}
-		return newMetaCache(k), "kubernetes (node " + node + ")", nil
+		mc := newMetaCache(k)
+		mc.every = 5 * time.Second // the kubelet reports a new container's ID some seconds after its start
+		return mc, "kubernetes (node " + node + ")", nil
 	}
 	return nil, "", fmt.Errorf("-meta %q: use auto, docker, kubernetes or off", mode)
 }

@@ -594,6 +594,13 @@ func (sp *systemProcess) OpenMappingFile(m *RawMapping) (fs.File, error) {
 }
 
 func (sp *systemProcess) GetMappingFileLastModified(m *RawMapping) int64 {
+	if !sp.mainThreadExit && m.IsFileBacked() { // one system call, not five: this runs for every mapping of every new process
+		var st unix.Stat_t
+		if err := unix.Stat(fmt.Sprintf("%smap_files/%x-%x", sp.procBase, m.Vaddr, m.Vaddr+m.Length), &st); err != nil {
+			return 0
+		}
+		return st.Mtim.Nano()
+	}
 	f, err := sp.getMappingFile(m)
 	if err != nil {
 		return 0

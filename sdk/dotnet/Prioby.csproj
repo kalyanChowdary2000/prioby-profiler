@@ -1,24 +1,51 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Prioby SDK for .NET: DOTNET_STARTUP_HOOKS=/path/Prioby.dll. Build: sh build.sh (output in build/, not committed). -->
+  <!-- Prioby SDK for .NET: DOTNET_STARTUP_HOOKS=/path/Prioby.dll. Build: sh build.sh (output in build/, not committed).
+       Two assemblies: the startup hook (netcoreapp3.1, see StartupHook.cs), and the SDK it loads (net8.0). -->
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFrameworks>netcoreapp3.1;net8.0</TargetFrameworks>
+    <CheckEolTargetFramework>false</CheckEolTargetFramework>
+    <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks><!-- the metadata of a loaded assembly (Count); write(2) in the hook -->
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
     <PackageId>Prioby</PackageId>
-    <Description>Prioby SDK for .NET: allocation stacks (prioby_memory) from an in-process EventPipe session, and call counts of named methods (prioby_calls, PRIOBY_COUNT), sent to Parca. Load with DOTNET_STARTUP_HOOKS.</Description>
+    <Description>Prioby SDK for .NET: allocated bytes per stack (prioby_memory, PRIOBY_MEMORY=1) and exact calls and time of the methods you name (prioby_calls, PRIOBY_COUNT), sent to Parca. The package puts the folder prioby/ into the app's output: start the app with DOTNET_STARTUP_HOOKS=/path/of/the/app/prioby/Prioby.dll and PRIOBY_SDK_ENABLED=1.</Description>
     <Authors>Prioby</Authors>
     <RepositoryUrl>https://github.com/kalyanChowdary2000/prioby-profiler</RepositoryUrl>
     <PackageProjectUrl>https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/docs/sdk/dotnet.md</PackageProjectUrl>
     <Version>1.2.1</Version><!-- also Sdk.Version -->
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <!-- the package holds build/ as it is, and no reference: the app's own dependencies stay as they are -->
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <NoWarn>$(NoWarn);NU5100</NoWarn><!-- assemblies outside lib/ -->
   </PropertyGroup>
   <ItemGroup>
-    <None Include="LICENSE;THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="build/**" Pack="true" PackagePath="prioby" />
+    <None Include="Prioby.targets" Pack="true" PackagePath="build;buildTransitive" />
   </ItemGroup>
-  <ItemGroup>
-    <!-- MIT; live EventPipe session on the app's own process, with stacks -->
+  <Target Name="NeedsBuild" BeforeTargets="GenerateNuspec">
+    <Error Condition="!Exists('build/Prioby.dll')" Text="build/ is missing: run sh build.sh first" />
+  </Target>
+  <PropertyGroup Condition="'$(TargetFramework)' == 'netcoreapp3.1'">
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <NoCompilerStandardLib>true</NoCompilerStandardLib>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'netcoreapp3.1'">
+    <Compile Include="StartupHook.cs" />
+    <Reference Include="$(NetCoreRoot)shared/Microsoft.NETCore.App/$(BundledNETCoreAppPackageVersion)/System.Private.CoreLib.dll" Private="false" />
+    <None Include="LICENSE;THIRD-PARTY-NOTICES.txt" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net8.0'">
+    <AssemblyName>Prioby.Sdk</AssemblyName><!-- one Prioby.dll only: .NET ends an app whose DOTNET_STARTUP_HOOKS names a file without the hook -->
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">
+    <Compile Include="Sdk.cs" />
+    <!-- MIT; live EventPipe session on the app's own process, with stacks. Without its build files: libraries for Windows -->
     <PackageReference Include="Microsoft.Diagnostics.NETCore.Client" Version="0.2.750501" />
-    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.2" />
+    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.2" ExcludeAssets="build;buildTransitive" />
     <!-- MIT; PRIOBY_COUNT: wraps the methods named there -->
     <PackageReference Include="Lib.Harmony" Version="2.4.2" />
   </ItemGroup>

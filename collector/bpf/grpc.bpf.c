@@ -9,7 +9,9 @@
 // The cookie is kind << 2 | role: ROLE_ENTRY and ROLE_RET (a function's first instruction and each RET), or
 // ROLE_PARK and ROLE_RESUME (a call to gopark and the instruction after it, where the goroutine resumes).
 // A wait is keyed by process, goroutine (the g register) and kind, so it is matched although the goroutine
-// may resume on another thread, and kinds may nest (a mutex wait inside an HTTP request).
+// may resume on another thread, and kinds may nest (a mutex wait inside an HTTP request). The network kinds
+// share one key: a call made inside another (the token that a gRPC interceptor fetches) is told apart by how
+// deep the goroutine's stack is, is a call of its own, and its time is left out of the outer call's.
 // At a RET the stack is taken where the frame pointer and return address are the caller's again, as at the
 // entry; at a resume, inside the function's own frame. It is the kernel's frame-pointer walk (Go keeps frame
 // pointers): the profiler's unwinder cannot be tail-called from a uprobe_multi program (the kernel requires
@@ -17,6 +19,9 @@
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
+#include <bpf/bpf_core_read.h>
+#include "pid.h"
+#include "ownstack.h"
 #include "sample.h"
 
 char LICENSE[] SEC("license") = "GPL";
@@ -27,6 +32,9 @@ char LICENSE[] SEC("license") = "GPL";
 #define KIND_RECV 1
 #define KIND_HTTP 2
 #define KIND_GC 5
+#define INNER 8 // slot bit: a network call made inside another; one inside that is not told apart from it
+// The unary call's own RecvMsg begins within this time. After it, an open Invoke may be one that ended in a panic.
+#define OWN_RECV_NS 60000000000ULL
 #define ROLE_ENTRY 0
 #define ROLE_RET 1
 #define ROLE_PARK 2
@@ -38,14 +46,15 @@ char LICENSE[] SEC("license") = "GPL";
 struct call_key {
   __u64 g; // 0 for KIND_GC: one pause at a time per process, begun and ended on system stacks
   __u32 pid; // Go heaps start at the same address in every process: g alone collides
-  __u32 kind;
+  __u32 slot; // the kind, KIND_INVOKE for every network kind; INNER
 };
 
 struct call_start {
   __u64 ns;
   __u64 arg; // KIND_HTTP: the *http.Request
+  __u64 inner; // the time of the network calls made inside it
+  __u32 depth; // network kinds: bytes of the goroutine's stack in use at the function's entry
   __u32 kind;
-  __u32 pad;
 };
 
 struct call {
@@ -58,6 +67,7 @@ struct call {
   __u8 scheme[8];
   __u64 ip[MAX_FRAMES]; // leaf first: the probed function, its caller, ...
 };
+const struct call *unused_call __attribute__((unused)); // keeps the type in the object file for bpf2go
 
 struct {
   __uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -66,19 +76,12 @@ struct {
   __type(value, struct call_start);
 } calls SEC(".maps");
 
-struct {
-  __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-  __uint(max_entries, 1);
-  __type(key, int);
-  __type(value, struct call);
-} scratch SEC(".maps");
-
+#define RING_SIZE (1 << 22)
 struct {
   __uint(type, BPF_MAP_TYPE_RINGBUF);
-  __uint(max_entries, 1 << 22);
+  __uint(max_entries, RING_SIZE);
 } events SEC(".maps");
 
-const volatile __u32 self_pid = 0;
 
 struct gostring {
   __u64 ptr;
@@ -126,15 +129,27 @@ static __always_inline __u32 walk(struct pt_regs *ctx, struct call *c, __u32 rol
   return b / sizeof(__u64) + 1;
 }
 
+// stack_depth: the bytes of goroutine g's stack in use: the same at a function's entry and at its RET, also when the
+// runtime moved the stack meanwhile (it grew). g.stack.hi is the second word of the runtime's g.
+static __always_inline __u32 stack_depth(struct pt_regs *ctx, __u64 g)
+{
+  __u64 hi;
+  if (bpf_probe_read_user(&hi, sizeof(hi), (void *)(g + 8)))
+    return 0;
+  return hi - PT_REGS_SP(ctx);
+}
+
 SEC("uprobe.multi/go_call")
 int go_call(struct pt_regs *ctx)
 {
-  __u64 pid_tgid = bpf_get_current_pid_tgid();
-  if ((__u32)(pid_tgid >> 32) == self_pid)
-    return 0;
   __u64 cookie = bpf_get_attach_cookie(ctx);
+  OWN_STACK(ctx, cookie);
+  __u32 pid = cur_pid();
+  if (!pid || pid == self_pid)
+    return 0;
   __u32 kind = cookie >> 2, role = cookie & 3;
-  struct call_key k = {.pid = pid_tgid >> 32, .kind = kind};
+  __u32 net = kind <= KIND_HTTP;
+  struct call_key k = {.pid = pid, .slot = net ? KIND_INVOKE : kind};
 #if defined(__TARGET_ARCH_arm64)
   k.g = ((const struct user_pt_regs *)ctx)->regs[28];
   __u64 arg0 = ((const struct user_pt_regs *)ctx)->regs[0]; // Go's register ABI: 1st argument (R0)
@@ -151,52 +166,62 @@ int go_call(struct pt_regs *ctx)
       return 0;
   }
   __u64 now = bpf_ktime_get_ns();
-  struct call_start *s = bpf_map_lookup_elem(&calls, &k);
+  __u32 depth = net ? stack_depth(ctx, k.g) : 0;
+  struct call_start *s = bpf_map_lookup_elem(&calls, &k), *outer = 0;
 
   if (role == ROLE_ENTRY || role == ROLE_PARK) {
+    if (s && s->depth < depth) { // made inside that call
+      if (kind == KIND_RECV && now - s->ns < OWN_RECV_NS) // the unary call's own RecvMsg: timed as the call
+        return 0;
+      k.slot |= INNER;
+      s = bpf_map_lookup_elem(&calls, &k);
+    }
     // Entered again within 1 ms on the same goroutine: the stack grew (morestack) and the function restarted,
     // same call. An older entry is a call that never returned (a panic): replaced.
-    if (s && now - s->ns < 1000000)
+    if (s && s->depth == depth && s->kind == kind && now - s->ns < 1000000)
       return 0;
-    if (kind == KIND_RECV) { // the unary call's own RecvMsg: timed as the call
-      struct call_key ik = k;
-      ik.kind = KIND_INVOKE;
-      if (bpf_map_lookup_elem(&calls, &ik))
-        return 0;
-    }
-    struct call_start v = {.ns = now, .arg = arg1, .kind = kind};
+    struct call_start v = {.ns = now, .arg = arg1, .depth = depth, .kind = kind};
     bpf_map_update_elem(&calls, &k, &v, BPF_ANY);
     return 0;
   }
 
-  if (!s) // a RET or a resume: the call or wait is over
+  if (s && s->depth != depth) {
+    if (kind == KIND_RECV && now - s->ns < OWN_RECV_NS)
+      return 0;
+    outer = s;
+    k.slot |= INNER;
+    s = bpf_map_lookup_elem(&calls, &k);
+  }
+  if (!s || s->depth != depth || s->kind != kind) // began before the probe was attached
     return 0;
-  __u64 began = s->ns, req = s->arg;
+  __u64 dur = now - s->ns, req = s->arg;
+  if (outer)
+    outer->inner += dur;
+  dur -= s->inner;
   bpf_map_delete_elem(&calls, &k);
-  int zero      = 0;
-  struct call *c = bpf_map_lookup_elem(&scratch, &zero);
-  if (!c)
-    return 0;
-  c->dur      = now - began;
-  c->pid      = k.pid;
-  c->kind     = kind;
-  c->host_len = 0;
-  __builtin_memset(c->scheme, 0, sizeof(c->scheme)); // shorter schemes than the last call's
-  if (kind == KIND_GC) { // no stack: a pause stops every goroutine
-    c->n = 0;
-    if (bpf_ringbuf_output(&events, c, __builtin_offsetof(struct call, ip), 0))
-      count_lost();
+
+  __u32 e = 0, walked = 0;
+  if (kind != KIND_GC) { // no stack: a pause stops every goroutine
+    e = cfg_get(kind & 7, 10, 40, 24); // a stream per kind (grpc.go goStreams)
+    // a burst that has filled half of the ring sends no more stacks, so that there is room for its times
+    walked = pps(dur, e) && bpf_ringbuf_query(&events, BPF_RB_AVAIL_DATA) < RING_SIZE / 2;
+  }
+  // Built in the ring buffer: this program can be preempted, and the next thread on this CPU would overwrite a
+  // per-CPU buffer. The size must be a constant: the header alone, or with every frame.
+  struct call *c = walked ? bpf_ringbuf_reserve(&events, sizeof(*c), 0)
+                          : bpf_ringbuf_reserve(&events, __builtin_offsetof(struct call, ip), 0);
+  if (!c) {
+    count_lost();
     return 0;
   }
-  __u32 e = cfg_get(kind & 7, 10, 40, 24); // a stream per kind (grpc.go goStreams)
-  c->kind |= e << 8;
+  c->dur      = dur;
+  c->pid      = k.pid;
+  c->kind     = kind | e << 8;
+  c->host_len = 0;
+  __builtin_memset(c->scheme, 0, sizeof(c->scheme));
   if (kind == KIND_HTTP)
     readURL(c, req); // also when not unwound: the port labels the call
-  c->n = pps(c->dur, e) ? walk(ctx, c, role) : 0;
-  __u32 size = __builtin_offsetof(struct call, ip) + c->n * sizeof(c->ip[0]); // the frames in use only
-  if (size > sizeof(*c))
-    size = sizeof(*c);
-  if (bpf_ringbuf_output(&events, c, size, 0))
-    count_lost();
+  c->n = walked ? walk(ctx, c, role) : 0;
+  bpf_ringbuf_submit(c, 0);
   return 0;
 }

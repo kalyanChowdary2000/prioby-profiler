@@ -3,6 +3,7 @@ import { test, before, after } from "node:test"
 import assert from "node:assert/strict"
 import { createServer } from "node:http"
 import { gzipSync } from "node:zlib"
+import { FakeParca } from "../tools/compare/fake-parca.mjs"
 
 // minimal pprof encoder: one sample per entry, stack [fn, root]; files: {fn: source file}
 const varint = (n) => { const b = []; do { let x = n % 128; n = Math.floor(n / 128); if (n) x |= 128; b.push(x) } while (n); return b }
@@ -37,6 +38,9 @@ function parca(path, q) {
     { name: "prioby_in", sampleType: "request_time", sampleUnit: "nanoseconds", periodType: "requests", periodUnit: "count", delta: true },
     { name: "prioby_in", sampleType: "requests", sampleUnit: "count", periodType: "requests", periodUnit: "count", delta: true },
     { name: "prioby_cpu", sampleType: "samples", sampleUnit: "count", periodType: "cpu", periodUnit: "nanoseconds", delta: true },
+    { name: "prioby_offcpu", sampleType: "offcpu_wait", sampleUnit: "nanoseconds", periodType: "calls", periodUnit: "count", delta: true },
+    { name: "prioby_offcpu", sampleType: "calls", sampleUnit: "count", periodType: "calls", periodUnit: "count", delta: true },
+    { name: "parca_agent", sampleType: "wallclock", sampleUnit: "nanoseconds", periodType: "samples", periodUnit: "count", delta: true },
     { name: "parca_agent", sampleType: "samples", sampleUnit: "count", periodType: "cpu", periodUnit: "nanoseconds", delta: true },
     { name: "memory", sampleType: "inuse_space", sampleUnit: "bytes", periodType: "space", periodUnit: "bytes", delta: false }, // Parca's scrape of a Go app's pprof
   ] }
@@ -48,7 +52,7 @@ function parca(path, q) {
     if (query.startsWith("parca_agent") && query.endsWith("{}") && by === "container,version,namespace,node,container_id")
       return { series: [series({ container: "shop", version: "1.0", node: "n1", container_id: "aaa" }, 2e9), series({ container: "shop", version: "2.0", node: "n1", container_id: "bbb" }, 1e9), series({ node: "n1" }, 5e9),
         series({ container: "bun", node: "n1", container_id: "ccc" }, 1e9), series({ container: "shop", version: "1.0", namespace: "team-b", node: "n1", container_id: "ddd" }, 1e9),
-        series({ container: "lonely", node: "n2", container_id: "eee" }, 1e9)] }
+        series({ container: "lonely", node: "n2", container_id: "eee" }, 1e9), series({ container: "cron.service", node: "n2", container_id: "cron.service" }, 1e9)] }
     if (query.startsWith("parca_agent") && query.endsWith("{}")) return { series: [series({ node: "n1", container_id: "aaa", container: "shop" }, 1), series({ node: "n1", container_id: "ccc", container: "bun" }, 1)] }
     if (query.startsWith("parca_agent") && query.includes('container=~"^bun$"')) return { series: [series({ container_id: "ccc", container: "bun" }, 1)] }
     if (query.startsWith("parca_agent")) return { series: ids.map((v) => series({ container_id: ID[v], version: v, container: "shop" }, 1)) }
@@ -84,6 +88,8 @@ function parca(path, q) {
     if (query.startsWith("prioby_in:request_time")) return { pprof: pprof({ "main.serveOrders": 900e6 }) } // a request, not a wait: never in hot
     if (query.startsWith("prioby_in:requests")) return { pprof: pprof({ "main.serveOrders": 9 }) }
     if (query.startsWith("prioby_slow")) return { pprof: pprof({ "main.listProducts": 45e6 }) }
+    if (query.startsWith("prioby_offcpu")) return { pprof: v === "2.0" ? pprof({ "main.idle": query.includes("offcpu_wait") ? 9e9 : 3 }) : pprof({}) } // only build 2.0's host has -off-cpu
+    if (query.startsWith("parca_agent:wallclock")) return { pprof: pprof({ "main.idle": 1e9 }) }
     if (query.startsWith("parca_agent")) return { pprof: pprof({ "main.scoreOrders": 1e9 }) }
     return { pprof: pprof({}) }
   }
@@ -116,6 +122,13 @@ test("the page and its scripts", async () => {
 const NETQ = "prioby_net:net_wait:nanoseconds:calls:count:delta", CALLSQ = "prioby_net:calls:count:calls:count:delta"
 const enc = encodeURIComponent
 
+test("off-CPU time: the collector's is timed and has calls; a stock agent's samples are scaled", async () => {
+  const off = async (v) => (await get(`/api/app?container=shop&version=${v}&match=main.idle`))[1].offCpu
+  const timed = await off("2.0"), sampled = await off("1.0")
+  assert.deepEqual(timed.rows, [{ fn: "main.idle", ns: 9e9, calls: 3 }]); assert.match(timed.query, /^prioby_offcpu:offcpu_wait/); assert.equal(timed.threshold, undefined)
+  assert.deepEqual(sampled.rows, [{ fn: "main.idle", ns: 1e10 }]); assert.equal(sampled.threshold, 0.1)
+})
+
 test("types, labels and the values of one label, largest first", async () => {
   const [, { types }] = await get("/api/types")
   assert.ok(types.some((t) => t.id === NETQ))
@@ -145,10 +158,11 @@ test("one function: its callers with their calls, and a point per slice of the r
   assert.equal(out.points.length, 4); assert.deepEqual(out.points[0].slice(1), [300e6, 10]); assert.equal(out.width, 1e5)
 })
 
-test("apps: one row per container and version, waits joined, host processes left out", async () => {
+test("apps: one row per container and version and per service of the host, waits joined, kernel threads left out", async () => {
   const [s, { apps }] = await get("/api/apps?since=1h")
   assert.equal(s, 200)
-  assert.deepEqual(apps.map((a) => `${a.namespace}/${a.container}@${a.version}`), ["/bun@", "/lonely@", "/shop@1.0", "team-b/shop@1.0", "/shop@2.0"])
+  assert.deepEqual(apps.map((a) => `${a.namespace}/${a.container}@${a.version}`), ["/bun@", "/cron.service@", "/lonely@", "/shop@1.0", "team-b/shop@1.0", "/shop@2.0"])
+  assert.deepEqual(apps.filter((a) => a.unit).map((a) => a.container), ["cron.service"]); apps.splice(1, 1) // a systemd unit is not a container
   const bun = apps.shift(), lonely = apps.shift()
   assert.equal(bun.sdk, true); assert.equal(bun.runtime, "bun") // a Bun app whose SDK sends JS CPU: L3 too
   assert.equal(bun.memBytes, 5e7); assert.equal(bun.memKind, "heap") // Bun's JS heap total, not a Python/Ruby window
@@ -198,12 +212,23 @@ test("table sort reads the numbers as shown", async () => {
   assert.deepEqual([sortValue("2 ms"), "—", sortValue("1 s"), sortValue("900 µs")].sort(bySortValue(-1)), [1e9, 2e6, 900e3, "—"])
 })
 
+test("small charts: every slice holds as many query steps as the next, so a steady load is a flat line", async () => {
+  const { sparkSlices } = await import("./server.mjs")
+  for (const secs of [300, 900, 3600, 21600, 86400, 604800]) {
+    const from = 1798157123456, span = secs * 1e3, { step, n } = sparkSlices([from, from + span]), steps = new Array(n).fill(0)
+    for (let t = Math.ceil(from / step / 1e3) * step * 1e3; t < from + span; t += step * 1e3) steps[Math.floor((t - from) / span * n)]++
+    assert.equal(new Set(steps).size, 1, `${secs} s: ${steps}`)
+    assert.ok(n <= 40 && secs / n >= 30, `${secs} s: ${n} slices`)
+  }
+})
+
 test("one app: waits per function with time per call, and the queries behind them", async () => {
   const [s, out] = await get("/api/app?container=shop&version=1.0")
   assert.equal(s, 200)
   const row = out.waits["Waits on the database and other services (network)"].find((r) => r.fn === "main.listProducts")
   assert.equal(row.a.calls, 10); assert.equal(row.a.nsPerCall, 30e6)
   assert.match(out.queries.cpu, /^parca_agent:.*container=~"\^shop\$",version="1\.0"/) // no JS CPU from an SDK: the agent's
+  assert.equal(out.queries.callTime, null) // no program counts calls with PRIOBY_COUNT: the page asks for no such data
   assert.equal(out.sides.a.jsCpu, false)
   assert.equal(out.cpu.find((r) => r.fn === "main.scoreOrders").a.share, 1)
 })
@@ -261,22 +286,43 @@ test("patterns are bounded: long, nested-quantifier and back-reference patterns 
   assert.equal((await get("/api/apps?since=7d"))[0], 200)
 })
 
-test("compare: the gate's verdict per function; 10 calls a side are too few to call 30 → 45 ms slower", async () => {
-  const [s, out] = await get("/api/compare?container=shop&a=1.0&b=2.0&failOver=20")
-  assert.equal(s, 200); assert.deepEqual(out.regressions, [])
-  // main.handler's wait is all main.listProducts' (its callee): one line, not one per caller (UI-CMP-2)
-  assert.deepEqual(out.noise, ["main.listProducts: waits on the database and other services (network) 30.00 → 45.00 ms per call (10 → 10 calls, too few to tell); the same calls also under main.handler"])
-  assert.equal((await get("/api/compare?container=shop&a=1.0&b=2.0&failOver=60"))[1].regressions.length, 0)
+// Compare reads a side in ten parts: a Parca that holds ten minutes of each side, in place of the one above
+async function holding(p, f) {
+  const saved = fake.listeners("request")[0]
+  fake.removeAllListeners("request").on("request", (req, res) => { const [status, headers, body] = p.answer(new URL(req.url, "http://x")); res.writeHead(status, headers); res.end(body) })
+  try { return await f() } finally { fake.removeAllListeners("request").on("request", saved) }
+}
+const shop = (ms) => { const stack = (fn) => [["main.handler", "/src/main.go", 1], [fn, "/src/shop.go", 9], ["net.(*conn).Read", "/usr/local/go/src/net/net.go", 180]]; return { cpu: [[stack("main.scoreOrders"), 40]], net: [[stack("main.listProducts"), 100, ms], [stack("main.listOrders"), 100, 8], [stack("main.search"), 60, 12]] } }
+
+test("compare two builds: the same verdict, reasons and rows as compare.mjs, and each merge asked once", async () => {
+  const { compareApp, parcaClient } = await import("../tools/compare/compare.mjs"), now = Math.floor(Date.now() / 1e4) * 1e4, from = now - 24e5
+  const p = new FakeParca().side({ from, labels: { version: "1.0", container_id: "aaa" }, ...shop(5) }).side({ from: from + 12e5, labels: { version: "2.0", container_id: "bbb" }, ...shop(25) })
+  await holding(p, async () => {
+    const answer = p.answer.bind(p), seen = []
+    p.answer = (url) => { if (url.pathname.endsWith("/query")) seen.push(url.search); return answer(url) }
+    const url = `/api/compare?container=shop&a=1.0&b=2.0&from=${now - 36e5}&to=${now}`, [s, out] = await get(url)
+    assert.equal(s, 200, JSON.stringify(out)); assert.equal(seen.length, new Set(seen).size); assert.ok(seen.length > 60)
+    assert.equal(out.gate.result, "slower"); assert.equal(out.failOver, 25); assert.deepEqual(out.regressions, ["main.listProducts: a network call to :5432 takes 25 ms, was 5.0 ms (5.0 times)"])
+    const side = (version) => ({ version, range: [now - 36e5, now] }), cli = await compareApp(parcaClient(process.env.PARCA), { container: "^(?:shop)$", a: side("1.0"), b: side("2.0") })
+    assert.deepEqual(out.gate, JSON.parse(JSON.stringify(cli.gate)))
+    // match: auto (or a pattern that names it) lists the app's own code, none every function; the verdict is the same
+    const fns = async (q) => { const [, o] = await get(url + q); assert.equal(o.gate.result, "slower"); return o.waits["Waits on the database and other services (network)"].map((r) => r.fn) }
+    assert.ok(!(await fns("&match=auto")).includes("net.(*conn).Read")); assert.ok((await fns("&match=")).includes("net.(*conn).Read")); assert.deepEqual(await fns("&match=listProducts"), ["main.listProducts"])
+    assert.deepEqual((await get(url + "&failOver=900"))[1].regressions, [])
+    const [none, { error }] = await get(url.replace("b=2.0", "b=3.0"))
+    assert.equal(none, 404); assert.match(error, /^B: no data for container shop in version 3\.0 .* It has data then in version 1\.0, 2\.0\.$/)
+  })
 })
 
 test("compare two time windows of one app (no version label), as compare.mjs --a <from>/<to>", async () => {
-  const [s, out] = await get(`/api/compare?container=shop&aFrom=${1.6e12}&aTo=${1.6e12 + 6e5}&bFrom=${1.8e12}&bTo=${1.8e12 + 6e5}&failOver=20`)
-  assert.equal(s, 200, JSON.stringify(out)); assert.equal(out.note, null)
-  assert.equal(out.sides.a.version, null); assert.deepEqual(out.sides.a.containerIds, ["aaa"]); assert.deepEqual(out.sides.b.containerIds, ["bbb"])
-  assert.ok(out.noise.some((r) => r.startsWith("main.listProducts:")))
-  const [, near] = await get(`/api/compare?container=shop&aFrom=${1.6e12}&aTo=${1.6e12 + 6e5}&bFrom=${1.6e12 + 6e5 + 5e3}&bTo=${1.6e12 + 9e5}`)
-  assert.match(near.note, /less than 10 s apart/)
-  assert.equal((await get(`/api/compare?container=shop&aFrom=5&aTo=1&b=2.0`))[0], 400)
+  const p = new FakeParca().side({ from: 1.6e12, n: 180, ...shop(5) }), url = (a, b) => `/api/compare?container=shop&aFrom=${a[0]}&aTo=${a[1]}&bFrom=${b[0]}&bTo=${b[1]}`
+  await holding(p, async () => {
+    const [s, out] = await get(url([1.6e12, 1.6e12 + 6e5], [1.6e12 + 9e5, 1.6e12 + 15e5]))
+    assert.equal(s, 200, JSON.stringify(out)); assert.equal(out.sides.a.version, null); assert.equal(out.gate.result, "pass"); assert.match(out.gate.notes.join(), /^B had 1\.00 times A's traffic[^.]+\.$/)
+    const same = (await get(url([1.6e12, 1.6e12 + 6e5], [1.6e12 + 3e5, 1.6e12 + 9e5])))[1].gate
+    assert.equal(same.result, "unknown"); assert.match(same.why[0], /do not overlap/)
+  })
+  assert.equal((await get("/api/compare?container=shop&aFrom=5&aTo=1&b=2.0"))[0], 400)
   assert.equal((await get(`/api/compare?container=shop&aFrom=1&aTo=${8 * 864e5}&b=2.0`))[0], 400) // a window of 8 days
 })
 

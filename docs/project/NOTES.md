@@ -1,5 +1,7 @@
 # NOTES: companion eBPF collector for stock Parca
 
+> **History.** This page is a record and is not kept up to date: it describes older versions, with a Parca agent beside the collector. What is open today is in [gaps.md](gaps.md); how Prioby works today is in the [docs](../README.md).
+
 Plan (master): [plan.md](plan.md). Repo: `prioby-profiler`.
 
 Paths follow the `prioby-profiler` layout (plan.md D17, moved 2026-12-16): `collector/`, `deploy/`, `lab/tool-matrix/`, `lab/parca/`. Entries before that date were written in `ebpf/` and `research/tool-matrix-lab/`; their paths were rewritten, their content was not.
