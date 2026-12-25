@@ -13,7 +13,7 @@ This page is for Docker. Other ways in: [Kubernetes](kubernetes.md), [no Docker 
 
 ```sh
 mkdir prioby && cd prioby
-curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.1/compose.yml
+curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.0/compose.yml
 echo COMPOSE_PROFILES=parca > .env     # with a Parca server on this machine
 docker compose up -d
 ```
@@ -24,7 +24,7 @@ Open **http://localhost:7171** ([what the page shows](ui.md)). The page and the 
 
 ```sh
 mkdir prioby && cd prioby
-curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.1/compose.yml
+curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.0/compose.yml
 echo PARCA=10.0.0.5:7070 > .env
 docker compose up -d
 ```
@@ -105,11 +105,11 @@ docker run -d --name prioby --restart unless-stopped --network prioby \
   -v /sys/kernel/debug:/sys/kernel/debug \
   -v /sys/fs/cgroup:/sys/fs/cgroup:ro \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
-  ghcr.io/kalyanchowdary2000/prioby:v1.2.1 -server http://<parca-host>:7070 -fsync -net -metrics :9464
+  ghcr.io/kalyanchowdary2000/prioby:v1.3.0 -server http://<parca-host>:7070 -fsync -net -metrics :9464
 docker run -d --name prioby-ui --restart unless-stopped --network prioby -p 127.0.0.1:7171:7171 \
   --read-only --security-opt no-new-privileges --cap-drop ALL \
   -e PARCA=http://<parca-host>:7070 -e PRIOBY_STATUS=prioby:9464 \
-  ghcr.io/kalyanchowdary2000/prioby-ui:v1.2.1
+  ghcr.io/kalyanchowdary2000/prioby-ui:v1.3.0
 ```
 
 If the Parca server runs in Docker on the same host, `docker network connect prioby <its container>` and use its container name for `<parca-host>`.
@@ -121,7 +121,7 @@ Remove: `docker rm -f prioby prioby-ui && docker network rm prioby`.
 The images are signed. To verify one:
 
 ```sh
-cosign verify ghcr.io/kalyanchowdary2000/prioby:v1.2.1 \
+cosign verify ghcr.io/kalyanchowdary2000/prioby:v1.3.0 \
   --certificate-identity-regexp '^https://github.com/kalyanChowdary2000/prioby-profiler/' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -227,7 +227,7 @@ Parca v0.30.1 has no login: anyone who reaches its port can read every profile a
 On the server that holds Parca, in the folder with `compose.yml` and `COMPOSE_PROFILES=parca` in its `.env`:
 
 ```sh
-for f in compose.parca-secure.yml parca-proxy.Caddyfile; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.1/$f; done
+for f in compose.parca-secure.yml parca-proxy.Caddyfile; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.0/$f; done
 cat >> .env <<END
 COMPOSE_FILE=compose.yml:compose.parca-secure.yml
 PARCA_TOKEN=$(openssl rand -hex 32)

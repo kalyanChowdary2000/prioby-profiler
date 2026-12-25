@@ -2,6 +2,7 @@
 import { test, before, after } from "node:test"
 import assert from "node:assert/strict"
 import { createServer } from "node:http"
+import { connect } from "node:net"
 import { gzipSync } from "node:zlib"
 import { FakeParca } from "../tools/compare/fake-parca.mjs"
 
@@ -99,7 +100,8 @@ function parca(path, q) {
 let fake, collector, base, server
 before(async () => {
   const listen = (s) => new Promise((r) => s.listen(0, "127.0.0.1", () => r(s.address().port)))
-  fake = createServer((req, res) => { const u = new URL(req.url, "http://x"); const b = parca(u.pathname, u.searchParams); res.writeHead(b ? 200 : 404, { "Content-Type": "application/json" }); res.end(JSON.stringify(b ?? { message: "not found" })) })
+  fake = createServer({ maxHeaderSize: 1 << 20 }, (req, res) => { // as Go's servers, so Parca's
+    const u = new URL(req.url, "http://x"); const b = parca(u.pathname, u.searchParams); res.writeHead(b ? 200 : 404, { "Content-Type": "application/json" }); res.end(JSON.stringify(b ?? { message: "not found" })) })
   collector = createServer((req, res) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify({ version: "0.1.0", node: "n1", checks: [{ name: "BTF", status: "ok" }], lastWrite: Math.floor(Date.now() / 1000), windowsDropped: 0 })) })
   const [pp, cp] = await Promise.all([listen(fake), listen(collector)])
   Object.assign(process.env, { PARCA: `127.0.0.1:${pp}`, PRIOBY_STATUS: `127.0.0.1:${cp},127.0.0.1:1` })
@@ -117,6 +119,23 @@ test("the page and its scripts", async () => {
     assert.equal(r.status, 200); assert.equal(r.headers.get("content-type"), "text/javascript")
   }
   assert.equal((await get("/constructor"))[0], 404)
+  const csp = (await fetch(base + "/")).headers.get("content-security-policy") // only the page's own scripts, in no other site's frame
+  assert.match(csp, /default-src 'none'; script-src 'self' 'sha256-[\w+/]{43}='; /); assert.match(csp, /frame-ancestors 'none'/)
+})
+
+test("an app of many containers: a question too long for an address goes as a form, with the same answer", async () => {
+  const ids = Array.from({ length: 400 }, (_, i) => `${i}`.padStart(64, "0")).concat("aaa"), query = `${NETQ}{version="1.0",container_id=~"^(${ids.join("|")})$"}`
+  const params = new URLSearchParams({ since: "1h", fn: "main.listProducts", query, calls: query.replace(NETQ, CALLSQ) })
+  const [status, long] = await get("/api/steps", { method: "POST", body: params }), [, short] = await get(`/api/steps?${new URLSearchParams({ since: "1h", fn: "main.listProducts", query: `${NETQ}{version="1.0"}`, calls: `${CALLSQ}{version="1.0"}` })}`)
+  assert.ok(`${params}`.length > 5e4); assert.equal(status, 200); assert.deepEqual(long, short)
+  assert.equal((await get(`/api/steps?${params}`))[0], 200) // a link with every container in it: 60 KB
+})
+
+// what fetch does not send: it stopped the process, with no login needed
+test("an address that is none is a 400, and the page goes on", async () => {
+  const raw = (target) => new Promise((done, fail) => { let got = ""; const c = connect(new URL(base).port, "127.0.0.1", () => c.write(`GET ${target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`)); c.on("data", (d) => got += d).on("close", () => done(got)).on("error", fail) })
+  for (const target of ["//", "///", "http://", "//["]) assert.match(await raw(target), /^HTTP\/1\.1 400 /, target)
+  assert.equal((await get("/healthz"))[0], 200)
 })
 
 const NETQ = "prioby_net:net_wait:nanoseconds:calls:count:delta", CALLSQ = "prioby_net:calls:count:calls:count:delta"
@@ -279,11 +298,14 @@ test("hot: waits of the app's own code only, never the time of incoming requests
 })
 
 test("patterns are bounded: long, nested-quantifier and back-reference patterns are refused; ranges at most 7 days", async () => {
-  for (const m of ["a".repeat(201), "(a+)+$", "(\\w*)*x", "(a)\\1", "((.+))+x$", "(?:(.+))+x$", "((a+))+$"]) assert.equal((await get(`/api/app?container=shop&match=${enc(m)}`))[0], 400, m)
+  for (const m of ["a".repeat(201), "(a+)+$", "(\\w*)*x", "(a)\\1", "((.+))+x$", "(?:(.+))+x$", "((a+))+$", "(?=a).*.*.*x", "(?<!a).*.*.*x", ".{0,80}.{0,80}.{0,80}x"]) assert.equal((await get(`/api/app?container=shop&match=${enc(m)}`))[0], 400, m)
   assert.equal((await get(`/api/flame?query=${enc(NETQ + "{}")}&hide=${enc("(x+)+")}`))[0], 400)
   assert.equal((await get("/api/apps?since=8d"))[0], 400)
   assert.equal((await get(`/api/apps?from=1&to=${8 * 864e5}`))[0], 400)
   assert.equal((await get("/api/apps?since=7d"))[0], 200)
+  const t = performance.now(), row = new RegExp(".*.*.*.*\u0001") // a row of wildcards is no nested one: with server.mjs loaded it ends early
+  for (let i = 0; i < 20; i++) assert.equal(row.test("n".repeat(383) + i), false)
+  assert.ok(performance.now() - t < 5e3, `${performance.now() - t} ms`)
 })
 
 // Compare reads a side in ten parts: a Parca that holds ten minutes of each side, in place of the one above
@@ -377,7 +399,7 @@ test("bad input is a 400, an unknown app a 404, other methods and paths refused"
   assert.equal((await get("/api/compare?container=shop&a=1.0"))[0], 400)
   assert.equal((await get("/api/compare?container=shop&a=1.0&b=2.0&failOver=lots"))[0], 400)
   assert.equal((await get("/api/app?container=nope"))[0], 404)
-  assert.equal((await get("/api/apps", { method: "POST" }))[0], 405)
+  assert.equal((await get("/api/apps", { method: "PUT" }))[0], 405); assert.equal((await get("/", { method: "POST" }))[0], 405)
   assert.equal((await get("/api/constructor"))[0], 404)
   assert.equal((await get("/etc/passwd"))[0], 404)
 })

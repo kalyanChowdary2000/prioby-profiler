@@ -4,7 +4,7 @@
 # Before the tag (CONTRIBUTING.md#releases): sh scripts/bump-version.sh X.Y.Z, date the '## vX.Y.Z' CHANGELOG.md heading, commit.
 #   git tag vX.Y.Z && git push origin vX.Y.Z
 # Verify an image:
-#   cosign verify ghcr.io/kalyanchowdary2000/prioby:v1.2.1 \
+#   cosign verify ghcr.io/kalyanchowdary2000/prioby:v1.3.0 \
 #     --certificate-identity-regexp '^https://github.com/kalyanChowdary2000/prioby-profiler/' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 name: Release

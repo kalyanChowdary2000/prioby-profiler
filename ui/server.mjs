@@ -19,11 +19,16 @@
 import { createServer } from "node:http"
 import { createHash, timingSafeEqual } from "node:crypto"
 import { readFileSync } from "node:fs"
+import v8 from "node:v8"
 import { lookup } from "node:dns/promises"
 import { gzipSync } from "node:zlib"
 import { pathToFileURL } from "node:url"
 import { AsyncLocalStorage } from "node:async_hooks"
-import { parcaClient, collect, compare, compareApp, fnTotals, parseProfile, flameTree, neighbours, stepOf, CPU, JS_CPU, CALLS, WAITS, IDLE, MARKER, OWN_FILES, SRC, matcher, typeQuery, esc } from "../tools/compare/compare.mjs"
+import { parcaClient, collect, compare, compareApp, fnTotals, parseProfile, flameTree, neighbours, stepOf, CPU, JS_CPU, CALLS, SLOW, WAITS, IDLE, MARKER, OWN_FILES, SRC, matcher, typeQuery, esc } from "../tools/compare/compare.mjs"
+
+// A pattern that backtracks a lot on one name goes on in V8's linear-time engine, which finds the same matches: `.*.*x`
+// held the only thread for 40 s over 2,000 names, now for 0.7 s. The rest of the bounds: regex() below.
+for (const f of ["--enable-experimental-regexp-engine-on-excessive-backtracks", "--regexp-backtracks-before-fallback=1000"]) v8.setFlagsFromString(f)
 
 const url = (s) => (/^https?:\/\//.test(s) ? s : `http://${s}`).replace(/\/$/, "")
 const PARCA = url(process.env.PARCA || "http://localhost:7070")
@@ -47,6 +52,8 @@ p.pprof = (query, r, by = []) => {
 // the page's files, read once: a fixed list, so no path from a request reaches the file system
 const FILES = Object.fromEntries([["index.html", "text/html; charset=utf-8"], ["app.js", "text/javascript"], ["views.js", "text/javascript"]]
   .map(([f, type]) => [f, { type, body: readFileSync(new URL(f, import.meta.url)) }]))
+// Only these scripts run and nothing is loaded from elsewhere, whatever text Parca holds; no other site may frame the page.
+const CSP = `default-src 'none'; script-src 'self' 'sha256-${createHash("sha256").update(/<script>([^]*?)<\/script>/.exec(FILES["index.html"].body)[1]).digest("base64")}'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
 
 // the Authorization headers that let a request in; none: the page is open. Read per request, so tests can switch it.
 const users = (e = process.env) => (e.UI_USERS ?? "").split(",").map((s) => s.trim()).filter(Boolean)
@@ -85,7 +92,7 @@ async function expr(q, name = "query", optional = false) {
   const s = q.get(name)
   if (!s && optional) return null
   const m = /^([A-Za-z0-9_:]+)\{([^\n]*)\}$/.exec(s ?? "")
-  if (!m || s.length > 8000) throw new Bad(`${name}: want <profile type>{<labels>}`)
+  if (!m || s.length > 2e5) throw new Bad(`${name}: want <profile type>{<labels>}`) // 65 characters a container of the app
   const t = (await types()).find((x) => x.id === m[1]) ?? (await types(true)).find((x) => x.id === m[1]) // a type new since the last look
   if (!t) throw new Bad(`${name}: unknown profile type ${m[1]}`)
   return { query: s, type: t }
@@ -194,13 +201,21 @@ async function hotOf(queries, re, r) {
   return { hot: [...by.values()].sort((a, b) => b.ns - a.ns).slice(0, 5), self }
 }
 // A pattern from the page (match, hide): own-files, or a regular expression of at most 200 characters with no
-// quantifier on a group ((a+)+, ((.+))+x) and no back-reference: the server has one thread, and such a pattern can
-// hold it for minutes. A function-name filter has no need to repeat a group; `(a|b)?` is allowed.
+// quantifier on a group ((a+)+, ((.+))+x), back-reference, look-around or large count: the server has one thread, and
+// such a pattern can hold it for minutes (the linear-time engine does not take the last three). A function-name filter
+// has no need for them; `(a|b)?` is allowed. All names of a request together: MATCHING.
+const MATCHING = 2e3 // ms
 const regex = (s, name = "match") => {
   if (!s) return null
   if (s === OWN_FILES.source) return OWN_FILES
-  if (s.length > 200 || /\)[+*{]/.test(s) || /\\[1-9]/.test(s)) throw new Bad(`${name}: want a pattern of at most 200 characters, with no quantifier on a group ((a+)+) and no back-references`)
-  try { return matcher(s) } catch (e) { throw new Bad(`${name}: ${e.message}`) }
+  if (s.length > 200 || /\)[+*{]|\\[1-9]|\(\?<?[=!]|\{[\d,]*\d\d/.test(s)) throw new Bad(`${name}: want a pattern of at most 200 characters, with no quantifier on a group ((a+)+), look-around, count above 9 or back-reference`)
+  let m, spent = 0
+  try { m = matcher(s) } catch (e) { throw new Bad(`${name}: ${e.message}`) }
+  return { source: s, test: (fn) => {
+    const t = performance.now(), hit = m.test(fn)
+    if ((spent += performance.now() - t) > MATCHING) throw new Bad(`${name}: this pattern takes too long; use fewer wildcards (.*)`)
+    return hit
+  } }
 }
 const exact = (s) => { if (!s) throw new Bad("container is required"); return "^" + s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$" }
 const WALL = "parca_agent:wallclock:nanoseconds:samples:count:delta" // a stock agent's off-CPU (and on-CPU) samples
@@ -355,11 +370,11 @@ const api = {
     if (!A.side.containerIds.length) throw new Bad(`no CPU profiles for ${q.get("container")} in this time range`, 404)
     const { match, own, roots } = scopeOf(q, [A])
     const out = compare(A, A, { match, top: Number(q.get("top") || 15) })
-    const known = new Set((await types()).map((t) => t.id)), callsOf = (id) => known.has(id) ? A.queries.calls.replace(CALLS, id) : null // null: nobody counts calls, so the page asks for none
+    const known = new Set((await types()).map((t) => t.id)), callsOf = (id) => known.has(id) ? A.queries.calls.replace(CALLS, id) : null // null: nobody counts calls (or no slow call was kept), so the page asks for none
     const offOf = async (id) => known.has(id) ? await p.profile(A.agent.query.replace(CPU, id), r) : null
     const [timed, times] = await Promise.all(OFF.map(offOf)), exactOff = timed?.total > 0, wall = exactOff ? timed : await offOf(WALL)
     const offRows = wall ? Object.entries(wall.fns).filter(([f]) => !MARKER.test(f) && wall.files[f] !== "vmlinux" && (!match || match.test(f, wall.files[f]))).sort((x, y) => y[1] - x[1]).slice(0, 15) : []
-    return { ...out, queries: { ...A.queries, calls: callsOf(CALLS), callTime: callsOf(CALL_TIME) }, match: own?.pattern ?? null, roots: roots.slice(0, 8), ...(await hotOf(A.queries, match, r)),
+    return { ...out, queries: { ...A.queries, calls: callsOf(CALLS), callTime: callsOf(CALL_TIME), slow: callsOf(SLOW) }, match: own?.pattern ?? null, roots: roots.slice(0, 8), ...(await hotOf(A.queries, match, r)),
       offCpu: !offRows.length ? null : exactOff ? { query: A.agent.query.replace(CPU, OFF[0]), rows: offRows.map(([fn, ns]) => ({ fn, ns, calls: times.fns[fn] ?? 0 })) }
         : { threshold: OFF_CPU, query: A.agent.query.replace(CPU, WALL), rows: offRows.map(([fn, v]) => ({ fn, ns: v / OFF_CPU })) } }
   },
@@ -609,16 +624,23 @@ function failure(e) {
   return [502, `Parca: ${e?.message}`]
 }
 
-export const server = createServer(async (req, res) => {
-  const u = new URL(req.url, "http://x"), t0 = Date.now(), ac = new AbortController()
-  let err = ""
+// Nothing a request does ends the process: what the handler does not catch itself is logged and answered here
+export const server = createServer({ maxHeaderSize: 1 << 18 }, (req, res) => handle(req, res).catch((e) => { // 256 KB: a download link names every container of the app
+  console.error(e)
+  if (!res.headersSent) res.writeHead(500, { "Content-Type": "text/plain" })
+  res.end()
+}))
+async function handle(req, res) {
+  let u, err = ""
+  try { u = new URL(req.url, "http://x") } catch { res.writeHead(400, { "Content-Type": "text/plain" }); return res.end("bad address") } // GET //
+  const t0 = Date.now(), ac = new AbortController()
   res.on("close", () => {
     if (!res.writableFinished) ac.abort() // the browser went away: its queries to Parca stop
     const ms = Date.now() - t0
     if (res.statusCode >= 400 || ms > 5e3) console.log(`${new Date(t0).toISOString()} ${req.method} ${(u.pathname + u.search).slice(0, 300)} ${res.writableFinished ? res.statusCode : "closed"} ${ms} ms${err ? ` ${err}` : ""}`)
   })
-  const send = (status, type, body, headers = {}) => { res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...headers }); res.end(body) }
-  if (req.method !== "GET") return send(405, "text/plain", "GET only")
+  const send = (status, type, body, headers = {}) => { res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": CSP, ...headers }); res.end(body) }
+  if (req.method !== "GET" && !(req.method === "POST" && u.pathname.startsWith("/api/"))) return send(405, "text/plain", "GET only")
   if (u.pathname === "/healthz") return send(200, "text/plain", "ok") // open: the readiness probe has no login
   const ok = logins()
   if (ok.length && !ok.some((l) => same(req.headers.authorization ?? "", l)))
@@ -628,6 +650,11 @@ export const server = createServer(async (req, res) => {
   const fn = u.pathname === "/metrics" ? metrics : u.pathname.startsWith("/api/") && Object.hasOwn(api, u.pathname.slice(5)) && api[u.pathname.slice(5)]
   if (!fn) return send(404, "text/plain", "not found")
   try {
+    if (req.method === "POST") { // a question too long for an address, as a form: nothing changes on the server
+      let form = ""
+      for await (const d of req) if ((form += d).length > 4e6) return send(413, "text/plain", "too long")
+      for (const [k, v] of new URLSearchParams(form)) u.searchParams.append(k, v)
+    }
     const out = await (CACHED.has(u.pathname) ? cached(u.pathname + "?" + u.searchParams, () => fn(u.searchParams))
       : request.run({ signal: AbortSignal.any([ac.signal, AbortSignal.timeout(DEADLINE)]), memo: new Map() }, () => fn(u.searchParams)))
     out instanceof Raw ? send(200, out.type, out.body, out.headers) : send(200, "application/json", JSON.stringify(out))
@@ -636,7 +663,7 @@ export const server = createServer(async (req, res) => {
     err = message
     if (!res.destroyed) send(status, "application/json", JSON.stringify({ error: err }))
   }
-})
+}
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const e = process.env

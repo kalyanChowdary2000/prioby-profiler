@@ -67,7 +67,10 @@ const keyed = (f) => f.file && (GENERIC.test(f.fn) || (JS.test(f.file) && JS_GEN
 export const SRC = /\.(?:[cm]?[jt]sx?|py|rb)$|^\/\$bunfs\//, DEP = /node_modules\/|site-packages\/|dist-packages\/|\/gems\/|\/lib\/(?:python\d|ruby\/)|^(?:node|internal|bun):|^<frozen /
 export const OWN_FILES = { source: "own-files", test: (fn, file) => SRC.test(file ?? "") && !DEP.test(file) }
 // A pattern typed for function names: a regular expression, or the plain text of a name, which may read as one: app.get("/orders", ...)
-export const matcher = (s) => { const re = new RegExp(s); return { source: s, test: (fn) => re.test(fn) || fn.includes(s) } }
+export const matcher = (s) => {
+  const re = new RegExp(s), seen = new Map() // a name is on many stacks: matched once
+  return { source: s, test: (fn) => { let hit = seen.get(fn); if (hit === undefined) seen.set(fn, hit = re.test(fn) || fn.includes(s)); return hit } }
+}
 // the collector's placeholders for a wait with no stack, not functions (docs/numbers.md)
 export const MARKER = /^\[(?:not unwound|counted elsewhere)\]$/
 // libc and the C runtime under the app's code (file "?" or none: no line info): DNS lookups, sockets, epoll, threads,

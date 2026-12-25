@@ -42,7 +42,7 @@ import javax.net.ssl.SSLSocketFactory;
  * This class has the settings, the labels and the upload: every PRIOBY_FLUSH seconds, and at exit within 2 s.
  */
 public final class Agent {
-    static final String VERSION = "1.2.1"; // also in build.sh (jar manifest)
+    static final String VERSION = "1.3.0"; // also in build.sh (jar manifest)
     static final String WRITE = "/api/profiles/writeraw";
     private static final Object TICK = new Object(); // guards the two below
     private static boolean ending, ended; // the JVM shuts down; the last upload is done

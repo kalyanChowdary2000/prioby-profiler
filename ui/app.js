@@ -35,7 +35,8 @@ function coverage(out) {
 async function get(path, params = {}) {
   const qs = new URLSearchParams()
   for (const [k, v] of Object.entries({ ...rangeParams(), ...params })) for (const x of [v].flat()) qs.append(k, x) // an array: the name repeated
-  const r = await fetch(`api/${path}?${qs}`)
+  // an app of many containers names each one: more than an address holds (or a proxy lets through), so it goes as a form
+  const r = await (`${qs}`.length > 4e3 ? fetch(`api/${path}`, { method: "POST", body: qs }) : fetch(`api/${path}?${qs}`))
   const body = await r.json().catch(() => ({ error: `HTTP ${r.status}` }))
   if (!r.ok || body.error) throw new Error(body.error ?? `HTTP ${r.status}`)
   return body
@@ -251,7 +252,7 @@ const fnButton = (fn, query, calls) => `<button type="button" class="fnbtn" data
 // shortcut: by name only; a user's app named like them is hidden too (the checkbox shows it).
 const OWN_STACK = (c) => /parca|prioby/.test(c) && /(^|[-_])(parca|parca-agent|prioby|ui)(-\d+)?(\.service)?$/.test(c)
 // The install commands, as in README.md and docs/how-to-use.md; keep them in step.
-const REL = "https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.1"
+const REL = "https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.0"
 const SETUP = {
   docker: { title: "Get started: one file", sub: "One Linux host with Docker. Parca, the store, comes with it.", lines: ["mkdir prioby && cd prioby", `curl -fsSLO ${REL}/compose.yml`, "echo COMPOSE_PROFILES=parca > .env", "docker compose up -d"], foot: "Then open <b>http://localhost:7171</b>. Remove it: <code>docker compose down</code>." },
   parca: { title: "Another host, or your own Parca", sub: "Prioby sends to a Parca server that already runs: the first host's, or your own.", lines: ["mkdir prioby && cd prioby", `curl -fsSLO ${REL}/compose.yml`, "echo PARCA=10.0.0.5:7070 > .env", "docker compose up -d"], foot: "Use your Parca's address. A Parca agent of your own can stay: Prioby then leaves the CPU to it (docs/existing-parca.md)." },
@@ -696,7 +697,7 @@ async function fnPage(q) {
   const dominant = rows.filter((r) => !r.dup).sort((a, b) => b.ns - a.ns)[0]
   // the one-line answer
   const runText = exact ? `${int(exact)} runs` : est ? `≈ ${int(est)} runs` : "runs not counted"
-  const parts1 = rows.filter((r) => !r.dup && r.ns / total >= 0.01).map((r) => `${pct(r.ns / total)} ${r.label}${r.calls ? ` (${perCall(r.ns, r.calls, "nanoseconds")} per ${r.unit === "flushes" ? "flush" : r.unit === "round trips" ? "round trip" : "call"})` : ""}`)
+  const parts1 = rows.filter((r) => !r.dup && r.ns / total >= 0.01).map((r) => `${pct(r.ns / total)} ${H(r.label)}${r.calls ? ` (${perCall(r.ns, r.calls, "nanoseconds")} per ${r.unit === "flushes" ? "flush" : r.unit === "round trips" ? "round trip" : "call"})` : ""}`)
   let h = crumb + `<div class="meta">${file ? `<span class="mono">${srcLink(container, file, null, file)}</span> · ` : ""}in <a href="${href("app", { container, version, ...(appNs ? { namespace: appNs } : {}) })}">${H(container)}</a>${version ? ` <span class="tag">${H(version)}</span>` : ""} · last ran ${last != null ? ago(Math.min(Date.now(), pts[last][0] + width)) : "—"}</div>`
   h += `<div class="answer"><span class="big" aria-hidden="true">🧭</span><div><b>${runText}${perRun ? `, ${exact ? "" : "≈ "}${amount(perRun, "nanoseconds")} per run` : ""}.</b> Its time: ${parts1.join(" · ")}.${ratio && ratio >= 1.5 ? ` <b class="delta bad">Now ${fmt(ratio, 1)}× slower than normal.</b>` : ""}</div></div>`
   const t = (color, label, big, sub) => tile({ color, label, big: `<b>${big}</b>`, sub })

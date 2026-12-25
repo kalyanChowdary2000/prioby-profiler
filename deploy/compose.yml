@@ -36,7 +36,7 @@ name: prioby
 
 services:
   prioby:
-    image: ghcr.io/kalyanchowdary2000/prioby:v1.2.1
+    image: ghcr.io/kalyanchowdary2000/prioby:v1.3.0
     command:
       - -server=${PARCA_SCHEME:-http}://${PARCA:-parca:7070}
       - -cpu=${CPU_HZ:-auto}
@@ -87,7 +87,7 @@ services:
 
   # The Prioby page: apps and their waits per function, flame graphs, charts, compare two builds, SDK data, host status.
   ui:
-    image: ghcr.io/kalyanchowdary2000/prioby-ui:v1.2.1
+    image: ghcr.io/kalyanchowdary2000/prioby-ui:v1.3.0
     environment:
       PARCA: ${PARCA_SCHEME:-http}://${PARCA:-parca:7070}
       PRIOBY_STATUS: prioby:9464

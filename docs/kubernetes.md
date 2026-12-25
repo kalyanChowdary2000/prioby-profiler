@@ -23,7 +23,7 @@ The manifest creates the namespace after the objects in it: if the command says 
 ## 2. The collector
 
 ```sh
-R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.1
+R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.0
 kubectl apply -f $R/prioby.yaml
 kubectl -n parca rollout status daemonset/prioby
 ```
@@ -60,7 +60,7 @@ kubectl -n parca rollout restart deploy/prioby-ui
 The chart installs the same objects as steps 2 to 4, in the release's namespace:
 
 ```sh
-helm install prioby $R/prioby-1.2.1.tgz -n parca   # or deploy/helm/prioby from a copy of the repository
+helm install prioby $R/prioby-1.3.0.tgz -n parca   # or deploy/helm/prioby from a copy of the repository
 ```
 
 | Value | What it does |

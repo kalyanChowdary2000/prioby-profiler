@@ -349,7 +349,7 @@ function browserScript() { return String.raw`
 import { chromium } from "playwright"
 const UI = "http://ui:7171", missing = [], errors = [], pages = {}
 const b = await chromium.launch()
-const pg = await b.newPage({ viewport: { width: 1400, height: 1000 } })
+const pg = await b.newPage({ viewport: { width: 1400, height: 1000 }, bypassCSP: true }) // waitForFunction needs eval, which the page's policy forbids
 pg.on("pageerror", (e) => errors.push(e.message))
 pg.on("console", (m) => { if (m.type() === "error") errors.push(m.text() + " " + m.location().url) })
 // the last 15 minutes: the whole test fits, so the charts show its load rather than an empty hour
@@ -400,6 +400,12 @@ for (const h of ["#/apps", APP, "#/explore", "#/hosts"]) {
   const out = await pg.locator("a[href^='http'], a[href^='//']").evaluateAll((as) => as.map((a) => a.href))
   if (out.length) missing.push(h + ": links out of the page: " + out.join(" "))
 }
+// as a reader's browser has it, with the page's security policy: it refuses nothing that the page needs
+const strict = await b.newPage()
+strict.on("console", (m) => { if (m.type() === "error") errors.push(m.text()) })
+await strict.goto(UI + "/" + APP)
+want("app: under the page's security policy", await strict.locator("button.fnbtn", { hasText: "main.listProducts" }).first().waitFor({ timeout: 60000 }).then(() => true, () => false))
+want("the theme script runs", !!await strict.locator("html").getAttribute("data-theme"))
 await b.close()
 console.log(JSON.stringify({ pages, clicks, missing, errors: errors.filter((e) => !e.includes("favicon")) }))
 process.exit(0)

@@ -137,6 +137,7 @@ def over_tls():
 
 
 def events():
+    time.sleep(6)  # made once, so not among the first calls of a new process, which may have no function names yet
     s = socket.create_connection((HOST, 80))
     t = time.perf_counter()
     s.sendall(b"GET /events/4500/x HTTP/1.1\r\n\r\n")

@@ -25,7 +25,7 @@ If you no longer know them, `docker inspect prioby-prioby-1 prioby-ui-1 --format
 **2. Take the new file and start it.** If you use `compose.parca-secure.yml`, download that and `parca-proxy.Caddyfile` again too.
 
 ```sh
-curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.1/compose.yml
+curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.0/compose.yml
 docker compose up -d --remove-orphans
 ```
 
@@ -43,8 +43,8 @@ What looks different afterwards:
 ## Kubernetes
 
 ```sh
-R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.2.1
-kubectl apply -f $R/prioby.yaml -f $R/ui.yaml          # or: helm upgrade prioby $R/prioby-1.2.1.tgz -n parca
+R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.0
+kubectl apply -f $R/prioby.yaml -f $R/ui.yaml          # or: helm upgrade prioby $R/prioby-1.3.0.tgz -n parca
 kubectl -n parca delete daemonset/parca-agent          # from v1.2.1 or older, if you ran it for Prioby only
 ```
 

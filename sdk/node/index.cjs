@@ -13,7 +13,7 @@
 // Never stops the app: every failure of the SDK is caught and logged (at most once a minute).
 // shortcut: no gRPC streams; PRIOBY_COUNT reaches top-level function declarations only.
 const bun = !!process.versions.bun
-const VERSION = '1.2.1'
+const VERSION = '1.3.0'
 const OPS_MAX = 50 // operation labels per process (cardinality)
 const JSC_US = 52632 // Bun: JSC sampler interval, 19 Hz like Parca's agent
 const STACKS_S = 50 // stacks taken a second in the whole process (pick()): one 40 frames deep costs 0.05 to 0.1 ms. Every call is still timed and counted
@@ -1685,7 +1685,7 @@ if (require.main === module && process.versions.bun) { // self-check under Bun: 
   fs.rmSync(dir, { recursive: true })
   assert.ok(r.status === 0 && r.stdout.includes('app ok'), `app stopped: ${r.status} ${r.stderr}`)
   assert.ok(r.stdout.includes('unhandled kept'), 'an unhandled fetch rejection was swallowed')
-  assert.match(r.stderr, /^prioby: sdk 1\.2\.1 on, sending to http:\/\/127\.0\.0\.1:1; hooks: fetch, http, https, fs; memory: on$/m)
+  assert.match(r.stderr, /^prioby: sdk 1\.3\.0 on, sending to http:\/\/127\.0\.0\.1:1; hooks: fetch, http, https, fs; memory: on$/m)
   assert.match(r.stderr, /prioby: writeraw: nothing sent to http:\/\/127\.0\.0\.1:1: connect ECONNREFUSED/)
   // PRIOBY_SERVER and fetch's errors as they are logged; PRIOBY_MEMORY=0
   assert.strictEqual(serverUrl(' parca:7070/ '), 'http://parca:7070')

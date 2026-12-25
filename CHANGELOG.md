@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.3.0 — 2026-12-25
 
 **One collector per host does the whole job, and the install is one file.** Upgrading from v1.2.1: [upgrade guide](docs/upgrade.md).
 
@@ -43,6 +43,11 @@
 - **Changed for scripts:** `--container` is the whole name or a regular expression for it (`shop` took `shop-worker` too). A time can be `60m` (ago) or `now`: `--a 60m/30m --b 30m/now`. Without `--fail-over` the report has a verdict too, and the exit code is 0. In the JSON and in `/api/compare`, `gate` replaces `noise`, `note` and `deltaPoints` ([api.md](docs/api.md)).
 - **GitHub Action:** a crash no longer gives the result `slower`; a job can compare several apps; the comment has the answer, with the tables folded under it; a function name cannot break a table or mention an account. When the comment cannot be written (a pull request from a fork), the step prints a warning and fails nothing. The job's error line names the function, or says why there is no answer.
 - **The page:** Compare shows an app that runs in several namespaces one namespace at a time, puts two builds that run side by side in order, compares the first half of a window against its second half, and with Live refreshes once a minute (it asked Parca every 10 s).
+- **The page: update if others can reach it.** Every earlier version has these two faults:
+  - One request for an address such as `//` ended the page's process, with no login needed. It is answered with `400` now.
+  - HTML in a label that Parca holds ran as a script on a function's page, in the reader's browser. All stored text is shown as text now, and the page sends a Content-Security-Policy, so that no script but its own runs and no other site can frame it.
+- **The page: a filter with several wildcards no longer holds it up for every reader.** `.*.*x` took 40 s over 2,000 function names, now 0.7 s; a pattern that needs more than 2 s is refused with a reason.
+- **The page: a function's page opens for apps with many containers.** From about 15 containers (pods) on it said only `HTTP 431`. Checked with 60.
 - **The page: the small charts and the peak times are right for short ranges.** For 5 and 15 minutes a steady load looked like a saw, and its "peak" was up to 1.6 times the average.
 - **The page and `compare.mjs`** read a profile in a third of the time (0.6 MB with 6,000 stacks: 63 ms → 18 ms, medians). Inlined functions that Parca could not name are no longer a row called `?`: their time stays with the function that called them.
 - **Python SDK: the function behind every async call.** A call that runs in a task (`gather`, `create_task`, `TaskGroup`, SQLAlchemy closing a session) shows the function that started the task and its callers, up to the endpoint; it showed no function of the app. So does a call that sync code hands to an event loop in another thread (`run_coroutine_threadsafe`, Django's `async_to_sync`). A cancelled or timed-out call shows the function that waited for it. SQLAlchemy 2 on asyncpg is timed; before, none of its queries were.
