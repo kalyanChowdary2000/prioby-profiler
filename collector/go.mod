@@ -12,7 +12,7 @@ require (
 	github.com/ianlancetaylor/demangle v0.0.0-20250628045327-2d64ad6b7ec5
 	github.com/zeebo/xxh3 v1.1.0
 	go.opentelemetry.io/ebpf-profiler v0.0.0-00010101000000-000000000000
-	golang.org/x/arch v0.32.0
+	golang.org/x/arch v0.34.0
 	golang.org/x/sys v0.49.0
 )
 
