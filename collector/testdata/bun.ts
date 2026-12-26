@@ -2,7 +2,7 @@
 import net from "node:net";
 type Took = Record<string, number>;
 const took: Took = {};
-const [http, tcp] = process.argv.slice(2).map(Number) as [number, number];
+const [http, tcp, tcp2] = process.argv.slice(2).map(Number) as [number, number, number];
 
 function hashOrder(until: number): number {
   let h = 7;
@@ -43,8 +43,11 @@ async function round(): Promise<void> {
 async function rounds(ms: number): Promise<void> {
   for (const end = performance.now() + ms; performance.now() < end; ) await round();
 }
-// A client's reader is often an async generator: here the first ones that go on after a reply.
+// A client's reader is often an async generator: here the first ones that go on after a reply. On a port of its own: calls whose
+// stack is not read go to the functions seen on their port lately, and a round is too short to forget this one.
 async function* balances(): AsyncGenerator<Buffer> {
+  const conn = net.connect({ port: tcp2, host: "127.0.0.1", noDelay: true });
+  conn.on("data", (d) => got(d));
   for (;;) {
     const reply = new Promise<Buffer>((ok) => (got = ok));
     conn.write("balance\n");

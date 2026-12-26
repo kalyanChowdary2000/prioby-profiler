@@ -197,6 +197,9 @@ func (b *bunNamer) hook(p *bunProc) {
 // guard lets go of the programs for a while when the hook runs too often.
 func (w *bunWaits) guard(now time.Time) {
 	var n []uint64
+	if now.Sub(w.at) < time.Second/2 { // the tick before came late: a few hits in no time are not a rate
+		return
+	}
 	if w.hits.Lookup(uint32(0), &n) != nil {
 		return
 	}

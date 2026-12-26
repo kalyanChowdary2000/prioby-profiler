@@ -17,6 +17,7 @@ import (
 	"unique"
 	"unsafe"
 
+	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/features"
 
 	"go.opentelemetry.io/ebpf-profiler/libpf"
@@ -41,20 +42,23 @@ func TestKernelBun(t *testing.T) {
 	go func() {
 		_ = http.Serve(hl, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { time.Sleep(20 * ms); fmt.Fprint(w, "12 left") }))
 	}()
-	tl, tp := listen()
-	go func() {
-		for c, err := tl.Accept(); err == nil; c, err = tl.Accept() {
-			go func() {
-				for in := bufio.NewReader(c); ; {
-					if _, err := in.ReadString('\n'); err != nil {
-						return
+	ledger := func() int {
+		l, port := listen()
+		go func() {
+			for c, err := l.Accept(); err == nil; c, err = l.Accept() {
+				go func() {
+					for in := bufio.NewReader(c); ; {
+						if _, err := in.ReadString('\n'); err != nil {
+							return
+						}
+						time.Sleep(10 * ms)
+						fmt.Fprint(c, "40")
 					}
-					time.Sleep(10 * ms)
-					fmt.Fprint(c, "40")
-				}
-			}()
-		}
-	}()
+				}()
+			}
+		}()
+		return port
+	}
 
 	bunNames.Store(nil)
 	r := newTraceReporter(0)
@@ -75,7 +79,7 @@ func TestKernelBun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cmd := exec.Command(bun, "testdata/bun.ts", fmt.Sprint(hp), fmt.Sprint(tp))
+	cmd := exec.Command(bun, "testdata/bun.ts", fmt.Sprint(hp), fmt.Sprint(ledger()), fmt.Sprint(ledger()))
 	cmd.Stderr = os.Stderr
 	in, _ := cmd.StdinPipe()
 	out, _ := cmd.StdoutPipe()
@@ -121,7 +125,7 @@ func TestKernelBun(t *testing.T) {
 	for range 10 { // until the collector knows the functions
 		fmt.Fprintln(in)
 		line()
-		if cpu, wait := flush(); cpu["priceCart:12"] > 0 && (!waits || wait["fetchStock:17"] > 0) {
+		if cpu, wait := flush(); cpu["priceCart:12"] > 0 && (!waits || wait["fetchStock:17"] > 0 && wait["askLedger:26"] > 0) {
 			break
 		}
 	}
@@ -148,6 +152,34 @@ func TestKernelBun(t *testing.T) {
 	for fn, got := range map[string]float64{"fetchStock": wait["fetchStock:17"], "askLedger": wait["askLedger:26"]} {
 		if want := took[fn]; got < want*0.85 || got > want*1.02 {
 			t.Errorf("%s waited for %.0f ms, measured %.0f", fn, want, got)
+		}
+	}
+}
+
+// The hook rests when it runs too often, and not because two ticks came at once.
+func TestKernelBunGuard(t *testing.T) {
+	needBPF(t)
+	hits, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.PerCPUArray, KeySize: 4, ValueSize: 8, MaxEntries: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hits.Close()
+	start := time.Now()
+	w := &bunWaits{hits: hits, at: start}
+	for _, x := range []struct {
+		after time.Duration
+		hits  uint64 // on each CPU, so far
+		rests bool
+	}{{time.Second, 10, false}, {time.Second + ms, 30, false}, {2 * time.Second, 50, false}, {3 * time.Second, 50 + 3*bunHitsMax, true}} {
+		n := make([]uint64, ebpf.MustPossibleCPU())
+		for i := range n {
+			n[i] = x.hits
+		}
+		if err := hits.Put(uint32(0), n); err != nil {
+			t.Fatal(err)
+		}
+		if w.guard(start.Add(x.after)); w.rest.IsZero() == x.rests {
+			t.Errorf("after %v with %d hits: rests until %v", x.after, x.hits, w.rest)
 		}
 	}
 }
