@@ -13,8 +13,10 @@ Security problems: do not open an issue. See [SECURITY.md](SECURITY.md).
 
 ## Build
 
+From the repo root:
+
 ```sh
-docker build -f collector/Dockerfile -t prioby .   # from the repo root
+docker build -f collector/Dockerfile -t prioby .
 ```
 
 Run what you built with the try-it stack: `docker compose -f deploy/compose.yml -f deploy/compose.build.yml --profile parca up -d --build`.
@@ -24,19 +26,22 @@ The build runs `go generate` (bpf2go compiles the eBPF C), `go test`, then `go b
 ## Check a change: one command
 
 ```sh
-sh scripts/check.sh               # everything (the collector build takes a few minutes the first time)
-sh scripts/check.sh sdks config   # only some parts: collector, sdks, config
+sh scripts/check.sh
 ```
+
+The collector's build takes a few minutes the first time. `sh scripts/check.sh sdks config` runs only some of the parts `collector`, `sdks` and `config`.
 
 It builds the collector image (with its tests) and the UI image, runs the five SDK self-checks, the UI server test (against a fake Parca) and the compare test, validates the Compose files, checks the syntax of the Node scripts and the relative links in the docs. CI (`.github/workflows/ci.yml`) runs the same script on every push and pull request, on amd64 and arm64.
 
 ## Run the end-to-end test
 
-One command installs the try-it stack, runs the demo shop in two builds and a Node.js app with the SDK, and checks 15 scenarios, from install to a Parca outage, against the apps' own timings (about 10 minutes, on a host that can run the collector). Run it when you change the collector, the UI, `compare.mjs` or the Compose files, and put its result file in your pull request.
+One command installs the try-it stack, runs the demo shop in two builds and a Node.js app with the SDK, and checks 17 scenarios, from install to a Parca outage, against the apps' own timings (about 7 minutes, on a host that can run the collector). Run it when you change the collector, the UI, `compare.mjs` or the Compose files, and put its result file in your pull request.
 
 ```sh
-node tests/e2e/run.mjs            # scenarios: tests/e2e/README.md
+node tests/e2e/run.mjs
 ```
+
+The scenarios: [tests/e2e/README.md](tests/e2e/README.md).
 
 ## Repository layout
 
@@ -58,12 +63,15 @@ node tests/e2e/run.mjs            # scenarios: tests/e2e/README.md
 `scripts/check.sh` proves the code builds. It does not prove the collector names the right functions. That is the job of the judge: it puts load on 8 test apps (one per language) and scores what Parca shows against each app's own `/stats`. Run it when you change a probe, the collector or an SDK.
 
 ```sh
-(cd lab && npm ci)                                             # judge dependencies
-docker compose -f lab/parca/docker-compose.yml up -d           # lab Parca server + stock agent
-docker compose -f lab/compose.yml up -d --build         # the collector, built from your checkout
-docker compose -f lab/tool-matrix/apps/go/compose.yml up -d go-plain   # each app you want to score
-cd lab/tool-matrix && node fw-judge.mjs --targets go-plain     # usage line at the top of fw-judge.mjs
+(cd lab && npm ci)
+docker compose -f lab/parca/docker-compose.yml up -d
+docker compose -f lab/compose.yml up -d --build
+docker compose -f lab/tool-matrix/docker-compose.yml up -d
+docker compose -f lab/tool-matrix/apps/go/compose.yml up -d go-plain
+cd lab/tool-matrix && node fw-judge.mjs --targets go-plain
 ```
+
+They install what the judge needs, start the lab's Parca server and the stock agent (which takes the CPU samples: the judge scores its names of the CPU, and the collector's of the waits), build and start the collector from your checkout, start the database and the service that the apps call, start the app to score (one such line for each), and run the judge (its usage is at the top of `fw-judge.mjs`).
 
 Compare the new `results/fw-*.json` with the last one. Put the run file and what changed in your pull request.
 
@@ -72,7 +80,7 @@ Compare the new `results/fw-*.json` with the last one. Put the run file and what
 - **Measured numbers only.** Every number in code comments, docs or the pull request comes from a run you made, with the run file or command. Do not quote overhead or accuracy figures from other projects.
 - **Check before you claim.** Every path, flag and API you write about must exist in the code. If something does not exist yet, say so.
 - **eBPF C stays GPL-2.0.** Every file in `collector/bpf/` starts with `// SPDX-License-Identifier: GPL-2.0` and declares a GPL-compatible license string (the kernel requires it). Do not copy eBPF C from Parca or the OpenTelemetry profiler: write our own, or use the profiler as a Go dependency.
-- **Patches to the vendored profiler** (`third_party/opentelemetry-ebpf-profiler`) go in as separate commits and keep its licenses. Say in the pull request that you touched it.
+- **Patches to the vendored profiler** (`third_party/opentelemetry-ebpf-profiler`) go in as separate commits and keep its licenses. Say in the pull request that you touched it. A change to its kernel code needs both objects rebuilt and in the same commit ([how](GPL-SOURCE.md)).
 - **Licenses.** Everything else is Apache-2.0 ([LICENSE](LICENSE)). If you add a Go dependency, run `scripts/third-party.sh` to regenerate `licenses/`. Keep the SDKs free of new dependencies (today only the .NET SDK has three, all MIT: two from Microsoft and Lib.Harmony); open an issue first if you need one.
 - **One change per pull request**, with the reason in the description. `main` takes changes only through a pull request that the maintainer has approved; a new commit after the approval needs a new approval.
 - **Changelog.** A change users will notice gets a line in [CHANGELOG.md](CHANGELOG.md) under the next version.
@@ -83,6 +91,6 @@ Compare the new `results/fw-*.json` with the last one. Put the run file and what
 2. Rename the CHANGELOG.md section to `## vX.Y.Z — YYYY-MM-DD` (today's date).
 3. Commit, then push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 
-`.github/workflows/release.yml` first checks that every pin is the tag and the section is dated (it fails otherwise, and publishes nothing), then builds and pushes the collector and UI images for amd64 and arm64 to ghcr.io, signs them, publishes the SDKs and creates the GitHub release from that CHANGELOG section, with the install files, the Helm chart, the collector binaries and SHA256SUMS attached. A tag with a `-` (`v1.2.0-rc1`) is a pre-release: `:latest` does not move. An SDK version already on a registry fails its job (re-runs skip it). Every push to `main` also publishes the Node/Bun SDK to npm as `X.Y.(Z+1)-main.<run>` under the `next` tag. Owner steps for registries and GitHub settings: [release-readiness.md](docs/project/release-readiness.md#owner-steps).
+`.github/workflows/release.yml` first checks that every pin is the tag and the section is dated (it fails otherwise, and publishes nothing), then builds and pushes the collector and UI images for amd64 and arm64 to ghcr.io, signs them, and creates the GitHub release from that CHANGELOG section, with the install files, the Helm chart, the collector binaries, the license texts and the signed SHA256SUMS attached. Then it publishes the SDKs: the Node/Bun one to npm, the others to the registries that the repository variable `SDK_REGISTRIES` names (any of `pypi rubygems nuget maven`; the rest is skipped). `:latest` is the highest version: a tag with a `-` (`v1.2.0-rc1`), which makes a pre-release, and a fix for an older version do not move it; on npm the first gets the tag `next`, the second one like `latest-1.2`. A tag that is released already is refused. An SDK version already on a registry fails its job (re-runs skip it). Every push to `main` also publishes the Node/Bun SDK to npm as `X.Y.(Z+1)-main.<run>` under the `next` tag. Owner steps for registries and GitHub settings: [release-readiness.md](docs/project/release-readiness.md#owner-steps).
 
 By contributing you agree that your contribution is licensed under the license of the files you change, and you follow the [Code of Conduct](CODE_OF_CONDUCT.md).

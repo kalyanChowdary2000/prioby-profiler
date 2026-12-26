@@ -76,9 +76,9 @@ Paths: S = parca/, A = parca-agent/, P = opentelemetry-ebpf-profiler/.
   - The return value is read as `int`, so -EAGAIN is not a reply.
   - `tcp_close` closes the round and deletes the socket.
 - **Maps and limits:**
-  - `rounds`: LRU hash, socket pointer → round, 65,536 entries. An evicted round is lost, never wrong.
+  - `rounds`: LRU hash, socket pointer → round, 65,536 entries (below 8 CPUs 8,192 per CPU). An evicted round is lost, never wrong.
   - `rsk`: LRU, thread → socket, 16,384 entries.
-  - Ring buffer: 4 MiB. When it is full, the round is lost and shows in the "unjoined" counter.
+  - Ring buffer: 4 MiB (2 MiB up to 6 CPUs). When it is full, the round is lost and shows in the "unjoined" counter.
 - **Client sockets only:** a socket whose local port is a listening port in its network namespace is a server's and is skipped. The `listeners` map (netns inode, port) is filled from `/proc/<pid>/net/tcp` and `tcp6`, one pid per namespace, at start and every 10 s; a kprobe on `inet_csk_listen_start` adds new listeners at once. Before 2026-12-17 the test was "local port in the ephemeral range", which timed gRPC servers on 50051 as clients. Shortcut: a closed listener stays in the map until LRU eviction.
 - **HTTP/2:** the first send on a connection, and the first send after a reply, is checked for the client preface or HTTP/2 frame headers (RFC 9113 §4.1 rules: length, reserved bit, stream id per type). Such a connection is marked and never timed. Go gRPC clients are timed per call instead (`grpc.go`, see "Online Boutique (2026-12-17)").
 - **Stack:** at the start of each round, the probe writes the round ID into `ext_probe_value` and tail-calls the trampoline. The profiler unwinds the **send-side** stack and names the runtime frames (Java, .NET, Python, Node, Ruby, Go from gopclntab). Native frames (Rust) go to the server as address + GNU build ID.

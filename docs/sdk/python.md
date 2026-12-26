@@ -15,7 +15,7 @@ ENV PRIOBY_SDK_ENABLED=1 PRIOBY_SERVER=http://parca:7070 PRIOBY_SERVICE=shop
 CMD ["prioby-run", "uvicorn", "main:app", "--host", "0.0.0.0", "--workers", "4"]
 ```
 
-1. `prioby-sdk` is the folder `sdk/python` of this repository. Copy it next to your Dockerfile: `cp -r prioby-profiler/sdk/python prioby-sdk`. The package is not on PyPI yet, so `pip install prioby` does not find it.
+1. `prioby-sdk` is the folder `sdk/python` of this repository. Copy it next to your Dockerfile: `mkdir -p prioby-sdk && cp -R prioby-profiler/sdk/python/. prioby-sdk`. The package is not on PyPI yet, so `pip install prioby` does not find it.
 2. `prioby-run` goes in front of the start command that you have. The command itself stays as it is.
 3. `PRIOBY_SERVER` is the address of your Parca server as the app's container reaches it: [which one](README.md#reaching-the-parca-server). `PRIOBY_SERVICE` is your own name for the app.
 
@@ -60,6 +60,11 @@ The app runs on, whatever happens to the SDK. One line in its log, starting with
 | `… WRONG_VERSION_NUMBER … (does this port speak https?)` | `https://` in `PRIOBY_SERVER`, and a server that speaks `http://` |
 | `… has no …: not timed`, or `… not hooked, its calls are not timed: …` | The SDK does not know this version of the library. The rest is timed |
 
+The SDK sends from a thread of its own, and a process that has a thread forks under two rules:
+
+- **Tests that turn warnings into errors** (`python -W error`, pytest's `filterwarnings = error`): Python 3.12 and newer warn at such a fork, so `os.fork()` raises there. Leave `PRIOBY_SDK_ENABLED` unset for these runs.
+- **On a Mac,** macOS kills a forked process that asks the system for something, for its proxies for example, as `httpx` does. Start gunicorn or a job queue with `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES` there. Linux has no such rule.
+
 ## What it times
 
 | Library | What | `operation` | Tested versions |
@@ -91,9 +96,10 @@ The app runs on, whatever happens to the SDK. One line in its log, starting with
 - **The time** runs from the call until your function can go on. While a calculation blocks the event loop, no function can go on, so all waits of that moment get longer. The CPU view shows the function that blocks.
 - **`pool wait`:** all connections of the pool were in use. Make the pool larger, or give connections back sooner.
 - **Calls and time of an operation are exact.** Their split between functions is exact up to 100 calls a second in a process. Above that the SDK takes about 100 stacks a second and shares out the rest, so the split is an estimate, and closer for a longer time range. In a simulation with 1,000 calls a second, a function with 4% of the time was within 35% of its true time for a range of 10 seconds, 14% for a minute and 6% for 5 minutes (9 of 10 ranges).
+- **asyncpg's pool** sends a statement of its own (`SELECT`) each time a connection comes back to it, so a function that calls `pool.fetch` once shows two calls. Per operation they are apart.
 - **Slow calls count for themselves.** They are the likeliest to get a stack: 6 calls of 0.4 s among 3,000 fast ones a second showed as 6 calls and 2.4 s in 10 of 10 runs.
 - **`[not unwound]`** is the time of calls that no stack stands for, and of calls that the app threw away while they waited.
-- **What is sent when:** every 10 seconds, and at exit the rest (2 seconds at most). A process that is ended by a signal which it does not handle loses its last 10 seconds: a script that `docker stop` ends, or an idle Celery child when its worker stops.
+- **What is sent when:** every 10 seconds, and at exit the rest (2 seconds at most). Once a server has let 2 seconds pass without an answer, a process and those forked from it end without sending their last calls until it answers again, which they notice within about a second: a queue that forks a process for each job (RQ, Celery with `--max-tasks-per-child=1`) is held up once, not with every job, and so is gunicorn when `--max-requests` replaces its workers. Processes that are started anew for each job (`multiprocessing` with `spawn`, cron) do not know of each other: each waits its 2 seconds. A process that is ended by a signal which it does not handle loses its last 10 seconds: a script that `docker stop` ends, or an idle Celery child when its worker stops.
 
 ## Count calls of your functions
 
@@ -147,7 +153,7 @@ Measured with Python 3.12 and 3.14 on a Mac (Apple M5 Pro), as CPU time:
 ## Self-check
 
 ```sh
-cd sdk/python && python -m prioby   # prints "self-check ok"
+cd sdk/python && python -m prioby
 ```
 
-It needs no packages and no network. It checks the labels and the encoder, then starts small apps with stand-ins for all libraries above and a stand-in for Parca: every call must arrive once, under the function that made it, from forked and spawned processes too, and the app must run to its end when the server is wrong, slow or not there.
+It prints `self-check ok`, and needs no packages and no network. It checks the labels and the encoder, then starts small apps with stand-ins for all libraries above and a stand-in for Parca: every call must arrive once, under the function that made it, from forked and spawned processes too, and the app must run to its end when the server is wrong, slow or not there.

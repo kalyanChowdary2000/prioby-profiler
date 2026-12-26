@@ -42,7 +42,7 @@ flowchart LR
     parca --> ci
 ```
 
-One collector per host reads the kernel and sends to one Parca server, which the Prioby page and the CI gate read. An app that loads the optional SDK sends its own data straight to Parca. [How it works](docs/overview.md#how-it-works).
+The collector uses eBPF: small programs that the Linux kernel checks first and then runs at each wait of an app. [How it works](docs/overview.md#how-it-works).
 
 What you get:
 
@@ -51,11 +51,11 @@ What you get:
 - **Before vs after a deploy.** Two builds side by side per function, with a pass/fail gate you can run in CI.
 - **Host health.** Each collector's status, and whether it kept up.
 
-**How exact it is.** Every call is counted and timed, so an app's totals are exact. In our end-to-end test the demo shop times itself: 30.7 ms per database query by its own clock, 30.4 ms in Prioby, and all 674 of its disk flushes counted. The function of a call comes from its stack, and of calls that look alike only some stacks are read: when two functions send the same query, the split between them is an estimate ([understanding the numbers](docs/numbers.md)).
+**How exact it is.** Every call is counted and timed, so an app's totals are exact. In our [end-to-end test of this release](tests/e2e/README.md) the demo shop times itself: 30.7 ms per database query by its own clock, 30.4 ms in Prioby, and all 787 of its disk flushes counted. The function of a call comes from its stack, and of calls that look alike only some stacks are read: when two functions send the same query, the split between them is an estimate ([understanding the numbers](docs/numbers.md)).
 
-**Languages.** Go, Java, .NET, Python, Ruby and Rust work without an SDK. Where a function goes on before the reply comes (Node.js, Bun, Python's asyncio, Java's async HTTP client), a small [optional SDK](#optional-sdks-for-async-calls-and-memory) names it. C and C++ programs are named from their symbols, but our lab has no test app for them. [What you get per language](docs/support.md#what-you-get-per-language).
+**Languages.** Go, Java, .NET, Python, Ruby and Rust work without an SDK. Where a function goes on before the reply comes (Node.js, Bun, Python's asyncio, Java's async HTTP client), a small [optional SDK](#optional-sdks-for-async-calls-and-memory) names it. PHP and Perl scripts are named too, and C and C++ programs from their symbols; we tried those with small programs, not in our lab. [What you get per language](docs/support.md#what-you-get-per-language).
 
-**What it does not time from outside.** HTTP/2, WebSocket and message queues (AMQP, NATS, MQTT) carry many calls at once on one connection. Prioby lists those connections instead of showing wrong times. Go's gRPC and HTTP/2 calls are timed inside the program without a change to it (kernel 6.6 or newer), those of other languages by the SDK where it hooks the client library.
+**What it does not time from outside.** HTTP/2, WebSocket and message queues (AMQP, NATS, MQTT) carry many calls at once on one connection, and so does a Redis, Cassandra or Kafka client that the whole app shares (Lettuce, ioredis) once its calls overlap. Prioby lists those connections instead of showing wrong times. A WebSocket inside TLS (`wss://`) cannot be told from a slow reply and shows as long calls. Go's gRPC and HTTP/2 calls are timed inside the program without a change to it (kernel 6.6 or newer), those of other languages by the SDK where it hooks the client library.
 
 <table>
 <tr>
@@ -74,18 +74,18 @@ A Linux server with Docker is enough for a first try. Everything is public: the 
 
 | Item | What is needed |
 | --- | --- |
-| Kernel | Linux 5.10 or newer with BTF (`ls /sys/kernel/btf/vmlinux` lists a file), x86_64 or arm64. A Mac with Docker Desktop works for the demo |
-| Where it runs | Docker with Compose; Kubernetes (manifests or a Helm chart, tested in kind, not yet on a production cluster); or a single binary with systemd |
+| Kernel | Linux 5.10 or newer, built with BTF like most distributions since 2021 (`ls /sys/kernel/btf/vmlinux` lists a file), x86_64 or arm64. Debian, and Ubuntu with a kernel from before February 2026, need [one setting](docs/install.md#before-you-start) first. A Mac with Docker Desktop works for the demo |
+| Where it runs | Docker Engine 25 or newer with Compose (`docker version` shows yours); Kubernetes (manifests or a Helm chart, tested in small clusters, not yet in a managed one such as EKS); or a single binary with systemd |
 | Parca | The open-source server that stores the profiles. The Compose file starts one for you, or Prioby sends to one you already run (tested: v0.30.1) |
-| Privileges | Seven Linux capabilities (BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE, DAC_READ_SEARCH) and the host's process and cgroup view, without an AppArmor profile. No `--privileged` |
+| Privileges | Seven Linux capabilities (BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE, DAC_READ_SEARCH), a view of all processes on the host, and no AppArmor profile. No `--privileged` |
 | Network | The collector reaches the Parca server on port 7070. The Prioby page listens on port 7171 |
-| Resources per host | About 4% of one CPU core and 75 MiB of memory for the collector and 5% of a core inside the kernel, measured with four busy apps. The Parca server beside it: 2% of a core and up to about 1 GiB of memory |
+| Resources per host | About 4% of one CPU core and 130 MiB of memory (74 MiB for the process, the rest for its tables in the kernel), measured with four busy apps on a host with 6 CPUs; more CPUs take more of both. v1.3.0, which costs the same, took 9% of a core when the computer had other work too. The Parca server beside it: 1 to 2% of a core; leave it a few GiB of memory ([why](docs/install.md#parcas-memory-and-retention)) |
 
 To check a host before you start, run `prioby -check` (the command is under Option 1): it prints one line per requirement (`ok`, `warn` or `FAIL`).
 
 ## Install
 
-Pick the option that matches where your apps run. Each takes about 5 minutes and pulls published images; nothing is built. One collector per host does the whole job: CPU, database, network and disk, for every app on the host.
+Pick the option that matches where your apps run. Docker takes about 5 minutes, Kubernetes about 15. Nothing is built: all images are published. One collector per host does the whole job: CPU, database, network and disk, for every app on the host.
 
 ### Option 1: one server with Docker (start here)
 
@@ -94,7 +94,7 @@ This starts the Prioby collector, the Prioby page and a Parca server on the same
 ```sh
 mkdir prioby && cd prioby
 curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.0/compose.yml
-echo COMPOSE_PROFILES=parca > .env     # with a Parca server on this machine
+echo COMPOSE_PROFILES=parca > .env
 docker compose up -d
 ```
 
@@ -110,7 +110,7 @@ Settings are lines in the file `.env` beside `compose.yml`, such as `PRIOBY_LOCK
 
 ### Option 2: several servers, one Parca
 
-Run Option 1 on one server to hold Parca, and open its Parca to the others: add `PARCA_BIND=<its private address>` to its `.env` and run `docker compose up -d` again. Parca has no login of its own, so allow port 7070 only from your servers ([protect Parca](https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/docs/install.md#protect-parca)).
+Run Option 1 on one server to hold Parca, and open its Parca to the others: add `PARCA_BIND=<its private address>` to its `.env` and run `docker compose up -d` again (this starts Parca anew: what it held in memory is gone). Parca has no login of its own, so allow port 7070 only from your servers ([protect Parca](https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/docs/install.md#protect-parca)).
 
 On every other server, use the same file with the address of that Parca:
 
@@ -125,7 +125,7 @@ Each server shows under its own host name.
 
 ### Option 3: you already run Parca
 
-Use the second block of Option 2 with your Parca server's address. If a Parca agent runs on the host, keep it: the collector leaves the CPU samples to it while it runs, so nothing is counted twice. Give the agent [these labels](https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/docs/existing-parca.md), so that an app's CPU and waits join up.
+Use the block of Option 2 with your Parca server's address. If a Parca agent runs on the host, keep it: the collector leaves the CPU samples to it while it runs, so nothing is counted twice. Give the agent [these labels](https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/docs/existing-parca.md), so that an app's CPU and waits join up.
 
 ### Option 4: Kubernetes
 
@@ -135,10 +135,11 @@ Install the Parca server as Parca documents it, then Prioby from the release fil
 kubectl apply -f https://github.com/parca-dev/parca/releases/download/v0.30.1/kubernetes-manifest.yaml
 R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.0
 kubectl apply -f $R/prioby.yaml -f $R/ui.yaml
+kubectl -n parca rollout status deploy/prioby-ui
 kubectl -n parca port-forward svc/prioby-ui 7171
 ```
 
-If the first command says `namespaces "parca" not found`, run it again. With Helm, `helm install prioby $R/prioby-1.3.0.tgz -n parca` replaces the two `prioby.yaml` and `ui.yaml` files. Kubernetes has been tested in kind, not yet on a production cluster: please tell us how it goes.
+The last command keeps running: open **http://localhost:7171**. If the first command says `namespaces "parca" not found`, run it again. With Helm, `helm install prioby $R/prioby-1.3.0.tgz -n parca` replaces the two `prioby.yaml` and `ui.yaml` files. Kubernetes has been tested in small clusters, [not yet in a managed one](docs/kubernetes.md#status): please tell us how it goes.
 
 ### Option 5: no Docker (systemd)
 
@@ -161,13 +162,24 @@ Full guides: [install](https://github.com/kalyanChowdary2000/prioby-profiler/blo
 
 ## Your first hour: where to look
 
-Within a few minutes of real traffic, the Prioby page answers "where does my app spend its time?" per function. Use your normal traffic, or a load test you already have.
+Within a few minutes of real traffic, the Prioby page answers "where does my app spend its time?" per function. Use your normal traffic, or a load test you already have. The time range is at the top right of the page.
 
-1. **Apps page.** Every container on the host, one row each, and every service outside containers under its systemd name (`shop.service`): CPU, network calls per second and time per call, disk flushes and total time waiting. Sort by **Waiting** to find the app that spends the most time waiting on others.
-2. **Open that app.** The top line names the function of your own code that waited longest. The **Functions** table lists each function with its CPU, its network waits and its disk flushes, each as calls × time per call. **Peak times** shows when each was highest.
-3. **Click a function.** Its panel splits its time into CPU, database and services (by destination port, so Postgres :5432 and a service on :8080 are separate) and disk. **Its steps** lists what it called, with time per call; click a step to go down, **Called by** to go up.
-4. **Open its flame graph** to see every call path of that kind of wait at once.
-5. **Health.** For each host: when its last CPU samples and its last waits arrived, and whether the collector kept up. Green means you can trust the numbers.
+### You know which page or endpoint is slow
+
+1. Turn on the list of endpoints: put the line `PRIOBY_IN=true` into `.env` and run `docker compose up -d` (Kubernetes and systemd: [the flag `-in`](docs/install.md#flags)). It is off by default because it adds a little work to every request.
+2. Open the app that answers the request. After a minute of traffic, **Requests to this app** lists each route (`POST /checkout`) with its requests, its average time, p95 and p99, and its share of 5xx answers.
+3. Under **Functions**, type the name of the function that handles that route into the filter box, press Enter, and click it (not sure of its name? Search your code for the route). Its panel shows where its time went and **Its steps**: each function it called, with the time per call. The step with the biggest share is the one to look at; click it to go deeper.
+4. The time goes to another service? **open ↗** beside a function opens its own page, which names each destination by its port: Postgres :5432, a service on :8080. If that service is yours, open its app and start again there.
+
+If you know the function already, start at step 3: that needs no setting. The list of endpoints covers plain HTTP/1.x, also behind a proxy that ends HTTPS, but not HTTP/2 or gRPC. In Node.js, Bun and Python's asyncio, the function behind a wait needs the [SDK](#optional-sdks-for-async-calls-and-memory).
+
+### You do not know yet where the time goes
+
+1. The Apps page has every container on the host, one row each, with its CPU, network calls, disk flushes and time waiting. Sort by **Waiting** to find the app that spends the most time waiting on others. Services outside containers (`shop.service`) are there too; on a host that also runs containers, tick **Show services of the host** to see them.
+2. Open that app. The line at the top names the **Biggest wait in your code**. **Functions** lists each function with its CPU, its network waits and its disk flushes, each as calls × time per call. **Peak times** shows when each was highest.
+3. Click a function to see where its time went. A click on one of **Its steps** goes down to what it called; **Called by** goes up.
+4. **Flame graphs**, at the bottom of the app page, show every call path, one graph for each kind of wait.
+5. **Health** says for each host when its last CPU samples and its last waits arrived, and whether the collector kept up. Green means you can trust the numbers.
 
 Questions teams usually answer in the first hour:
 
@@ -178,11 +190,11 @@ Questions teams usually answer in the first hour:
 
 Want a known answer first? The demo shop has four functions that are slow on purpose. With a copy of the repository: `docker compose -f deploy/demo/compose.yml up -d --build`, then look for `demo-shop` on the Apps page (`main.listProducts` waits about 30 ms per call on the database).
 
-How far back you can look depends on your Parca server: [its memory and retention](docs/install.md#parcas-memory-and-retention).
+How far back you can look depends on the Parca server. The one that the install starts keeps everything in memory: a day or two of data, then it drops all of it at once and starts again, and a restart or `docker compose down` loses it too. To keep more, [store it on a volume](docs/install.md#parcas-memory-and-retention).
 
 ## Optional: SDKs for async calls and memory
 
-Start without an SDK. Add one only when an app's waits show on the Apps page but no function is named: typically Node.js, Bun and Python's asyncio, where a function starts a database call and returns before the reply comes. It also times gRPC calls in Node.js and Python, and adds memory per function (Bun: the heap total only).
+Start without an SDK. Add one only when an app's waits show on the Apps page but no function is named: typically Node.js, Bun and Python's asyncio, where a function starts a database call and returns before the reply comes. It also times gRPC calls in Node.js and Python, names the functions behind the CPU time of Bun's JavaScript, which the collector counts only for the app as a whole, and adds memory per function (Bun: the heap total only).
 
 An SDK is one file or package loaded when the app starts; your code does not change. It is off unless `PRIOBY_SDK_ENABLED=1`, and it sends straight to the same Parca server. The Node.js and Bun SDK is on npm; the others are not on their registries yet: take them from the repository.
 
@@ -197,27 +209,30 @@ An SDK is one file or package loaded when the app starts; your code does not cha
 
 Set these next to it:
 
-```sh
+```ini
 PRIOBY_SDK_ENABLED=1
-PRIOBY_SERVER=http://<parca-host>:7070   # must be reachable from the app
-PRIOBY_SERVICE=checkout                  # how the app is named on the page
-PRIOBY_VERSION=1.4.2                     # the build, to compare before and after
+PRIOBY_SERVER=http://<parca-host>:7070
+PRIOBY_SERVICE=checkout
+PRIOBY_VERSION=1.4.2
 ```
 
-At start the app prints one line, for example `prioby: sdk 1.3.0 on, sending to http://parca:7070; hooks: pg, fetch, http`. No line means it did not load. If anything fails, the SDK switches itself off and the app runs on unchanged.
+The app must be able to reach `PRIOBY_SERVER`: with the Parca of Option 1, an app in a container joins the Docker network `prioby_default` and uses `http://parca:7070` ([which address](docs/sdk/README.md#reaching-the-parca-server)). `PRIOBY_SERVICE` is your name for the app, `PRIOBY_VERSION` its build, to compare before and after. At start the app prints one line, for example `prioby: sdk 1.3.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on`. No line means it did not load. If anything fails, the SDK switches itself off and the app runs on unchanged.
 
 A timed call costs the app about 0.1 to 3 µs of CPU, depending on the language. Memory costs more in Python, Ruby and .NET, so it is off there unless `PRIOBY_MEMORY=1`. Steps, settings and measured cost per language: [SDK guide](docs/sdk/README.md).
 
 ## Before vs after a deploy
 
-The value grows with your second deploy: Prioby tells you which function a new build made slower, per call, before your users notice.
+The value grows with your second deploy: Prioby compares two builds and names the functions that got slower. It is built to raise few false alarms, so it finds most big changes (a query that takes five times as long, an N+1 query) and lets most small ones pass: [what it finds, and with how much traffic](docs/compare.md#how-much-traffic-it-needs).
 
 1. **Label your builds.** Set `org.opencontainers.image.version` on the app's container (in the image, or `docker run --label org.opencontainers.image.version=1.4.2`); on Kubernetes, `app.kubernetes.io/version` on the pod.
 2. **Compare on the page.** Open the app and click **Compare builds**. The answer is one line: "2.0 is slower than 1.0", with the functions that got more than 25% slower for the same work and what to look at next, or "2.0 is not slower than 1.0", or that it cannot tell, and why. No version label? Compare two time ranges instead, such as the hour before and the hour after the deploy.
+
+   Give each build ten minutes of traffic or more, and compare on the same day: the Parca server of the install does not hold last week's build unless you [store its data on a volume](docs/install.md#parcas-memory-and-retention).
 3. **Gate it in CI.** The same check runs as a script (Node 20.3 or newer, nothing to install) and fails the job when a function got slower:
 
 ```sh
-node tools/compare/compare.mjs --parca http://<parca-host>:7070 --container shop \
+curl -fsSLO https://raw.githubusercontent.com/kalyanChowdary2000/prioby-profiler/main/tools/compare/compare.mjs
+node compare.mjs --parca http://<parca-host>:7070 --container shop \
   --a version=1.4.1 --b version=1.4.2 --since 2h --fail-over 25
 ```
 
@@ -225,11 +240,11 @@ It exits 0 when nothing got slower, 1 when a function did, and 2 when it could n
 
 ## Cost, safety and privacy
 
-**Cost.** On a host with four busy apps, Prioby used 9% of one CPU core in all: 4% in the collector and 5% in the kernel. The apps, each held to 0.75 CPU, served 0 to 5% fewer requests: Java 0%, Go 1%, Node.js 3%, Python 5%. The version before, with its Parca agent, used 52% of a core there, and the apps served 5 to 20% fewer. How it was measured, and what to expect on your host: [overhead](docs/numbers.md#overhead). The collector times every wait in the kernel but reads the stack of only a few of them, about 2 a second on each CPU for each kind, so a busier app does not make it much more expensive. The probes that cost more (locks, file reads and writes, CPU queue) are off by default; with all of them on, the same apps served 6 to 20% fewer requests.
+**Cost.** On a host with 6 CPUs and four busy apps, Prioby used about 3.5% of one CPU core in all: 2.3% in the collector and 1.2% in the kernel. The apps, each held to 0.75 CPU, served at most 1% fewer requests, less than they vary by themselves. On the same computer with other work beside it, the same test took 9% of one core with v1.3.0, which costs the same, and the apps served 0 to 5% fewer requests. The last version that needed a Parca agent (v1.2.1) used 20% and 52%. How it was measured, and what to expect on your host: [overhead](docs/numbers.md#overhead). The collector times every wait in the kernel but reads the stack of only a few of them, about 2 a second on each CPU for each kind, so a busier app does not make it much more expensive. The probes that cost more (locks, file reads and writes, CPU queue) are off by default; with six of them on, Prioby used 11% of one core and the apps served 0 to 3% fewer requests (v1.3.0 with other work on the computer: 31%, and 6 to 20% fewer).
 
 **What it can access.** The collector runs without `--privileged`, with seven named capabilities, every other one dropped, and a read-only file system; [SECURITY.md](SECURITY.md) says what each is for. It sees every process on the host. It reads the Docker socket read-only for container names; remove that mount and containers show under the first 12 digits of their ID.
 
-**What leaves the host.** Profiles only, and only to your Parca server: function names, file paths and line numbers, process and container names (on Kubernetes also the pod's labels), destination ports (not addresses) and wait times. No SQL text, parameters, URLs, headers or request bodies: to tell requests apart, the kernel probe looks at the first bytes of each one, and only a number made from them leaves the kernel. The optional SDKs add the kind of statement (`SELECT orders`). Nothing is sent to us or to any third party.
+**What leaves the host.** Profiles only, and only to your Parca server: function names, file paths and line numbers, process and container names (on Kubernetes also the pod's labels), destination ports (not addresses) and wait times. No SQL text, parameters, URLs, headers or request bodies: to tell requests apart, the kernel probe looks at the first bytes of each one, and only a number made from them leaves the kernel. With the list of endpoints on (`PRIOBY_IN=true`), the method and path of incoming requests are sent too, without the query string and with numbers and long IDs replaced (`GET /orders/:id`); a name in a path (`/users/anna`) is sent as it is. The optional SDKs add the kind of statement (`SELECT orders`). Nothing is sent to us or to any third party.
 
 **Keep two ports private.** Parca has no login: anyone who reaches port 7070 can read and write profiles. The Prioby page has no login unless you set `UI_USER` and `UI_PASSWORD`. The Docker install binds both to 127.0.0.1; on a shared network, use a firewall, or the token-checking proxy of the [install guide](docs/install.md#protect-parca).
 
@@ -237,17 +252,16 @@ It exits 0 when nothing got slower, 1 when a function did, and 2 when it could n
 
 | What you see | What to do |
 | --- | --- |
-| `prioby` is not `healthy` | `docker compose logs prioby`: a line starting with `FAIL` names what the host is missing (old kernel, no BTF, a missing capability) |
+| `prioby` is not `healthy` | `docker compose logs prioby`: a line starting with `FAIL` names what the host is missing (old kernel, no BTF, a missing capability, the [setting that Debian needs](docs/install.md#before-you-start)) |
 | An app is listed but its waits are empty | Send it some traffic: waits appear only once it makes network calls or disk flushes, about 10 s later |
 | Calls to one service are missing | HTTP/2 (gRPC), WebSocket and message queues are not timed from outside. **Health** lists such connections, with the program, the port and the reason |
 | Waits are under library functions, not yours | The app makes the call from a background thread or async code (Node.js, async Rust, Java's Netty). Add the SDK for Node.js, Bun, Python, Ruby or Java |
 | Functions show as a file in brackets (`[shop]`) | That C, C++ or Rust program was stripped of its symbols. Ship it with its symbol table |
-| You run a Parca agent of your own | The collector leaves the CPU to it, so nothing is counted twice: its log says `CPU samples: left to the stock parca-agent that runs on this host (-cpu auto)`. Stop the agent, and the collector takes the samples within a minute |
 | Compare shows only one build | Your builds need a version label (see "Before vs after a deploy"), or compare two time ranges |
 
 More cases: [troubleshooting](https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/docs/troubleshooting.md).
 
-**Remove it.** Docker: `docker compose down` in the folder you installed from. Kubernetes: `kubectl delete -f $R/ui.yaml -f $R/prioby.yaml` (or `helm uninstall prioby -n parca`). systemd: `sudo systemctl disable --now prioby`. Nothing is left in your apps, because nothing was added to them.
+**Remove it.** Docker: `docker compose down` in the folder you installed from. Kubernetes: `kubectl delete -f $R/ui.yaml -f $R/prioby.yaml` after the line `R=…` of Option 4 (or `helm uninstall prioby -n parca`). systemd: `sudo systemctl disable --now prioby`. Nothing is left in your apps, because nothing was added to them.
 
 **Tell us what you found.** Open an issue on [GitHub](https://github.com/kalyanChowdary2000/prioby-profiler/issues) with:
 

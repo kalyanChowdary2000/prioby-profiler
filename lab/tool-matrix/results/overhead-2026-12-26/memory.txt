@@ -1,0 +1,15 @@
+== v130: ghcr.io/kalyanchowdary2000/prioby:v1.2.1
+prioby-prioby-1 166MiB / 7.728GiB
+   prioby-prioby-1: current 170, process 78, kernel 89, file cache 0+4 MiB
+4
+== new: ghcr.io/kalyanchowdary2000/prioby:v1.2.1
+prioby-prioby-1 128.2MiB / 7.728GiB
+   prioby-prioby-1: current 143, process 74, kernel 54, file cache 0+15 MiB
+4
+== old: ghcr.io/kalyanchowdary2000/prioby:v1.2.1
+prioby-parca-agent-1 258.3MiB / 7.728GiB
+prioby-prioby-1 180.4MiB / 7.728GiB
+   prioby-parca-agent-1: current 384, process 194, kernel 64, file cache 0+126 MiB
+   prioby-prioby-1: current 180, process 78, kernel 79, file cache 23+0 MiB
+4
+done

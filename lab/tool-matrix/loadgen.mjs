@@ -1,7 +1,7 @@
 // Runs inside the toolmatrix network (the judged apps publish no ports). Prints one JSON line with the run window,
 // per-endpoint call counts and the app's own /stats (the answer key).
-// usage: node loadgen.mjs <baseUrl> <seconds> <concurrency> '<json [[method, path, weight], ...]>'
-const [base, seconds, concurrency, endpointsJson] = process.argv.slice(2)
+// usage: node loadgen.mjs <baseUrl> <seconds> <concurrency> '<json [[method, path, weight], ...]>' [ms after which a request is given up, as an error]
+const [base, seconds, concurrency, endpointsJson, limit = 10_000] = process.argv.slice(2)
 const endpoints = JSON.parse(endpointsJson)
 const total = endpoints.reduce((t, e) => t + e[2], 0)
 const pick = () => { let r = Math.random() * total; return endpoints.find((e) => (r -= e[2]) < 0) ?? endpoints[0] }
@@ -15,7 +15,7 @@ await Promise.all(Array.from({ length: Number(concurrency) }, async () => {
     const key = `${method} ${path}`
     const t0 = performance.now()
     try {
-      const r = await fetch(base + path, { method })
+      const r = await fetch(base + path, { method, signal: AbortSignal.timeout(Number(limit)) })
       await r.arrayBuffer()
       if (!r.ok) errors[key] = (errors[key] ?? 0) + 1
     } catch { errors[key] = (errors[key] ?? 0) + 1 }

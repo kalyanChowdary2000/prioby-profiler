@@ -33,7 +33,7 @@ prioby: sdk 1.3.0 on, sending to http://parca:7070; hooks: none yet (pg, mysql2,
 prioby: hooked pg
 ```
 
-After 10 seconds the app is on the Prioby page under **SDK data**. This is all a Rails app needs, with Puma in cluster mode too: tested with a new Rails 8.1 app and its own Dockerfile (Puma with two workers, Thruster, Bootsnap, YJIT, PostgreSQL), Ruby 3.4.
+After 10 seconds its data is on the Prioby page: open the app on **Apps**, or put `#/sdk` at the end of the page's address for a list of all apps with an SDK. This is all a Rails app needs, with Puma in cluster mode too: tested with a new Rails 8.1 app and its own Dockerfile (Puma with two workers, Thruster, Bootsnap, YJIT, PostgreSQL), Ruby 3.4.
 
 `RUBYOPT` reaches every Ruby process of the container. Each one prints the first line and sends its own data, so a Rails app prints it two or three times at its start (Thruster, `bin/rails`).
 
@@ -82,7 +82,7 @@ Tested on Ruby 3.1 and 3.4 against PostgreSQL 17, MariaDB 11.8 and Redis 8: `pg`
 - An error of the SDK never reaches your app: the call runs, and the log gets one line a minute at most.
 - It adds one thread. With it, Ruby no longer ends a program in which every thread waits for ever (`No live threads left. Deadlock?`). Servers that fork work as before, and each process sends its own data with its own `pid`: tested with Puma in cluster mode, Unicorn, Solid Queue and `Process.daemon`.
 - Every 10 seconds (`PRIOBY_FLUSH`) it sends what it collected, straight to `PRIOBY_SERVER`: it does not use `http_proxy` and follows no redirect. A password in `PRIOBY_SERVER` and `PRIOBY_TOKEN` go to that server only and are never printed. Give the token when the container starts, not in the Dockerfile.
-- At the end of a program, `SIGTERM` and `SIGINT` included, it sends the rest and waits at most 2 seconds for that. `exit!` and `SIGKILL` (a `docker stop` that takes longer than 10 seconds) lose the last part.
+- At the end of a program, `SIGTERM` and `SIGINT` included, it sends the rest and waits at most 2 seconds for that. With Resque each job is such a program: while the Parca server does not answer, every job takes up to 2 seconds longer. `exit!` and `SIGKILL` (a `docker stop` that takes longer than 10 seconds) lose the last part.
 
 ## Count calls of your methods
 
@@ -94,7 +94,8 @@ Sends `prioby_calls`: the exact number of calls of these methods, and their time
 
 - A name is a method (`save`: every method of that name) or a class and a method (`Repo.save` or `Repo#save`: the instance or class method `save` of `Repo`, also of `Shop::Repo`).
 - Only these methods cost anything (a `TracePoint` on each), and they are not changed. One made with `define_method` is counted under the name of its block, `block in <class:Repo>`.
-- Not counted: methods defined before the SDK loads, methods without Ruby code (`attr_accessor`, C extensions), and those of a class whose own `self.method_added` does not call `super`.
+- Not counted: methods defined before the SDK loads, methods without Ruby code (`attr_accessor`, C extensions), and those of a class whose own `self.method_added` does not call `super`. At most 5,000 methods are counted, which only an app that makes new ones while it runs should reach; the log then says so.
+- Counted twice on Ruby 3.3, 3.4 and 4.0: a method made by `define_method` that `module_function` copies or a subclass makes public or private again, and one whose alias is listed too. A method made by `def` is counted once in all of these cases.
 - A name that no method has is said in the log, at the end of the process or after a minute: `prioby: PRIOBY_COUNT: nothing counted for Repo.sav: …`. A helper process that does not load your classes (`rake`, `rails db:prepare`) says it too.
 
 ## Memory
@@ -136,7 +137,7 @@ ENV SSL_CERT_FILE=/opt/prioby/ca-bundle.pem
 ## Self-check
 
 ```sh
-ruby sdk/ruby/lib/prioby.rb   # prints "self-check ok"
+ruby sdk/ruby/lib/prioby.rb
 ```
 
-It needs no server and no gem. It runs small programs with the SDK on, against stand-ins for the libraries and for Parca, and compares what arrives (methods, calls, times, labels) and that the programs behave as without the SDK: their results, exit status, random numbers, loaded files and variables.
+It prints `self-check ok`, and needs no server and no gem. It runs small programs with the SDK on, against stand-ins for the libraries and for Parca, and compares what arrives (methods, calls, times, labels) and that the programs behave as without the SDK: their results, exit status, random numbers, loaded files and variables.

@@ -1,6 +1,6 @@
 # Install without Docker (systemd)
 
-For hosts whose apps run as systemd services, without Docker or Kubernetes. The collector is one static binary (no libraries) and does the whole job: CPU, database, network and disk waits of every process on the host. It needs Linux 5.10 or newer with BTF, and a Parca server that it can reach.
+For hosts whose apps run as systemd services, without Docker or Kubernetes. The collector is one static binary (no libraries) and does the whole job: CPU, database, network and disk waits of every process on the host. It needs Linux 5.10 or newer with BTF, on Debian and older Ubuntu kernels [one setting](install.md#before-you-start), and a Parca server that it can reach.
 
 **Status:** the unit is started in CI on GitHub's Ubuntu 22.04 and 24.04 runners, where it attaches its probes ([support](support.md#where-it-is-tested)). Not yet run on a long-lived server.
 
@@ -17,16 +17,16 @@ echo 'PARCA_URL=http://<parca-host>:7070' | sudo tee /etc/default/prioby
 sudo systemctl daemon-reload && sudo systemctl enable --now prioby
 ```
 
-`sha256sum` must say `OK` for both files. It shows that the download is complete; the list comes from the same release, so it does not prove who built it. The container images are signed ([how to verify](install.md#install-without-compose)), the binary is not. To build it yourself: `docker buildx build --target binary --output dist -f collector/Dockerfile .` on any machine with Docker gives `dist/prioby`.
+`sha256sum` must say `OK` for both files. It shows that the download is complete; the list comes from the same release, so it does not prove who built it. In releases after v1.3.0 the list is signed, which does: [check the signature](install.md#check-a-signature). The licenses of what is in the binary are in `licenses.tar.gz` there. To build it yourself: `docker buildx build --target binary --output dist -f collector/Dockerfile .` on any machine with Docker gives `dist/prioby`.
 
 ## Check
 
 ```sh
-sudo /usr/local/bin/prioby -check -server http://<parca-host>:7070
-journalctl -u prioby -n 50
+sudo systemd-run -qP -p EnvironmentFile=/etc/default/prioby -p "$(grep '^CapabilityBoundingSet=' /etc/systemd/system/prioby.service)" /usr/local/bin/prioby -check -server '${PARCA_URL}' '$PRIOBY_FLAGS'
+sudo journalctl -u prioby -n 50
 ```
 
-`-check` prints one line per requirement: `ok`, `warn` (what you will miss, and the fix) or `FAIL`. The log shows `probe fsync_wait attached`, `probe net_wait attached` and `CPU samples: 19 a second on each CPU`, then `flushed N series` every 10 s.
+The first command runs `prioby -check` with the rights of the service and your settings from `/etc/default/prioby`: the address, the flags, a token, a CA. It prints one line per requirement: `ok`, `warn` (what you will miss, and the fix) or `FAIL`. The log shows `probe fsync_wait attached`, `probe net_wait attached` and `CPU samples: 19 a second on each CPU`, then `flushed N series` every 10 s.
 
 ## What you see
 
@@ -66,7 +66,7 @@ It runs as root, with seven capabilities and no others (`BPF`, `PERFMON`, `SYS_P
 
 ## Upgrade and remove
 
-Upgrade: download and check the files as above, install the binary and the unit, then `sudo systemctl daemon-reload && sudo systemctl restart prioby`. Your settings in `/etc/default/prioby` stay.
+Upgrade: [these commands](upgrade.md#systemd). They leave your settings in `/etc/default/prioby` as they are; those of a new [install](#install) would empty that file.
 
 Remove:
 

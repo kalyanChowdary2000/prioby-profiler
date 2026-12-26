@@ -1,6 +1,6 @@
 # Prioby: overview
 
-**Prioby names the function behind every database, network and disk wait of the apps on a Linux host, and the functions that use the CPU.** It is one eBPF collector per host, a stock [Parca](https://www.parca.dev/) server that stores the profiles, and a page that shows them. No app code changes, no other agent on the host, nothing privileged.
+**Prioby names the function behind every database, network and disk wait of the apps on a Linux host, and the functions that use the CPU.** It is one eBPF collector per host, a [Parca](https://www.parca.dev/) server, open source and unchanged, that stores the profiles, and a page that shows them. No app code changes, no other agent on the host, nothing privileged.
 
 > v1.3.0 is the published release: images on ghcr.io, binaries and install files on the GitHub release, the Node.js and Bun SDK on npm. The other SDKs are not on their registries yet: install them from this repository. Install it: [install guide](install.md). Use it: [how to use Prioby](how-to-use.md). All documentation: [docs](README.md).
 
@@ -18,7 +18,7 @@ flowchart LR
         kernel -- "19 CPU samples a second<br/>on each CPU" --> prioby
     end
 
-    parca[("Parca server<br/>(stock)<br/>stores all the profiles")]
+    parca[("Parca server<br/>(open source)<br/>stores all the profiles")]
     page["Prioby page<br/>slow functions, time per call,<br/>flame graphs, compare builds, host status"]
     compare["Compare script<br/>before vs after a deploy, in CI"]
 
@@ -49,9 +49,9 @@ flowchart LR
 
 **What it cannot do from outside:**
 
-- HTTP/2, WebSocket and message queues carry many calls at once on one connection and are not timed; Prioby [lists them](numbers.md#what-is-not-timed). Go's gRPC and HTTP/2 calls are timed inside the program, those of other languages by the SDK where it hooks the client library.
+- HTTP/2, WebSocket, message queues, and clients whose calls overlap on one shared connection (Lettuce, ioredis, Cassandra, Kafka) carry many calls at once and are not timed; Prioby [lists them](numbers.md#what-is-not-timed). Go's gRPC and HTTP/2 calls are timed inside the program, those of other languages by the SDK where it hooks the client library.
 - A function that has returned before the reply comes is not on the stack: async calls need the SDK ([per language](support.md#what-you-get-per-language)).
-- A new process has no function names in its first tenth of a second.
+- Prioby reads a new program about 20 milliseconds after its start, and a process that a running program forks when it takes the first stack of it. What happens before is counted, much of it without a function name. A process that is over within about 50 milliseconds may have no names at all, and so may any new one on a host that starts more than 50 programs a second.
 
 **What it measures.** On in every install: network calls (`-net`), disk flushes (`-fsync`) and CPU samples (`-cpu`). Off until you turn them on, because they cost more: lock waits, file reads and writes, waits for a CPU, all waits off the CPU, Go channel waits and GC pauses, incoming HTTP requests, calls over Unix sockets, and exact call counts of functions you name ([flags](install.md#flags), [profile types](numbers.md#profile-types)).
 
@@ -59,7 +59,7 @@ What it costs the host and your apps: [overhead](numbers.md#overhead).
 
 ## Quick start
 
-On a Linux server with Docker:
+On a Linux server with Docker Engine 25 or newer (Debian and older Ubuntu kernels need [one setting](install.md#before-you-start) first):
 
 ```sh
 mkdir prioby && cd prioby
@@ -73,31 +73,31 @@ This starts the collector, the page (http://localhost:7171) and a Parca server o
 
 Most profilers show where the CPU goes. The function that waits is where they differ.
 
-**The test.** We wrote one small shop app in 8 languages. Every copy has the same slow functions: a database query, a call to another service, a disk write, heavy CPU and much memory. We ran each copy under load for 45 seconds and asked each tool which function was slow. A tool scored only when it put a tenth or more of the app's own measured wait time on the right function (for CPU a tenth of the CPU profile, for memory 30% of the memory profile); "the app is slow" does not count.
+**The test.** We wrote one small shop app in 8 languages. Every copy has the same slow functions: a database query, a call to another service, a disk write, heavy CPU and much memory. We ran each copy under load for 45 seconds and asked each tool which function was slow. A tool scored only when it put a tenth or more of the app's own measured wait time on the right function (for CPU a tenth of the CPU profile, for memory 30% of the memory profile); "the app is slow" does not count. Where an app does the query and the call in blocking and in async code (.NET, Python, Rust), a tool had to name both.
 
 **What we saw** on 2026-12-14, once, with the versions of that day:
 
-- **Pyroscope 2.5** (a library in each app) named the CPU function in 7 of 8 languages and the memory in 6. It named the function that waited on the database in 1, on the other service in 2.
-- **Parca** (server v0.30, agent v0.52, with every off-CPU event recorded) named the CPU and the disk write in 6 of 8, and the database and the other service in 2 each.
-- **Coroot's node agent** named CPU and disk in 3 of 8 and no function that waited on the network. It shows an app's queries and calls with counts and times instead.
+- **Pyroscope 2.5** (a library in each app) named the CPU function in 7 of 8 languages, the memory in 6 and the disk write in 4. It named the function that waited on the database in 1, on the other service in 2 (in 3 and 4, if one of the two kinds of code is enough).
+- **Parca** (server v0.30, agent v0.52, with every off-CPU event recorded) named the CPU and the disk write in 6 of 8, the memory in 2, and the database and the other service in 2 each (in 4 each, if one of the two kinds of code is enough).
+- **Coroot's node agent** named CPU and disk in 3 of 8, the memory in 2, and no function that waited on the network. It shows an app's queries and calls with counts and times instead.
 - **OBI** 1.0.1 (OpenTelemetry eBPF Instrumentation) records traces, not functions. It links a database query to the URL that caused it.
 
 Prioby's own result of that time is not repeated here: it rested partly on the Parca agent, which the install no longer has. What Prioby names today is listed per language in [support](support.md#what-you-get-per-language).
 
 **Which one to use.** For a request's way through several services, use tracing (OpenTelemetry, Coroot): Prioby has no traces. For the function behind the waits of the apps on a host, without touching them, use Prioby. The two answer different questions and run side by side. If you run Parca already, [Prioby writes into it](existing-parca.md).
 
-Raw data: [lab/tool-matrix/results/](../lab/tool-matrix/results), judged by `lab/tool-matrix/fw-judge.mjs` and `obi-judge.mjs`. Pyroscope, Parca, Coroot and OBI are the names of their owners' projects.
+Raw data and the scripts that scored it: [lab/tool-matrix/results/](../lab/tool-matrix/results/README.md). Pyroscope, Parca, Coroot and OBI are the names of their owners' projects.
 
 ## How Bun is profiled
 
-Bun's program has no unwind tables, so from the kernel nobody can name its JavaScript functions: the collector counts and times a Bun app's waits and CPU, but per app only. The Node SDK file also runs under Bun and adds, from inside the app, the CPU per JavaScript function (from JavaScriptCore's own sampler) and the function behind each database, Redis and HTTP call and file sync. Memory is the heap total only. How to turn it on, what it costs and its limits: [Bun](sdk/node.md#bun).
+Bun's program does not say how to read its call stack, and no profiler that works from outside names its JavaScript functions. Prioby's collector does not either: it counts and times a Bun app's waits and its CPU time, but per app only. The Node SDK file also runs under Bun and adds, from inside the app, the CPU per JavaScript function (from JavaScriptCore's own sampler) and the function behind each database, Redis and HTTP call and file sync. Memory is the heap total only. How to turn it on, what it costs and its limits: [Bun](sdk/node.md#bun).
 
 ## Support
 
-- **Host:** Linux 5.10 or newer with BTF, x86_64 or arm64. `prioby -check` says what a host supports.
-- **Install:** Docker with Compose, Kubernetes (manifests or Helm chart), or a static binary with systemd. Apps outside containers are measured too.
+- **Host:** Linux 5.10 or newer with BTF, x86_64 or arm64; on Debian and older Ubuntu kernels with [one setting](install.md#before-you-start). `prioby -check` says what a host supports.
+- **Install:** Docker (Engine 25 or newer) with Compose, Kubernetes (manifests or Helm chart), or a static binary with systemd. Apps outside containers are measured too.
 - **Parca:** server v0.30.1 is tested. No Parca agent is needed; one that you run already can stay.
-- **Languages:** Go, Java, .NET, Python, Ruby, Rust, Node.js and Bun: [what you get for each, and what is missing](support.md).
+- **Languages:** Go, Java, .NET, Python, Ruby, PHP, Perl, Rust, Node.js and Bun: [what you get for each, and what is missing](support.md).
 
 ## Opt-in SDKs
 

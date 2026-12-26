@@ -11,12 +11,16 @@ Linux, x64 and arm64, .NET 8, 9 and 10. On .NET 11 memory works and `PRIOBY_COUN
 
 ## Turn it on
 
-**1. Build the SDK's folder** on a machine with Docker, in this repository (about two minutes):
+**1. Build the SDK's folder** on a machine with Docker, in this repository:
 
 ```sh
 sh sdk/dotnet/build.sh
-cp -r sdk/dotnet/build /path/to/your/app/prioby   # next to your Dockerfile
+mkdir -p /path/to/your/app/prioby && cp -R sdk/dotnet/build/. /path/to/your/app/prioby
 ```
+
+The copy belongs next to your Dockerfile.
+
+The script says when the folder is ready, after about two minutes. The rest of its time are checks on .NET 8, 9, 10 and 11. `FAILED on .NET 9…: exit code 132` with `Illegal instruction` was seen on one ARM machine, a Linux VM on a Mac: .NET 9 crashes there without the SDK too, and .NET 8, 10 and 11 pass.
 
 **2. Add it to the last stage of your Dockerfile:**
 
@@ -38,7 +42,7 @@ ENV DOTNET_STARTUP_HOOKS=/opt/prioby/Prioby.dll \
 prioby: sdk 1.3.0 on, sending to http://parca:7070; hooks: count Priced Repo.Save (the collector names .NET waits); memory: on
 ```
 
-The data is on the Prioby page about 15 seconds later, under **SDK data** and on the app's own page.
+The data is on the Prioby page about 15 seconds later, on the app's own page. `#/sdk` at the end of the page's address lists all apps with an SDK.
 
 Keep `DOTNET_STARTUP_HOOKS` in the Dockerfile, beside the `COPY`. .NET itself ends every app whose `DOTNET_STARTUP_HOOKS` names a file that is not there (`Startup hook assembly '/opt/prioby/Prioby.dll' failed to load`), so it must not be in deployment settings that other images share. It must be a full path. To switch the SDK off, remove `PRIOBY_SDK_ENABLED`: the hook then does nothing. If another tool uses the variable too, write both: `DOTNET_STARTUP_HOOKS=/other/Tool.dll:/opt/prioby/Prioby.dll`.
 
@@ -77,6 +81,7 @@ The app runs on in every one of these cases.
 - Searched: the app's own assemblies and its packages, each when it loads. Not .NET itself and nothing whose name starts with `System.` or `Microsoft.`.
 - Each count comes with the call path: the method, then its callers. Up to about 100 counted calls a second in the whole process, each call has its own path, so the split between callers is exact. Above that the SDK takes about 100 paths a second and shares the exact totals out over them: **the split between callers is then an estimate**. In our test of millions of calls a second, a caller with 75% of them showed 70% to 82%. A caller whose few `async` calls are slow, among thousands of fast ones from elsewhere, can be missing or far too small.
 - An `async void` method and an iterator (`yield return`) are timed only until they give control back.
+- While 100,000 calls of one method wait for their `Task`, further ones that would wait are not counted; the log says so. That is for a method that gives every caller the same `Task`, which never ends.
 
 ### What is not counted
 
@@ -99,6 +104,8 @@ How: [Harmony](https://github.com/pardeike/Harmony) (MIT) gives the method a cop
 `PRIOBY_MEMORY=1` sends `prioby_memory` with `alloc_space`: the bytes each method allocated, with its callers. This is what the garbage collector has to work on, not what is still in memory. .NET reports one allocation in about every 100 KB, with its stack, and the SDK sends those, so the numbers are right for methods that allocate a few megabytes or more between uploads. No file and line.
 
 Cost, which is why it is off by default: about 50 MiB of memory, and CPU for each reported allocation. In a test app that does almost nothing but allocate (400,000 allocations a second, one CPU), v1.2.1 used about 31% more CPU with it on; an app that allocates little shows no difference.
+
+On .NET 8 to 10 the runtime also keeps about 0.7 KB of every thread that allocated and ended while memory is on, and never gives it back. An app on the thread pool ends few; one that starts threads all the time grows by it. After 100,000 of them, 70 MB, the SDK stops measuring memory and says so (`memory stopped: …`); a restart of the app begins again.
 
 ## How the app is published
 

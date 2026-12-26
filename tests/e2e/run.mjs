@@ -5,7 +5,7 @@
 //   --keep   leave both stacks running at the end (remove: see README)
 //   --shots  also save the UI screenshots to docs/img/ui-*.png
 // Needs: Docker with Compose on Linux >= 5.10 with BTF (Docker Desktop works), Node >= 20, ports 7080, 7181, 9180 free.
-// Takes about 8 minutes. Writes tests/e2e/results/e2e-<time>.json. Exit 1 if a scenario failed.
+// Takes about 7 minutes, longer when it builds the images for the first time. Writes tests/e2e/results/e2e-<time>.json. Exit 1 if a scenario failed.
 import { execFileSync } from "node:child_process"
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -370,11 +370,12 @@ async function page(name, hash, want) {
 const APP = "#/app?container=demo-shop&version=2.0&match=%5Emain%5C."
 const NETQ = encodeURIComponent('prioby_net:net_wait:nanoseconds:calls:count:delta{container="demo-shop"}')
 await page("apps", "#/apps", ["demo-shop", "2.0", "e2e-shop-node"])
+// the words are those that the steps in README.md, docs/quickstart.md and docs/how-to-use.md name
 // not main.getShippingQuote: it mostly waits, so a short run may give it no CPU sample, and Go's HTTP wait is not tied to it (S4)
-await page("app", APP, ["main.listProducts", "main.saveReceiptSync", "main.scoreOrders"])
+await page("app", APP, ["Data from", "Biggest wait in your code", "Peak times", "main.listProducts", "main.saveReceiptSync", "main.scoreOrders", "Flame graphs"])
 await page("compare", "#/compare?container=demo-shop&a=1.0&b=2.0&failOver=20&match=%5Emain%5C.", ["2.0 is slower than 1.0", "main.scoreOrders", "Next:"])
 await page("sdk", "#/sdk", ["e2e-shop-node", "inuse_space"])
-await page("fn", "#/fn?container=demo-shop&version=2.0&fn=main.listProducts", ["What its time is spent on", "How long one call takes", "Called from"])
+await page("fn", "#/fn?container=demo-shop&version=2.0&fn=main.listProducts", ["What its time is spent on", "Postgres :5432", "How long one call takes", "Its steps", "Called from"])
 await page("hosts", "#/hosts", ["Collector on e2e-node", "samples the CPU", "last write"])
 await page("explore", "#/explore?query=" + NETQ, ["Flame graph", "prioby_net:net_wait"])
 const clicks = {}, want = (name, ok) => { clicks[name] = ok; if (!ok) missing.push(name) }
@@ -389,8 +390,9 @@ await pg.evaluate(() => scrollTo(0, 0)) // the header sticks to the top of the v
 await pg.screenshot({ path: "ui-explore.png", fullPage: true })
 // One app: a function's trace (where its time went, its steps, charts) and a flame graph that opens on click
 await open(APP)
+want("app: requests per route", await pg.locator("#routes", { hasText: "Requests to this app" }).waitFor({ timeout: 60000 }).then(() => true, () => false))
 await pg.locator("button.fnbtn", { hasText: "main.listProducts" }).first().click()
-want("app: function panel", await pg.waitForFunction(() => [...document.querySelectorAll(".panel")].some((p) => p.textContent.includes("Its steps") && p.querySelectorAll("svg.chart").length), null, { timeout: 60000 }).then(() => true, () => false))
+want("app: function panel", await pg.waitForFunction(() => [...document.querySelectorAll(".panel")].some((p) => ["Its steps", "Called by"].every((w) => p.textContent.includes(w)) && p.querySelectorAll("svg.chart").length), null, { timeout: 60000 }).then(() => true, () => false))
 await pg.screenshot({ path: "ui-function.png", fullPage: false, clip: await pg.locator(".panel").first().boundingBox().then((b) => ({ x: 0, y: Math.max(0, b.y - 80), width: 1400, height: Math.min(b.height + 120, 1000) })) })
 await pg.locator("details.flame summary").first().click()
 want("app: flame graph opens", await boxes("details.flame[open]"))

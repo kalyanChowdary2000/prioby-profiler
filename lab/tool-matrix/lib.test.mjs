@@ -1,7 +1,11 @@
 // node --test lab/tool-matrix/lib.test.mjs: the tool-matrix scoring and summary math (lib.mjs)
 import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
+import { createServer } from "node:http"
 import test from "node:test"
-import { change, median, mib, norm, percent, shareVerdict, spell, stat, through, verdict } from "./lib.mjs"
+import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
+import { change, existing, measuredOn, median, mib, norm, percent, shareVerdict, spell, stat, through, tooLong, verdict } from "./lib.mjs"
 
 test("names: spell per app style, norm matches across styles", () => {
   assert.equal(spell("listProductsSync", "snake"), "list_products_sync")
@@ -40,6 +44,37 @@ test("overhead: median and change", () => {
   assert.equal(change(95, 100), "-5.0%")
   assert.equal(change(100, 100), "+0.0%")
   assert.equal(change(5, null), "")
+})
+
+test("overhead: a round that ran more than 5% longer than asked does not count", () => {
+  assert.equal(tooLong(30.4, 30), false)
+  assert.equal(tooLong(31.6, 30), true)
+  assert.equal(tooLong(900, 30), true) // the host slept
+})
+
+test("overhead: only containers that exist are asked for their CPU and memory", async () => {
+  const docker = async (_, name) => { if (name === "agent") throw new Error("No such object: agent") }
+  assert.deepEqual(await existing(docker, ["prioby", "agent", "parca"]), ["prioby", "parca"])
+})
+
+test("a result file says where it was measured", async () => {
+  const asked = []
+  const docker = async (...a) => { asked.push(a); return { stdout: "v1.3.0\n7.0.0-34-generic aarch64\n6\n0.52 0.61 0.73 2/812 41713\n" } }
+  assert.deepEqual(await measuredOn(docker, "prioby"), { prioby: "v1.3.0", kernel: "7.0.0-34-generic", arch: "aarch64", cpus: 6, loadBefore: [0.52, 0.61, 0.73] })
+  assert.deepEqual(asked.map((a) => a.slice(0, 2)), [["exec", "prioby"]])
+})
+
+test("loadgen: a request that is never answered is an error after the limit, and the run ends", { timeout: 20_000 }, async () => {
+  const app = createServer((q, s) => { if (q.url !== "/hangs") s.end("{}") }).listen(0, "127.0.0.1")
+  await new Promise((ok) => app.once("listening", ok))
+  try {
+    const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(new URL("./loadgen.mjs", import.meta.url)), `http://127.0.0.1:${app.address().port}`, "1", "2",
+      JSON.stringify([["GET", "/fine", 9], ["GET", "/hangs", 1]]), "200"], { timeout: 15_000 })
+    const r = JSON.parse(stdout)
+    assert.ok(r.errors["GET /hangs"] > 0 && r.errors["GET /hangs"] === r.counts["GET /hangs"], stdout)
+    assert.ok(r.counts["GET /fine"] > 0 && !r.errors["GET /fine"], stdout)
+    assert.ok(r.endedAt - r.startedAt < 5000, stdout)
+  } finally { app.closeAllConnections(); app.close() }
 })
 
 test("sampling-rate: docker stats parsing and summary", () => {

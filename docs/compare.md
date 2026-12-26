@@ -26,6 +26,14 @@ node compare.mjs --parca http://<parca>:7070 --container shop --a 60m/30m --b 30
 
 `--container` is the app's name in the page's Apps list. `shop did not get slower (9 functions judged)` means that the app has enough traffic for a gate: 9 of its functions could be judged. `could not compare` says what is missing ([what to do](#when-it-could-not-compare)).
 
+The Parca of `compose.yml` answers only on its own host. There, without Node, in the folder with `compare.mjs`:
+
+```sh
+docker run --rm -u "$(id -u):$(id -g)" --network prioby_default -v "$PWD:/w" -w /w node:24-slim node compare.mjs --parca http://parca:7070 --container shop --a 60m/30m --b 30m/now
+```
+
+From another computer, `ssh -L 7070:localhost:7070 <server>` first, then `--parca http://localhost:7070`.
+
 ## 2. Label your builds
 
 Give each build a version label, then deploy as usual:
@@ -42,14 +50,14 @@ The collector writes them as the `version` label. A Parca agent of your own need
 node compare.mjs --parca http://<parca>:7070 --container shop --a version=1.4.1 --b version=1.4.2 --since 6h
 ```
 
-A side is all the time that its build ran within `--since`, in all of its containers. The report says from when to when that was.
+A side is all the time that its build ran within `--since`, in all of its containers. The report says from when to when that was. A Kubernetes StatefulSet's pods keep their names from build to build, and an SDK's data names only the pod: with an SDK there, a side is the latest time in which its pods ran no other build.
 
 | Option | Meaning |
 |---|---|
-| `--container` | the app's container name: the whole name (`shop` is not `shop-worker`), or a regular expression for it that takes several (replicas: `'shop-.*'`) |
+| `--container` | the app's name in the page's Apps list: the whole name (`shop` is not `shop-worker`), or a regular expression for it that takes several (replicas: `'shop-.*'`). In Kubernetes it is `<workload>/<container>` where the two differ: `orders/app`; the container's name alone does too, when one app has it |
 | `--a`, `--b` | before and after: `version=<v>`, or a time window `<from>/<to>`. A time is `60m` (ago; `s`, `m`, `h`, `d`), `now`, an ISO time or epoch ms |
 | `--since` | how far back `version=` looks (default `1h`; `30m`, `6h`, `2d`) |
-| `--fail-over N` | exit 1 when something got more than N% slower. `25` needs no tuning. Without it you get the same report, judged at 25, and exit code 0 |
+| `--fail-over N` | exit 1 when something got more than N% slower. `25` needs no tuning. Without it you get the same report, judged at 25, and exit code 0 (2 when Parca has nothing at all of a side) |
 | `--namespace` | only this Kubernetes namespace, when the same container name runs in several (staging and prod) |
 | `--match` | judge and show only functions whose name matches this regular expression (`'^main\.'` in Go), or `own-files`: the app's own JavaScript, TypeScript, Python and Ruby files. You seldom need it: without it the whole app is judged, and the tables show its own code |
 | `--fn` | the same for exact function names, separated by commas, as the report and the page show them; a comma inside brackets is part of a name: `--fn 'app.get("/orders", ...),listOrders'` |
@@ -93,16 +101,16 @@ Each call of `main.listItems` got faster, and it makes 11 times as many for a re
 
 ## 5. How it decides
 
-Each side is cut into ten parts with the same amount of work in each. A function is slower when nearly every part of B is more than 25% above nearly every part of A.
+Each side is cut into ten parts with the same amount of work in each, or into up to twenty when its requests were counted for only some of the time, or when a job made most of its calls in a part of it. A function is slower when nearly every part of B is more than 25% above nearly every part of A.
 
 So a slow minute, a database that hangs once, or a few very slow calls fail nothing: they are in one or two of the ten parts. Other traffic fails nothing either: B may have half or twice the requests of A, and more of one route and fewer of another.
 
-What other traffic may explain fails nothing, and the answer says so (`8 functions judged; 2 rose, which other traffic may explain`) and names it: a loop that runs the same with fewer requests, or a function that did more while a route got as much busier. The same load on both sides leaves nothing to explain. When it is not sure how much more traffic B had, it says so, and counts a rise only if it shows for each second too.
+What other traffic may explain fails nothing, and the answer says so (`8 functions judged; 2 rose, which other traffic may explain`) and names it: a loop or a timer that runs as often with fewer requests, or a function that did more while a route got as much busier. The same load on both sides leaves nothing to explain. When it is not sure how much more traffic B had, it says so, and counts a rise only if it shows for each second too.
 
 A build fails for:
 
 - **slower calls:** a database query or a request to a service takes longer, by at least 1 ms;
-- **more calls** for the same work, by half or more: an N+1, a cache that is gone;
+- **more calls** for the same work, by half or more, or from three times as many when it is not sure of the traffic (without `-in`: in an app with only a few kinds of calls, or when its CPU more than doubled too): an N+1, a cache that is gone;
 - **more CPU** for the same work;
 - **more failed calls:** no reply, reset or refused (and 5xx answers to the app's own requests, with `-in`): twice the share, and over 1%;
 - **more waiting for locks** (with `-lock`);
@@ -123,28 +131,28 @@ How often the gate names the function that got slower, by the calls of that func
 | What changed in one function | 30 to 100 | 100 to 300 | 300 to 1,000 | 1,000 to 3,000 |
 |---|---|---|---|---|
 | its calls take 1.5 times as long | 3% | 7% | 18% | 25% |
-| its calls take 2 times as long | 19% | 35% | 56% | 61% |
-| its calls take 5 times as long | 65% | 81% | 94% | 97% |
+| its calls take 2 times as long | 19% | 36% | 56% | 61% |
+| its calls take 5 times as long | 66% | 81% | 94% | 97% |
 | 10 more calls for each request (an N+1) | 61% | 78% | 88% | 94% |
 | all of its calls fail | 88% | 95% | 100% | 100% |
-| 2 times the CPU | 21% | 63% | 85% | 100% |
-| 5 times the CPU | 96% | 100% | 98% | 92% (12 of 13) |
+| 2 times the CPU | 21% | 62% | 84% | 100% |
+| 5 times the CPU | 95% | 100% | 98% | 92% (12 of 13) |
 
-So "did not get slower" does not mean "equal". A small slowdown in a function with few calls passes. More traffic, or a longer time, finds more.
+So "did not get slower" does not mean "equal". A small slowdown in a function with few calls passes. More traffic, or a longer time, finds more. A job that runs on a schedule needs ten runs or more on each side: one that runs every five minutes is judged when each side has an hour, not when it has half of one.
 
 How often an unchanged build fails, at 25:
 
 | B compared with A | Failed, of 1,800 |
 |---|---|
-| half to twice the traffic, on a normal host | 5 (0.3%) |
+| half to twice the traffic, on a normal host | 4 (0.2%) |
 | a database that hangs for seconds every ten minutes | 8 (0.4%) |
 | routes about 1.3 times busier or quieter | 3 (0.2%) |
-| routes about 1.8 times busier or quieter | 10 (0.6%) |
+| routes about 1.8 times busier or quieter | 9 (0.5%) |
 | a host about 10% faster or slower | 53 (2.9%) |
 
-At 10 it finds smaller slowdowns, and fails 3% of unchanged builds on a normal host and 9% on hosts that differ. At 50 it failed 4 of 4,500.
+At 10 it finds smaller slowdowns, and fails 3% of unchanged builds on a normal host and 9% on hosts that differ. At 50 it failed 3 of 4,500.
 
-The closer the two sides' traffic, the better. When routes get about 3 times busier or quieter, it fails 1% to 3% of unchanged builds with `-in`, and 2% to 7% without. Another mix also hides more: of the functions that made 4 calls instead of 1, it named 7 in 10 under the same mix, and 4 in 10 with routes about 1.8 times busier or quieter (a Go app, with `-in`).
+The closer the two sides' traffic, the better. When routes get about 3 times busier or quieter, it fails up to 4% of unchanged builds with `-in`, and 4% to 6% without. Another mix also hides more: of the functions that made 4 calls instead of 1, it named 7 in 10 under the same mix, and 4 in 10 with routes about 1.8 times busier or quieter (a Go app, with `-in`).
 
 These numbers are from a simulation: apps with 7 or 28 routes, 20 functions that wait (with long tails), 10 that use CPU and a background loop, 1 to 30 minutes a side, 2 to 100 requests a second, B with half to twice the traffic of A, sampled the way that the collector samples.
 
@@ -154,17 +162,18 @@ These numbers are from a simulation: apps with 7 or 28 routes, 20 functions that
 node compare.mjs --parca "$PARCA" --container shop --a version="$OLD" --b version="$NEW" --since 2h --fail-over 25
 ```
 
-Leave `--fail-over` out for the first week: the same report, and no failed builds.
+Leave `--fail-over` out for the first week: the same report, and no build fails for a slower app or too little data. A version of which Parca has nothing, such as an old build without the label, still ends with exit code 2.
 
 | You have | How to get two sides |
 |---|---|
-| a canary | Both builds serve users at the same time, on the same kind of host. This is the fairest comparison: `--a version="$OLD" --b version="$NEW"`. A new build starts with empty caches: let it run for 15 minutes, and `--since 10m` takes the last ten of both |
+| a canary | Both builds serve users at the same time, on the same kind of host. This is the fairest comparison: `--a version="$OLD" --b version="$NEW"`. A canary that is a Deployment of its own is the same app when its name ends in `-canary` or [another usual ending](kubernetes.md#labels); with other names, give both: `--container '(orders|orders-new)/app'`. A new build starts with empty caches: let it run for 15 minutes, and `--since 10m` takes the last ten of both |
 | a load test | Run the old build, then the new one, on the same host, with ten minutes of the same load each. Idle time before and after a test does no harm |
 | a deploy to production | Ten minutes or more after it: `--a 40m/15m --b 10m/now`. Leave the deploy itself out of both windows. This needs no version labels |
 
-- **Turn on `-in`** where you gate a service that answers HTTP (Compose: `PRIOBY_IN=true`, [what it costs](numbers.md#what-the-default-probes-cost-per-event)). It counts the app's requests, so work is measured. Without it, work is worked out from the calls that the app makes, and an app with one or two kinds of calls can get "could not compare".
-- **Parca must still hold both builds.** With its default settings it keeps a few hours at most, in memory, and drops all of it at once ([persistence](install.md#parcas-memory-and-retention)).
-- One comparison asks Parca about 130 queries. In the lab that took 1.5 to 5.3 s, and up to 36 s while Parca was busy.
+- **Turn on `-in`** where you gate a service that answers HTTP (Compose: `PRIOBY_IN=true`, [what it costs](numbers.md#what-the-default-probes-cost-per-event)). It counts the app's requests, so work is measured. With time windows turn it on before A's window begins: of a build whose requests were counted for only some of the time, only that time is compared per request. A side with fewer than 100 requests is compared by the calls that the app makes, as without `-in`. The report says so in both cases. Without `-in`, an app with one or two kinds of calls can get "could not compare".
+- **What counts as a request:** plain HTTP/1.x. Requests over HTTPS, HTTP/2 or gRPC are not seen, and health checks and metrics pages (`GET /healthz`, `/ready`, `/ping`, `/metrics` and the like) are no work. A service that gets only such requests is compared by its calls.
+- **Parca must still hold both builds.** With its default settings it keeps everything in memory: a day or two of data, less on a very busy host. Then it drops all of it at once, and a restart loses it too ([keep more](install.md#parcas-memory-and-retention)).
+- One comparison asks Parca 100 to 300 queries, by how many kinds of waits the app has, four at a time. When Parca answers each in 0.1 s, 300 take 8 s; a busy Parca takes longer.
 
 ## 7. A pull request comment (GitHub Actions)
 
@@ -211,15 +220,16 @@ Outputs: `result` (`pass`, `slower`, or `error` when it could not compare) and `
 
 | It says | What to do |
 |---|---|
-| no data for container … | Look at what it lists: the containers or versions that do have data. Else the build did not run within `--since`, or Parca no longer holds that time |
+| no data for app … | Look at what it lists: the apps or versions that do have data. Else the build did not run within `--since`, or Parca no longer holds that time |
+| version … never ran alone in its pods | A StatefulSet's pods keep their names, and the SDK of an app on cgroup v2 knows only that name. Between two rollouts leave some minutes in which all pods run the same build |
 | no function on either side matches …, no data on either side for … | Copy the name from the page, or from a report without `--match` and `--fn` |
 | no data on this side for …, no function on this side matches … | The function is new, renamed or gone, so by itself it has nothing to be compared with. Leave out `--fn` or `--match`: then it is judged with the functions that call it |
 | A was measured by Prioby v1.2.0 and B by Prioby v1.2.1 | Prioby was upgraded between the two sides, and versions can count or name things differently. Compare two sides from after the upgrade |
 | The CPU of A was measured by the Parca agent and that of B by … | The same: compare two sides from after the change |
 | has data in only … windows of 10 seconds | Give each side at least a minute of load, better ten |
 | No function has enough calls or CPU on both sides, too few calls or CPU samples to judge … | More traffic, or a longer time |
-| The CPU cannot be judged, … of its CPU at a time when it made few or no calls, … the calls of B for the same CPU | Nothing tells how much work each side did. Run the collector with `-in`. For a worker without HTTP requests that makes no calls, count its jobs with the collector's [`-calls`](install.md#flags) (Go, Rust, C) |
-| B has no network calls and A has …, and nothing shows that B was measured | The collector did not run on B's host in that time. The page's **Health** shows it |
+| The CPU cannot be judged, … of its CPU at a time when it made few or no calls, … the calls of B for the same CPU | Nothing tells how much work each side did. Run the collector with `-in` during all of both sides. For a worker without HTTP requests that makes no calls, count its jobs with the collector's [`-calls`](install.md#flags) (Go, Rust, C) |
+| B has no network calls and A has …, and nothing shows that B was measured | The collector did not run on B's host in that time (the page's **Health** shows it) or, for incoming requests, ran without `-in` |
 | the same containers in the same time | Pick two versions, or windows that do not overlap |
 | Parca … gave no complete answer, it broke off, Parca dropped data while it was read | Run it again. A half answer is never read as "no data" |
 

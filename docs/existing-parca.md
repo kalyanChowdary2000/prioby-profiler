@@ -1,6 +1,6 @@
 # Add Prioby to a Parca you already run
 
-Prioby needs the Parca server only. Send the collectors to it, and keep your Parca agents or stop them, host by host.
+Prioby needs the Parca server only. Send the collectors to it, and keep your Parca agents or stop them, host by host. On Debian, and on Ubuntu with a kernel from before February 2026, make [one setting](install.md#before-you-start) first, also where a Parca agent works already.
 
 ## Hosts without a Parca agent
 
@@ -17,7 +17,7 @@ TLS, a token or a CA of your own: [settings](install.md#settings). Kubernetes: t
 
 ## Hosts that run a Parca agent
 
-The same four lines. While a process named `parca-agent` runs on the host, the collector takes no CPU samples of its own (`-cpu auto`), so nothing is counted twice, and the page shows the agent's. The collector looks once a minute: stop the agent, and it takes over by itself. To see which of the two samples the CPU:
+The same four lines. While a Parca agent runs on the host (a process named `parca-agent` that has the right to sample the CPU), the collector takes no CPU samples of its own (`-cpu auto`), so nothing is counted twice, and the page shows the agent's. The collector looks every 10 seconds: stop the agent, and it takes over by itself. In those seconds the CPU time can be counted twice or be missing. To see which of the two samples the CPU:
 
 ```sh
 docker compose logs prioby | grep 'CPU samples'
@@ -55,7 +55,7 @@ Lines for `.env`, each only if it applies:
 
 ### Kubernetes
 
-Parca's agent manifest already sets `namespace`, `pod` and `container`. Two more rules, `container_id` and `version`, come with this file, which replaces the agent's ConfigMap (merge it by hand if you changed yours):
+Parca's agent manifest already sets `namespace`, `pod` and `container`. The rules for `container_id`, `version` and `workload` (the Deployment, StatefulSet, DaemonSet or Job, which the page names an app by) come with this file, which replaces the agent's ConfigMap (merge it by hand if you changed yours):
 
 ```sh
 R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.0

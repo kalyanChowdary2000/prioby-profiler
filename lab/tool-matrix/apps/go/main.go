@@ -120,12 +120,17 @@ func writeJSON(w http.ResponseWriter, v any, err error) {
 	json.NewEncoder(w).Encode(v)
 }
 
-// calibrate sets cpuIters so scoreOrders takes about 10 ms on this machine.
+// calibrate sets cpuIters so scoreOrders takes about 10 ms on this machine. The fastest of ten tries counts: a busy host,
+// as while the other containers start, holds some of them up.
 func calibrate() {
 	cpuIters = 200_000
-	t := time.Now()
-	scoreOrders()
-	cpuIters = int(float64(cpuIters) * 10 / (float64(time.Since(t).Microseconds()) / 1000))
+	best := time.Hour
+	for range 10 {
+		t := time.Now()
+		scoreOrders()
+		best = min(best, time.Since(t))
+	}
+	cpuIters = int(float64(cpuIters) * 10 / (float64(best.Microseconds()) / 1000))
 	if v, err := strconv.Atoi(os.Getenv("CPU_ITERS")); err == nil {
 		cpuIters = v
 	}

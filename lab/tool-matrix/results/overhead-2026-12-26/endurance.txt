@@ -1,0 +1,27 @@
+compilers: /usr/bin/clang++ /usr/bin/clang; 6 CPUs
+min  1: live heap 40.1 MiB (254502 objects), process 85 MiB, kernel 75 MiB, 20129 processes so far
+min  2: live heap 39.3 MiB (282287 objects), process 89 MiB, kernel 76 MiB, 39397 processes so far
+min  3: live heap 42.5 MiB (311432 objects), process 99 MiB, kernel 79 MiB, 58892 processes so far
+min  4: live heap 45.1 MiB (321308 objects), process 99 MiB, kernel 80 MiB, 78705 processes so far
+min  5: live heap 45.0 MiB (349172 objects), process 105 MiB, kernel 81 MiB, 90374 processes so far
+min  6: live heap 49.2 MiB (377962 objects), process 108 MiB, kernel 81 MiB, 105217 processes so far
+min  7: live heap 48.4 MiB (380405 objects), process 106 MiB, kernel 82 MiB, 122632 processes so far
+min  8: live heap 49.9 MiB (378718 objects), process 111 MiB, kernel 82 MiB, 141473 processes so far
+min  9: live heap 51.0 MiB (382174 objects), process 114 MiB, kernel 83 MiB, 160429 processes so far
+min 10: live heap 50.4 MiB (383243 objects), process 117 MiB, kernel 84 MiB, 180221 processes so far
+min 11: live heap 50.5 MiB (386782 objects), process 117 MiB, kernel 84 MiB, 199561 processes so far
+min 12: live heap 49.9 MiB (390069 objects), process 111 MiB, kernel 85 MiB, 218476 processes so far
+min 13: live heap 51.4 MiB (400784 objects), process 110 MiB, kernel 85 MiB, 238010 processes so far
+min 14: live heap 51.3 MiB (403004 objects), process 114 MiB, kernel 86 MiB, 257822 processes so far
+min 15: live heap 52.1 MiB (402826 objects), process 117 MiB, kernel 87 MiB, 277001 processes so far
+min 16: live heap 52.0 MiB (414816 objects), process 119 MiB, kernel 87 MiB, 295089 processes so far
+min 17: live heap 51.3 MiB (409284 objects), process 116 MiB, kernel 88 MiB, 313810 processes so far
+min 18: live heap 52.5 MiB (424079 objects), process 114 MiB, kernel 89 MiB, 332868 processes so far
+min 19: live heap 52.0 MiB (422205 objects), process 118 MiB, kernel 89 MiB, 350150 processes so far
+min 20: live heap 53.3 MiB (429170 objects), process 117 MiB, kernel 90 MiB, 368194 processes so far
+min 21: live heap 44.2 MiB (321193 objects), process 108 MiB, kernel 90 MiB, 387507 processes so far
+min 22: live heap 46.8 MiB (348917 objects), process 108 MiB, kernel 91 MiB, 405916 processes so far
+min 23: live heap 48.7 MiB (356215 objects), process 112 MiB, kernel 91 MiB, 423613 processes so far
+min 24: live heap 48.7 MiB (362344 objects), process 116 MiB, kernel 92 MiB, 441734 processes so far
+min 25: live heap 50.6 MiB (378020 objects), process 117 MiB, kernel 93 MiB, 459718 processes so far
+min 26: live heap 49.2 MiB (370010 objects), process 116 MiB, kernel 93 MiB, 478797 processes so far

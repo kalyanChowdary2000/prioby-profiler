@@ -13,5 +13,8 @@ __pycache__/
 # SDK build output (sdk/java/build.sh)
 /sdk/java/build/
 /sdk/dotnet/build/
+# Left by pip install ./sdk/python
+/sdk/python/build/
+/sdk/python/prioby.egg-info/
 # Settings of an install from a copy of the repository (docs/install.md); it can hold a token
 /deploy/.env

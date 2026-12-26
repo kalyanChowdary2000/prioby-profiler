@@ -22,6 +22,24 @@ export async function through(total, query, win, fn, all) {
 export const median = (v) => { const s = v.filter((x) => x != null).sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : null }
 export const change = (x, base) => (base ? `${x >= base ? "+" : ""}${(100 * (x - base) / base).toFixed(1)}%` : "")
 
+// overhead.mjs: a round that ran 5% longer than asked (a request hung, the host slept) says nothing about requests a second
+export const tooLong = (took, seconds) => took > 1.05 * seconds
+
+// overhead.mjs: those of the containers that exist. docker stats prints nothing at all when one of its names is unknown
+export async function existing(docker, names) {
+  const out = []
+  for (const n of names) if (await docker("inspect", n).then(() => true, () => false)) out.push(n)
+  return out
+}
+
+// Where a run was measured, for its result file; docker(...args) runs one docker command. Asked in the collector's
+// container: under Docker Desktop the kernel, the CPUs and the load are those of its VM.
+export async function measuredOn(docker, collector) {
+  const { stdout } = await docker("exec", collector, "sh", "-c", "/prioby -version && uname -rm && nproc && cat /proc/loadavg")
+  const [prioby, machine, cpus, load] = stdout.trim().split("\n"), [kernel, arch] = machine.split(" ")
+  return { prioby, kernel, arch, cpus: Number(cpus), loadBefore: load.split(" ").slice(0, 3).map(Number) }
+}
+
 // sampling-rate.mjs: docker stats fields ("12.5%", "1.5GiB") and a series summary
 export const percent = (s) => Number(s.replace("%", ""))
 export const mib = (s) => { const [v, u] = [parseFloat(s), s.replace(/[\d.]/g, "")]; return u.startsWith("GiB") ? v * 1024 : u.startsWith("KiB") ? v / 1024 : v }

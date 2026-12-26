@@ -1,6 +1,19 @@
-# Prioby gaps, verified
+# What is open
 
-Reviewed at commit 531621e6 on 2026-12-19. Six reviewers each covered one area; for each area a second reviewer tried to refute every finding against the code and the live lab (none refuted). A final reviewer looked for topics nobody covered. Some gaps appear in more than one area; they are kept as found.
+What matters most first (2026-12-26):
+
+- **Managed Kubernetes** (EKS, GKE, AKS) and x86_64 nodes. The manifests and the Helm chart ran only in small arm64 clusters: k3s, kind and k3d ([status](../kubernetes.md#status)).
+- **x86_64 servers.** The numbers agree there with the clocks of test programs, and functions have their names, both seen on emulated machines and in CI. What Prioby costs was measured on arm64 only ([where it is tested](../support.md#where-it-is-tested)).
+- **SDKs on package registries.** Only the Node.js and Bun SDK is published (npm). The ones for Python, Ruby, Java and .NET come from this repository ([SDKs](../sdk/README.md)).
+- **The collector's memory after days on a busy host.** v1.3.0 grew to 600 to 700 MiB within a day. The faults behind that are fixed, and on a host that built software and started about 18,000 programs a minute, the process stayed at about 115 MiB from the tenth minute of the test on; its tables in the kernel still rose slowly, from 75 to 93 MiB in the 26 minutes. A run over days is still to be done.
+- **Bun without the SDK, Deno and PyPy** have their CPU time and waits per app only: nothing says how to read their call stacks ([support](../support.md#runtimes-and-images)).
+- **HTTP/2, WebSocket and message queues** are not timed from outside the app. The page's Health names the program and the port ([what is not timed](../numbers.md#what-is-not-timed)).
+
+> **History.** Everything below is a record and is not kept up to date: the gaps found on 2026-12-19, and what became of each by 2026-12-20. It describes older versions, with a Parca agent beside the collector.
+
+## The gaps found on 2026-12-19
+
+Reviewed at commit 531621e6. Six reviewers each covered one area; for each area a second reviewer tried to refute every finding against the code and the live lab (none refuted). A final reviewer looked for topics nobody covered. Some gaps appear in more than one area; they are kept as found.
 
 **117 gaps:** 9 blockers, 72 important, 36 nice. Effort: S = under half a day, M = 1–3 days, L = more.
 

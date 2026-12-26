@@ -9,15 +9,14 @@
 Most problems depend on the host, so please include all of this:
 
 ```sh
-docker compose ps                                              # which containers run, and their health
-docker compose logs --tail 50 prioby                           # the collector's log
-docker compose run --rm prioby -check -server http://parca:7070   # what the host has and what is missing (your PARCA address if it is not on this host)
-uname -r                                                       # kernel version (5.10 or newer is needed)
-uname -m                                                       # x86_64 or aarch64
-ls /sys/kernel/btf/vmlinux                                     # BTF: must exist
+docker compose ps
+docker compose logs --tail 50 prioby
+docker compose run --rm prioby -check -server http://parca:7070
+uname -rm
+ls /sys/kernel/btf/vmlinux
 ```
 
-Run them in the folder with your `compose.yml`. Without Docker: `prioby -check -server <your Parca>` and `journalctl -u prioby -n 50`; on Kubernetes: `kubectl -n parca logs ds/prioby --tail 50`.
+Run them in the folder with your `compose.yml`. The third asks the host what Prioby needs and what is missing; write your own Parca server's address if it is not on this host. `uname` prints the kernel's version (5.10 or newer is needed) and the processor. Without Docker: the two commands of [Check](docs/systemd.md#check); on Kubernetes: `kubectl -n parca logs ds/prioby --tail 50`.
 
 Also say:
 

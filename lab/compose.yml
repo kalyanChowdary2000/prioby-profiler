@@ -1,6 +1,7 @@
 # prioby (the collector) next to a stock Parca server + agent (here: the lab/parca compose project, parca-lab).
-#   docker compose -f lab/compose.yml up -d --build     # deploy
-#   docker compose -f lab/compose.yml down              # rollback: stock Parca keeps running
+#   docker compose -f lab/compose.yml up -d --build
+#   docker compose -f lab/compose.yml down
+# The second takes it away again; the stock Parca keeps running.
 # Minimum privileges, tested on kernel 7.0 (Docker Desktop): no --privileged and no CAP_SYS_ADMIN.
 # Needs kernel 5.10 or newer (the profiler's own minimum); all these capabilities exist there.
 name: prioby-lab # not "prioby": that is deploy/compose.yml, and `down` on one would remove the other's containers

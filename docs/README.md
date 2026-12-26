@@ -6,7 +6,7 @@
 2. [Is my system supported?](support.md): hosts, kernels, platforms, and what you get per language
 3. [Quick start in 5 minutes](quickstart.md): Prioby, a Parca server and a demo shop with known slow functions
 4. [How to use Prioby](how-to-use.md): the whole guide in one place: Docker, Kubernetes, when you need an SDK, the page, CI
-5. [The Prioby page](ui.md): apps, a function's call paths and history, Explore with flame graphs, compare, SDK data, hosts
+5. [The Prioby page](ui.md): apps, a function's call paths and history, Explore with flame graphs, compare, SDK data, Health
 
 **Install**
 
@@ -31,4 +31,5 @@
 - [Compared with other tools](overview.md#compared-with-other-tools)
 - [What is still open](project/gaps.md)
 - [End-to-end test](../tests/e2e/README.md): the scenarios and how to run them
+- [Raw results](../lab/tool-matrix/results/README.md): the files behind the main numbers in these pages
 - Project records, not kept up to date: [plan](project/plan.md), [implementation log](project/IMPLEMENTATION.md), [measurements](project/NOTES.md), [release readiness](project/release-readiness.md), [plan of the page](project/ui-plan.md), [picture of the first collector](architecture.html)

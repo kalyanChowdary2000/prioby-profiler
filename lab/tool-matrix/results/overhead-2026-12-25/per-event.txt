@@ -1,0 +1,13 @@
+prioby-prioby-1            4.26 % of a core      75 MiB
+prioby-parca-1             2.12 % of a core     466 MiB
+eBPF programs: 5.07 % of a core; context switches 23487/s
+   send_enter           1.40 %      3743/s    3738 ns
+   state_change         1.13 %      3400/s    3319 ns
+   recv_piece           1.11 %      3731/s    2975 ns
+   udp_send_enter       0.29 %       885/s    3249 ns
+   native_tracer_entry   0.27 %       114/s   23306 ns
+   connect_enter        0.20 %       321/s    6210 ns
+   udp_recv             0.20 %       886/s    2247 ns
+   udp_close            0.11 %       338/s    3319 ns
+   go_call              0.11 %       130/s    8141 ns
+   fsync_exit           0.10 %       225/s    4589 ns

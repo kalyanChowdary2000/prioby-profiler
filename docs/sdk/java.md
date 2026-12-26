@@ -4,9 +4,11 @@ Shows which of your methods waits for each database query (JDBC) and each HTTP c
 
 ## 1. Get the jar
 
+On a machine with Docker, in this repository (the copy belongs next to your Dockerfile):
+
 ```sh
-sh sdk/java/build.sh                              # in this repository; needs Docker
-cp sdk/java/build/prioby.jar /path/to/your/app/   # next to your Dockerfile
+sh sdk/java/build.sh
+cp sdk/java/build/prioby.jar /path/to/your/app/
 ```
 
 The script says when the jar is ready. The rest of its time (a few minutes) are checks on Java 25, 21 and 17; the first time it also pulls four Java images.
@@ -75,7 +77,7 @@ The SDK never ends, blocks or changes the app: what fails is said once a minute 
 - **Functions** have the names that they have in the CPU data, `long com.shop.OrderRepository.countFor(java.lang.String)`, so one function is one row on the page. With `@Transactional`, Spring gets the connection and commits in its proxy around your method: look at `OrderService$$SpringCGLIB$$0.place`, not `OrderService.place`. In a Kotlin coroutine, `Repo$load$2.invokeSuspend` is code in `Repo.load`.
 - **Spring:** `RestClient`, and a `RestTemplate` from `RestTemplateBuilder`, use `HttpClient` when no other HTTP client is on the class path (Spring Boot 3.4 and newer). `new RestTemplate()` uses `HttpURLConnection`, which the SDK does not time.
 
-**Not timed:** rows that a driver fetches later, in `ResultSet.next()`; `prepareStatement`, which few drivers send to the server; and all other clients. Those are the collector's (`prioby_net`): it names your function when the client waits in the calling platform thread (`HttpURLConnection`, Apache HttpClient, OkHttp, Jedis, MongoDB's sync driver), and shows the app and the port when the client has threads of its own (`WebClient`, gRPC, R2DBC, Lettuce). A GraalVM native image loads no agent.
+**Not timed:** rows that a driver fetches later, in `ResultSet.next()`; `prepareStatement`, which few drivers send to the server; and all other clients. Those are the collector's (`prioby_net`): it names your function when the client waits in the calling platform thread (`HttpURLConnection`, Apache HttpClient, OkHttp, Jedis, MongoDB's sync driver), and shows the app and the port when the client has threads of its own (`WebClient`, gRPC, R2DBC, Lettuce). Once calls overlap on the one connection that Lettuce shares, the collector [lists it as not timed](../numbers.md#what-is-not-timed). A GraalVM native image loads no agent.
 
 ## Count calls of your methods
 
@@ -88,6 +90,8 @@ Sends `prioby_calls`: how often each method was called, and the time from the ca
 - `Repo.save` is the method of every class with that name, nested ones too; `com.shop.Repo.save` of one class; `save` of all classes. Overloaded methods are all counted, each under its own signature. The names are those of a stack trace: in Kotlin, `ShopKt.order` is a function outside a class.
 - A minute after the start, or at the end, the log names those that no class had: `PRIOBY_COUNT: no class loaded so far has Repo.svae`.
 - Methods of the JDK, constructors and `native` methods cannot be counted, nor can Kotlin's `suspend` functions, which return whenever they wait: the log says `… is not counted`. `… is not timed: it is too long` names a method that Java would no longer compile with the two calls in it.
+- At most 10,000 methods are counted, which only an app that makes classes while it runs should reach; the log then says so.
+- While about 100,000 calls of one method wait for their `CompletableFuture`, its further calls are not counted; the log says so. That is for a method that gives every caller the same one, which never ends.
 - One call costs about 0.04 µs. That is nothing for a method that takes 10 µs, and doubles the time of one that only adds two numbers.
 
 ## Memory

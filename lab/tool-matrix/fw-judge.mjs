@@ -16,7 +16,7 @@ import { createRequire } from "node:module"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
-import { norm, shareVerdict, spell, through as throughWith, verdict } from "./lib.mjs"
+import { measuredOn, norm, shareVerdict, spell, through as throughWith, verdict } from "./lib.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const run = promisify(execFile)
@@ -103,7 +103,7 @@ if (!process.argv.includes("--no-restart")) {
 }
 
 // --- load ---
-const runs = []
+const host = await measuredOn((...a) => run("docker", a), "prioby"), runs = []
 for (const name of SELECTED) {
   const t = TARGETS[name]
   const endpoints = KINDS.flatMap((k) => [...(W[k] ?? []), ...(t.extra?.[k] ?? [])])
@@ -200,6 +200,6 @@ for (const res of results) {
   }])))
 }
 const out = join(here, "results", `fw-${new Date().toISOString().replace(/[:.]/g, "-")}.json`)
-writeFileSync(out, JSON.stringify({ seconds: SECONDS, kinds: KINDS, results }, null, 2))
+writeFileSync(out, JSON.stringify({ host, seconds: SECONDS, kinds: KINDS, results }, null, 2))
 console.log(`\nsaved ${out}`)
 process.exit(0)

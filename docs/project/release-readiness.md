@@ -83,7 +83,7 @@ How this list was made: seven reviewers read the repository (collector and insta
 | Multiplexed connections | 🟠 | Cleartext HTTP/2 is no longer timed as rounds; Go gRPC unary calls are timed per call (kernel 6.6+), Python and Node by the SDK (Online Boutique, NOTES). StackExchange.Redis's writer thread is followed to the caller. Open: gRPC streams, gRPC over TLS, Go PIE executables, pipelined Redis (3,947 rounds for 4,090 commands), writer threads of other libraries |
 | Real frameworks | 🟠 | The lab apps are bare servers. Spring, Django/FastAPI, Rails, Express, ORMs and pools are untested; deep framework stacks may crowd the top-N lists |
 | Async file APIs on worker threads | 🟠 | Only synchronous fsync was tested |
-| Runtime versions | 🟠 | One version per runtime, all glibc Debian images; no Alpine/musl, no older LTS. Ruby names verified on Ruby 3.3 arm64 only |
+| Runtime versions | 🟠 | One version per runtime, all glibc Debian images; on Alpine/musl only Python, Node.js and Redis were tried by hand; no older LTS. Ruby names verified on Ruby 3.3 arm64 only |
 | `-calls` for Rust | 🟠 | Release builds inline small functions (lab `score_orders` has no symbol). JIT languages have no call counts at all |
 | Own traffic | 🟢 | SDK uploads to Parca show as app network waits (port 7070) |
 | PHP, Perl, Erlang/Elixir, LuaJIT | 🟢 | Unwinders are on but never tested or mentioned |
@@ -345,7 +345,7 @@ Things only the owner's accounts can do. Everything on the repository side is re
 4. **PyPI:** a pending publisher for project `prioby` (pypi.org → Account settings → Publishing; workflow `release.yml`).
 5. **RubyGems:** a pending trusted publisher for gem `prioby`; its account ID in repository variable `RUBYGEMS_OWNER`.
 6. **NuGet:** a trusted publishing policy on nuget.org for this repository; the nuget.org user name in variable `NUGET_USER`.
-7. **Maven Central:** namespace `io.github.kalyanchowdary2000` on central.sonatype.com; secrets `CENTRAL_USER`, `CENTRAL_PASS` (a Central Portal user token), `MAVEN_GPG_KEY` (armored private key, public key on keys.openpgp.org) and `MAVEN_GPG_PASSPHRASE`. After setting up a registry, use "Re-run failed jobs" on the release run (a re-run skips versions already published).
+7. **Maven Central:** namespace `io.github.kalyanchowdary2000` on central.sonatype.com; secrets `CENTRAL_USER`, `CENTRAL_PASS` (a Central Portal user token), `MAVEN_GPG_KEY` (armored private key, public key on keys.openpgp.org) and `MAVEN_GPG_PASSPHRASE`. After setting up a registry (steps 4 to 7), add its name to the repository variable `SDK_REGISTRIES` (Settings → Secrets and variables → Actions → Variables): any of `pypi rubygems nuget maven`, separated by spaces. A registry that is not named there is skipped, without making the release run red; the next tag publishes to it.
 8. **Private vulnerability reporting:** Settings → Code security → Private vulnerability reporting → Enable. SECURITY.md points reporters to it, with a fallback if it is off.
 9. **Repository description and topics**, and archive the old ebpf repository with a pointer README.
 10. **Section 8 decisions** (name and trademark check, SDK package names, sampling defaults, the public comparison, licensing counsel): record each in plan.md section 7.
