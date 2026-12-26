@@ -2,7 +2,7 @@
 
 `prioby -version` prints the collector's version, and the page's **Health** view shows it for each host. What changed: [CHANGELOG.md](../CHANGELOG.md). Data already in Parca stays as it is.
 
-**Compare builds** and `compare.mjs` give no verdict on two sides that two versions of Prioby measured: after an upgrade, compare two sides from after it ([compare.md](compare.md#when-it-could-not-compare)).
+**Compare** on the page and `compare.mjs` give no verdict on two sides that two versions of Prioby measured: after an upgrade, compare two sides from after it ([compare.md](compare.md#when-it-could-not-compare)).
 
 On Debian, and on Ubuntu with a kernel from before February 2026, make [one setting](install.md#before-you-start) first: without it the collector does not start, on Docker, Kubernetes and systemd alike.
 

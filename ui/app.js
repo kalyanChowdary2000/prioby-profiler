@@ -1,6 +1,6 @@
 // The Prioby page: Apps (an activity monitor), one app, Explore, Compare, SDK data, Health (hosts). Reads only this page's own server (/api/...).
 import { H, fmt, int, pct, amount, perCall, flameGraph, timeChart, chartLines, rateFormat, spark, sortValue, bySortValue, timeOf, zone, toLocalInput, rangeOf, dataStart, compareRows,
-  ago, mergeApps, groupApps, healthLine, nodeMismatch, gettingStarted, compareWindows, compareCommand, buildsOf, fullName, GAP, estimateRuns, waitTotals, ranFor } from "./views.js"
+  ago, mergeApps, groupApps, healthLine, nodeMismatch, gettingStarted, compareWindows, changesOf, aroundChange, inWords, lessOf, compareCommand, buildsOf, fullName, GAP, estimateRuns, waitTotals, ranFor } from "./views.js"
 
 const $ = (s) => document.querySelector(s)
 
@@ -463,7 +463,7 @@ async function app(q) {
   let h = `<div class="crumb"><a href="#/apps">Apps</a> › ${H(container)}</div>
     <div class="apphead"><div><h1>${H(container)}</h1><div class="meta"><span><span class="dot${A.live ? " on" : ""}"></span>${A.live ? "Live" : "Idle"} · last data ${ago(A.last)}</span><span>·</span><span>host ${H(A.nodes.join(", ") || "?")}</span></div></div>
     <div class="spacer"></div><div class="toolbar" style="margin:0">${versions.length ? `<div class="seg" role="group" aria-label="Build">${versions.length > 1 ? `<a href="${href("app", { ...keep, version: "" })}" ${version ? "" : 'class="on" aria-current="true"'}>all builds</a>` : ""}${versions.map((v) => `<a href="${href("app", { ...keep, version: v })}" ${v === version || versions.length === 1 ? 'class="on" aria-current="true"' : ""}>${H(v)}</a>`).join("")}</div>` : ""}
-    ${versions.length > 1 ? `<a class="iconbtn" href="${href("compare", { container, a: versions.at(-2), b: versions.at(-1), ...(appNs ? { namespace: appNs } : {}) })}">Compare builds →</a>` : ""}</div></div>
+    <a class="iconbtn" href="${href("compare", { container, ...(versions.length > 1 ? { a: versions.at(-2), b: versions.at(-1) } : {}), ...(appNs ? { namespace: appNs } : {}) })}">Did it get slower? →</a></div></div>
     <div class="srcs"><span class="muted small">Data from:</span>${src(has.parca, "CPU", out.sides.a.jsCpu ? "the app's CPU" : "CPU per function", "no CPU data")}${src(has.prioby, "Waits", "network and disk waits per function", "no network or disk waits seen")}${src(has.sdk || sdkCpu(out), "Prioby SDK", `${sdkCpu(out) ? "JS CPU, " : ""}async calls and memory per function`, "not installed (optional, adds async calls and memory)")}</div>${coverage(all)}${ownTimeNote()}`
   const big = [[0, "waiting on databases and services"], [1, "waiting on disk flushes"], [2, "in async database calls"], [3, "in async HTTP calls"], [4, "in gRPC calls"]]
     .flatMap(([i, what]) => waitsOf(i).slice(0, 1).map((r) => ({ ...r, what }))).sort((x, y) => y.a.ns - x.a.ns)[0]
@@ -865,64 +865,81 @@ async function explore(q) {
 const GATE = 25 // percent, as compare.mjs --fail-over in docs/compare.md
 // One question: did the new build of an app make anything slower? The verdict is the server's (compare.mjs, the same
 // code as the command line and the GitHub Action), with a row per function and kind below it.
-// mode=time: the same app over two time windows (aFrom/aTo, bFrom/bTo), for an app with no version label.
+// What changed? One of: two builds (a, b: versions); mode=at&at=<ms>: a restart that the collector saw, or a time the reader
+// picks, and the page takes the time around it; mode=time: two time windows (aFrom/aTo, bFrom/bTo). None in the address: the
+// app's two latest builds, else its latest restart, else the page asks.
 async function comparePage(q) {
-  const byTime = q.get("mode") === "time", { apps } = await get("apps")
-  const names = [...new Set(apps.filter((a) => !OWN_STACK(a.container)).sort((x, y) => x.unit - y.unit || x.container.localeCompare(y.container)).map((a) => a.container))], withBuilds = names.filter((c) => buildsOf(apps, c).length > 1)
-  const c = fullName(apps, q.get("container") ?? (byTime ? names[0] : withBuilds[0]) ?? "", q.get("namespace")), rows = apps.filter((a) => a.container === c)
+  const now = Date.now(), [all, { starts, recorded }] = await Promise.all([get("apps"), get("starts", { from: Math.round(Math.min(rangeBounds()[0], now - 864e5)), to: now }).catch(() => ({ starts: [], recorded: true }))])
+  const { apps } = all, mine = apps.filter((a) => !OWN_STACK(a.container)), names = [...new Set([...mine].sort((x, y) => x.unit - y.unit || x.container.localeCompare(y.container)).map((a) => a.container))]
+  // with no app in the address: one with two builds, else the container that restarted last, else the busiest
+  const first = names.find((c) => buildsOf(apps, c).length > 1) ?? starts.findLast((s) => mine.some((a) => a.container === s.container && !a.unit))?.container ?? [...mine].sort((x, y) => x.unit - y.unit || y.netCalls - x.netCalls || y.cpuNs - x.cpuNs)[0]?.container
+  const c = fullName(apps, q.get("container") ?? first ?? "", q.get("namespace")), rows = apps.filter((a) => a.container === c)
   // in several namespaces: one at a time, first one with two builds and the newest data; namespace= (empty) takes them all
   const spaces = [...new Set([...rows].sort((x, y) => y.last - x.last).map((a) => a.namespace))]
   appNs = q.get("namespace") ?? (spaces.length > 1 ? spaces.find((n) => buildsOf(apps, c, n).length > 1) ?? spaces[0] : "")
-  const ns = appNs || spaces.length > 1 ? { namespace: appNs } : {}, versions = buildsOf(apps, c, appNs)
-  const win = byTime ? compareWindows(q, rangeBounds()) : null, asked = q.get("match")
-  const A = byTime ? `${timeOf(win.aFrom, 864e5)} – ${timeOf(win.aTo, 864e5)}` : q.get("a") ?? versions.at(-2) ?? "", B = byTime ? `${timeOf(win.bFrom, 864e5)} – ${timeOf(win.bTo, 864e5)}` : q.get("b") ?? versions.at(-1) ?? ""
-  const keep = { container: c, ...ns, ...(byTime ? { mode: "time", ...win } : { a: A, b: B }) }
+  const ns = appNs || spaces.length > 1 ? { namespace: appNs } : {}, versions = buildsOf(apps, c, appNs), changes = changesOf(starts.filter((s) => s.container === c && (!appNs || s.namespace === appNs)))
+  const mode = q.get("mode") ?? (q.get("a") || q.get("b") || versions.length > 1 ? "builds" : "at"), at = Number(q.get("at")) || (q.get("mode") ? 0 : changes.at(-1)?.from ?? 0)
+  const change = mode === "at" && at ? changes.find((x) => x.from === at) : null, asked = q.get("match"), day = (t) => timeOf(t, now - t > 432e5 ? 864e5 : 0)
+  // with nothing before the page's range, two time ranges start as the two halves of what there is
+  const begins = dataStart(all), halves = begins != null ? [begins + (all.to - begins + GAP) / 2, all.to] : null
+  const win = mode === "time" ? compareWindows(q, halves ?? rangeBounds()) : mode === "at" && at ? aroundChange(change ?? { from: at, to: at }, changes, now) : null
+  const A = win ? `${day(win.aFrom)} – ${day(win.aTo)}` : q.get("a") ?? versions.at(-2) ?? "", B = win ? `${day(win.bFrom)} – ${day(win.bTo)}` : q.get("b") ?? versions.at(-1) ?? ""
+  const keep = { container: c, ...ns, ...(mode === "time" ? { mode, ...win } : mode === "at" ? { mode, at } : { a: A, b: B }) }
   const opt = (list, v, name = (x) => x) => list.map((x) => `<option value="${H(x)}"${x === v ? " selected" : ""}>${H(name(x))}</option>`).join("")
-  const pick = (list) => `<label>App<select name="container" id="c">${opt([...new Set([...list, ...(c ? [c] : [])])], c)}</select></label>${spaces.length > 1 ? `<label>Namespace<select name="namespace" id="ns">${opt([...spaces.filter(Boolean).sort(), ""], appNs, (x) => x || "all")}</select></label>` : ""}`
-  const len = byTime ? win.bTo - win.bFrom : 0, shifted = (back) => href("compare", { ...keep, aFrom: win.bFrom - back, aTo: win.bTo - back }), half = Math.round(win?.bFrom + len / 2)
-  let h = `<h1>${byTime ? "Compare two time ranges" : "Compare builds"}</h1><p class="lead">${byTime ? "Did something get slower after a deploy, a config change or a traffic change? Pick an app and two time ranges." : "Did a new build make anything slower? Pick an app and two of its builds."} Prioby compares every function for the same amount of work: how long its calls take, how many it makes, how many fail, and its CPU.</p>
-    <div class="toolbar"><div class="seg" role="group" aria-label="Compare"><a href="${href("compare", { container: c, ...ns })}"${byTime ? "" : ' class="on" aria-current="true"'}>Two builds</a><a href="${href("compare", { container: c, ...ns, mode: "time" })}"${byTime ? ' class="on" aria-current="true"' : ""}>Two time ranges</a></div></div>` +
-    (byTime ? `<form class="bar" id="f"><input type="hidden" name="mode" value="time">${pick(names)}
+  const named = (x) => `${x.n > 1 ? `${x.n} restarts` : "Restart"} at ${day(x.from)}${x.version && versions.length > 1 ? ` (${x.version})` : ""}, ${ago(x.from, now)}`
+  const kinds = [...(versions.length > 1 || mode === "builds" ? [["builds", versions.length > 1 ? `New build: ${versions.at(-2)} → ${versions.at(-1)}` : "Two builds"]] : []), ...changes.slice(-10).reverse().map((x) => [`at=${x.from}`, named(x)]), ...(change && !changes.slice(-10).includes(change) ? [[`at=${at}`, named(change)]] : []), ["at", "Something else, at a time I pick"], ["time", "Compare two time ranges"]]
+  const shifted = (back) => href("compare", { ...keep, aFrom: win.bFrom - back, aTo: win.bTo - back }), len = mode === "time" ? win.bTo - win.bFrom : 0, half = Math.round(win?.bFrom + len / 2)
+  const asks = mode === "at" && !change
+  let h = `<h1>Compare before and after</h1><p class="lead">You deployed, restarted or changed something: did the app get slower, and which function? Pick the app and the change.</p>
+    <form class="bar" id="f"><label>App<select name="container" id="c">${opt([...new Set([...names, ...(c ? [c] : [])])], c)}</select></label>${spaces.length > 1 ? `<label>Namespace<select name="namespace" id="ns">${opt([...spaces.filter(Boolean).sort(), ""], appNs, (x) => x || "all")}</select></label>` : ""}
+      <label>What changed?<select id="what">${opt(kinds.map(([v]) => v), change ? `at=${at}` : mode, (v) => kinds.find(([k]) => k === v)[1])}</select></label>` +
+    (mode === "builds" ? `<label>Before<select name="a">${opt(versions, A)}</select></label><label>After<select name="b">${opt(versions, B)}</select></label><button>Compare</button>`
+    : asks ? `<input type="hidden" name="mode" value="at"><label>When?<input type="datetime-local" name="at" value="${at ? toLocalInput(at) : ""}" max="${toLocalInput(now)}" required></label><button>Compare</button>`
+    : mode === "time" ? `<input type="hidden" name="mode" value="time">
       <label>Before: from<input type="datetime-local" name="aFrom" value="${toLocalInput(win.aFrom)}" required></label><label>to<input type="datetime-local" name="aTo" value="${toLocalInput(win.aTo)}" required></label>
-      <label>After: from<input type="datetime-local" name="bFrom" value="${toLocalInput(win.bFrom)}" required></label><label>to<input type="datetime-local" name="bTo" value="${toLocalInput(win.bTo)}" required></label><button>Compare</button></form>
-      <p class="small muted">Before: <a href="${shifted(len + GAP)}">the period just before</a> · <a href="${shifted(864e5)}">the same time yesterday</a> · <a href="${href("compare", { ...keep, aFrom: win.bFrom, aTo: half - GAP, bFrom: half })}">the first half of After against its second half</a>. Times in ${H(zone())}. With no window in the link, After is the page's time range.</p>`
-    : `<form class="bar" id="f">${pick(withBuilds)}
-      <label>Before<select name="a">${opt(versions, A)}</select></label><label>After<select name="b">${opt(versions, B)}</select></label><button>Compare</button></form>`)
-  const instead = `<a href="${href("compare", { container: c, ...ns, mode: "time" })}">Compare two time ranges instead</a> (before and after a deploy, with no version label).`
-  if (!byTime && !withBuilds.length && !c) return h + `<div class="box"><b>No app has two builds in this time range.</b> Try a longer time range at the top right, or ${instead}<p class="muted" style="margin:4px 0 0">A build is the app's version label: <code>org.opencontainers.image.version</code> on the Docker image, or <code>app.kubernetes.io/version</code> on the pod. Deploy a new version and widen the time range to cover both.</p></div>`
-  if (!byTime && versions.length < 2) return h + `<p class="muted">${H(c)}${appNs ? ` in namespace ${H(appNs)}` : ""} has ${versions.length ? `only one build (${H(versions[0])})` : "no build label"} in this time range. Pick a longer time range at the top right to cover both builds, or ${instead}</p>`
-  if (!byTime && (!A || !B || A === B)) return h + `<p class="muted">Pick two different builds.</p>`
-  if (!c) return h + `<p class="muted">No app in this time range.</p>`
+      <label>After: from<input type="datetime-local" name="bFrom" value="${toLocalInput(win.bFrom)}" required></label><label>to<input type="datetime-local" name="bTo" value="${toLocalInput(win.bTo)}" required></label><button>Compare</button>` : "") + `</form>` +
+    (mode === "time" ? `<p class="small muted">Before: <a href="${shifted(len + GAP)}">the period just before</a> · <a href="${shifted(864e5)}">the same time yesterday</a> · <a href="${href("compare", { ...keep, aFrom: win.bFrom, aTo: half - GAP, bFrom: half })}">the first half of After against its second half</a>. Times in ${H(zone())}.</p>`
+    : asks ? `<div class="chips"><span class="muted small">Or it was</span>${[5, 15, 30, 60, 180].map((m) => `<a class="chip" href="${href("compare", { container: c, ...ns, mode: "at", at: Math.floor(now / 1e4) * 1e4 - m * 6e4 })}">${m < 60 ? `${m} min` : `${m / 60} h`} ago</a>`).join("")}</div>` : "")
+  if (!c) return h + `<div class="box"><b>No app has data in this time range.</b> Pick a longer one at the top right, or see <a href="#/hosts">Health</a>.</div>`
+  if (mode === "at" && !at) return h + `<div class="box"><b>When did ${H(c)} change?</b> ${changes.length ? "Pick one of its restarts, or type in a time." : !recorded ? "Type in the time, or click one of those above." : `Prioby has seen no restart of it in the last ${Math.round((now - Math.min(rangeBounds()[0], now - 864e5)) / 36e5)} hours. Type in when you changed something, or click one of the times above.`}
+    <p class="muted" style="margin:4px 0 0">${recorded ? "The next time it is deployed or restarts, this page finds it by itself." : "The collector that is running does not record restarts. Update it to v1.5.0 or newer, and this page finds them by itself."}</p></div>`
+  if (mode === "builds" && versions.length < 2 && !(A && B)) return h + `<div class="box"><b>${H(c)} has ${versions.length ? `only one build (${H(versions[0])})` : "no build label"} in this time range.</b> Pick a longer time range at the top right, or a restart or a time under “What changed?”.</div>`
+  if (mode === "builds" && (!A || !B || A === B)) return h + `<p class="muted">Pick two different builds.</p>`
   const top = Number(q.get("top")) || 15
   let out
-  try { out = await get("compare", { container: c, ...(byTime ? { aFrom: win.aFrom, aTo: win.aTo, bFrom: win.bFrom, bTo: win.bTo } : { a: A, b: B }), namespace: appNs, match: asked ?? "auto", failOver: GATE, top }) } catch (e) { return h + `<p class="err">${H(e.message)}</p>` }
+  try { out = await get("compare", { container: c, ...(win ? { aFrom: win.aFrom, aTo: win.aTo, bFrom: win.bFrom, bTo: win.bTo } : { a: A, b: B }), namespace: appNs, match: asked ?? "auto", failOver: GATE, top }) } catch (e) {
+    const side = /^([AB]): no data/.exec(e.message)?.[1]
+    return h + (side && win ? `<div class="box"><b>Prioby has no data of ${H(c)} from ${side === "A" ? "before" : "after"} the change (${side === "A" ? A : B}).</b> ${side === "A" ? "It was not running then, or Prioby was not. Pick a later time, or come back after the next change." : "It is not running, or it changed only a moment ago: wait a minute and reload."}</div>` : `<p class="err">${H(inWords(e.message))}</p>`)
+  }
   // a kind with no signal of its own (GC, incoming requests) goes by its title
-  const list = compareRows(out, (title, i) => SIGNALS[i] && [KIND_LABEL[SIGNALS[i][0]], SIGNALS[i][2]], [cpuLabel(out), "var(--cpu)"]), better = list.filter((r) => r.change < -GATE).length
-  const { gate } = out, [after, before] = byTime ? ["After", "before"] : [H(B), H(A)], n = gate.slower.length, count = (k, noun) => `${int(k)} ${noun}${k === 1 ? "" : "s"}`
-  const ran = (s) => [s.from, s.to].map((t) => timeOf(Date.parse(t), 864e5)).join(" to ")
+  const list = compareRows(out, (title, i) => SIGNALS[i] && [KIND_LABEL[SIGNALS[i][0]], SIGNALS[i][2]], [cpuLabel(out), "var(--cpu)"])
+  const since = change ? `after ${change.n > 1 ? "the restarts" : "the restart"} at ${day(at)}` : mode === "at" ? `after ${day(at)}` : "in the second time range"
+  const { gate } = out, better = gate.faster ?? [], n = gate.slower.length, count = (k, noun) => `${int(k)} ${noun}${k === 1 ? "" : "s"}`
+  const ran = (s) => [s.from, s.to].map((t) => day(Date.parse(t))).join(" – "), span = (side, name) => win ? ran(side) : H(name)
   // a function opens in B's build, or in B's window
-  const link = (fn) => byTime ? `#/fn?${H(new URLSearchParams({ container: c, version: "", fn, ...ns, from: win.bFrom, to: win.bTo }))}` : fnHref(c, B, fn)
+  const link = (fn) => win ? `#/fn?${H(new URLSearchParams({ container: c, version: "", fn, ...ns, from: win.bFrom, to: win.bTo }))}` : fnHref(c, B, fn)
   const where = (x) => [x.at && `In <span class="mono">${H(x.at)}</span>`, x.by && `${x.at ? "called" : "Called"} by <span class="mono">${H(x.by)}</span>`].filter(Boolean).join(", ")
-  const causes = n ? `<ul class="small">${gate.slower.slice(0, 10).map((x) => `<li>${x.at ? `<a class="mono" href="${link(x.fn)}">${H(x.fn)}</a>` : `<b>${H(x.fn)}</b>`}: ${H(x.text)}.<br><span class="muted">${where(x) && `${where(x)}. `}Next: ${H(x.next)}</span></li>`).join("")}</ul>${n > 10 ? `<p class="small">These are the worst 10. The table marks more with ▲.</p>` : ""}` : ""
+  const causes = n ? `<ul class="small">${gate.slower.slice(0, 10).map((x) => `<li>${x.at ? `<a class="mono" href="${link(x.fn)}">${H(x.fn)}</a>` : `<b>${H(x.fn)}</b>`}: ${H(inWords(x.text))}.<br><span class="muted">${where(x) && `${where(x)}. `}Next: ${H(x.next)}</span></li>`).join("")}</ul>${n > 10 ? `<p class="small">These are the worst 10. The table marks more with ▲.</p>` : ""}` : ""
+  const gains = better.length ? `<p class="small"><b>Got better:</b></p><ul class="small">${better.slice(0, 5).map((x) => `<li><a class="mono" href="${link(x.fn)}">${H(x.fn)}</a>: ${lessOf(x)}</li>`).join("")}</ul>` : ""
   const [state, icon, says] = {
-    slower: ["bad", "✕", `<b>${after} is slower than ${before}.</b> Worse by more than ${GATE}%, for the same work:${causes}`],
-    pass: ["good", "✓", `<b>${after} is not slower than ${before}.</b> Nothing got more than ${GATE}% slower for the same work (${count(gate.functions, "function")}${gate.routes ? ` and ${count(gate.routes, "route")}` : ""} judged${gate.rose ? `; ${int(gate.rose)} rose, which other traffic may explain` : ""})${better ? `; ${count(better, "row")} below got faster` : ""}.`],
-    unknown: ["wait", "?", `<b>Prioby cannot tell if ${after === "After" ? "after" : after} is slower than ${before}.</b><p class="small">${H(gate.why.join(" "))}</p>${causes && `<p class="small">What differs, without a verdict:</p>${causes}`}`],
+    slower: ["bad", "✕", `<b>${win ? `${H(c)} got slower ${since}` : `${H(B)} is slower than ${H(A)}`}.</b> Worse by more than ${GATE}%, for the same work:${causes}${gains}`],
+    pass: ["good", "✓", `<b>${win ? `${H(c)} ${better.length ? "got faster" : "did not get slower"} ${since}` : `${H(B)} is ${better.length ? "faster" : "not slower"} than ${H(A)}`}.</b> Nothing got more than ${GATE}% slower for the same work (${count(gate.functions, "function")}${gate.routes ? ` and ${count(gate.routes, "route")}` : ""} judged${gate.rose ? `; ${int(gate.rose)} rose, which other traffic may explain` : ""}).${gains}`],
+    unknown: ["wait", "?", `<b>Prioby cannot tell yet if ${win ? `${H(c)} got slower ${since}` : `${H(B)} is slower than ${H(A)}`}.</b><p class="small">${H(inWords(gate.why.join(" ")))}</p>${causes && `<p class="small">What differs, without a verdict:</p>${causes}`}${gains}`],
   }[gate.result]
   h += `<div class="verdict ${state}"><span class="vicon" aria-hidden="true">${icon}</span><div>${says}</div></div>` +
-    `<p class="small muted">Data compared: A, before, from ${ran(out.sides.a)}; B, after, from ${ran(out.sides.b)}. ${gate.notes.map((t) => H(t)).join(" ")}</p>`
-  const chg = (r) => r.slower ? `<span class="delta bad">▲ ${H(r.slower)}</span>` : r.change == null ? `<span class="muted small">${H(r.note) || "—"}</span>`
-    : r.change < -GATE ? `<span class="delta good">▼ ${fmt(-r.change, 0)}% less</span>` : `<span class="muted">≈ same (${r.change > 0 ? "+" : ""}${fmt(Math.round(r.change) || 0, 0)}%)</span>`
+    `<p class="small muted">Before: ${ran(out.sides.a)}. After: ${ran(out.sides.b)}${change ? ", without the first 30 seconds, in which an app that starts is busier" : ""}.</p>${gate.notes.length ? `<details class="small muted" style="margin:0 0 12px"><summary>About this comparison</summary><ul>${gate.notes.map((t) => `<li>${H(inWords(t))}</li>`).join("")}</ul></details>` : ""}`
+  const chg = (r) => r.faster ? `<span class="delta good">▼ ${H(r.faster)}</span>` : r.slower ? `<span class="delta bad">▲ ${H(r.slower)}</span>` : r.change == null ? `<span class="muted small">${H(r.note) || "—"}</span>`
+    : `<span class="muted">${Math.abs(r.change) > GATE ? "not steady enough to judge" : "≈ same"} (${r.change > 0 ? "+" : ""}${fmt(Math.round(r.change) || 0, 0)}%)</span>`
   const chip = (label, on, match) => `<a class="chip${on ? " on" : ""}" href="${href("compare", { ...keep, ...match })}">${label}</a>`
   h += `<div class="toolbar"><span class="muted small">Functions:</span>${chip("your code", asked == null, {})}${chip("all", asked === "", { match: "" })}${asked ? chip(H(asked), true, { match: asked }) : ""}</div>` +
-    table([["Function"], ["Spent on"], [`Before (${H(A)})`, "n"], [`After (${H(B)})`, "n"], ["Change", "n"]],
-      list.map((r) => `<tr><td class="fn">${r.route ? `<span class="mono">${H(r.fn)}</span>` : `<a class="mono" href="${link(r.fn)}">${H(r.fn)}</a>`}</td><td><span class="kind" style="--k:${r.sig[1]}"><i></i>${H(r.sig[0])}</span></td><td class="n">${r.before} <span class="muted small">${r.what}</span></td><td class="n">${r.after}</td><td class="n">${chg(r)}</td></tr>`), "No functions to compare.") +
-    `<p class="muted small">${asked ? `Judged: the functions that match <code>${H(asked)}</code>.` : `Every function is judged; the table shows the top ${top} of each kind.`} How: each side is cut into ten parts of equal work. A function is slower when nearly every part after is more than ${GATE}% above nearly every part before, so one slow minute or a few very slow calls do not count. The change of CPU is for the same work: a share of the app's CPU also moves when another function changes.${byTime ? " Both windows hold every build that ran in them." : ""}</p>`
+    table([["Function"], ["Spent on"], [`Before (${span(out.sides.a, A)})`, "n"], [`After (${span(out.sides.b, B)})`, "n"], ["Change", "n"]],
+      list.map((r) => `<tr><td class="fn">${r.route ? `<span class="mono">${H(r.fn)}</span>` : `<a class="mono" href="${link(r.fn)}">${H(r.fn)}</a>`}</td><td><span class="kind" style="--k:${r.sig[1]}"><i></i>${H(r.sig[0])}</span></td><td class="n">${r.before} <span class="muted small">${r.what}${r.rateA && ` · ${r.rateA}`}</span></td><td class="n">${r.after}${r.rateB && ` <span class="muted small">· ${r.rateB}</span>`}</td><td class="n">${chg(r)}</td></tr>`), "No functions to compare.") +
+    `<p class="muted small">${asked ? `Judged: the functions that match <code>${H(asked)}</code>.` : `Every function is judged; the table shows the top ${top} of each kind.`} How: each side is cut into ten parts of equal work. A function is slower when nearly every part after is more than ${GATE}% above nearly every part before, so one slow minute or a few very slow calls do not count. The change of CPU is for the same work: a share of the app's CPU also moves when another function changes.${mode === "time" ? " Both windows hold every build that ran in them." : ""}</p>`
   // the same check from a shell or CI: windows as epoch ms; versions with --since, which counts back from when it runs
-  const since = custom ? `${Math.ceil((Date.now() - custom[0]) / 6e4)}m` : $("#since").value
-  const cmd = compareCommand({ container: c, namespace: appNs, a: byTime ? { from: win.aFrom, to: win.aTo } : { version: A }, b: byTime ? { from: win.bFrom, to: win.bTo } : { version: B }, since, match: asked, top, gate: GATE })
+  const back = custom ? `${Math.ceil((Date.now() - custom[0]) / 6e4)}m` : $("#since").value
+  const cmd = compareCommand({ container: c, namespace: appNs, a: win ? { from: win.aFrom, to: win.aTo } : { version: A }, b: win ? { from: win.bFrom, to: win.bTo } : { version: B }, since: back, match: asked, top, gate: GATE })
   h += `<details class="flame"><summary>Reproduce in CI</summary><pre class="cmd">${H(cmd)}</pre>
-    <p class="small muted">The same verdict as on this page (docs/compare.md). ${byTime ? "The windows are fixed times (epoch ms): the command reads the same minutes while Parca still holds them." : "<code>--since</code> counts back from when the command runs."}</p></details>`
+    <p class="small muted">The same verdict as on this page (docs/compare.md). ${win ? "The windows are fixed times (epoch ms): the command reads the same minutes while Parca still holds them." : "<code>--since</code> counts back from when the command runs."}</p></details>`
   return h
 }
 
@@ -1013,10 +1030,11 @@ async function draw(silent) {
       e.preventDefault()
       const p = Object.fromEntries(new FormData(f))
       if (page === "app") p.container = q.get("container")
-      for (const k of ["aFrom", "aTo", "bFrom", "bTo"]) if (p[k]) p[k] = new Date(p[k]).getTime() // datetime-local, in the reader's time zone
+      for (const k of ["at", "aFrom", "aTo", "bFrom", "bTo"]) if (p[k]) p[k] = new Date(p[k]).getTime() // datetime-local, in the reader's time zone
       go(page === "app" ? "app" : "compare", p)
     })
-    const mode = q.get("mode") ? { mode: q.get("mode") } : {}
+    const mode = q.get("mode") === "time" ? { mode: "time" } : {} // another app has restarts of its own
+    $("#what")?.addEventListener("change", (e) => { const [kind, at] = e.target.value.split("="); go("compare", { container: $("#c").value, ...($("#ns") ? { namespace: $("#ns").value } : {}), ...(kind === "builds" ? {} : { mode: kind, ...(at ? { at } : {}) }) }) })
     $("#c")?.addEventListener("change", (e) => go("compare", { container: e.target.value, ...mode }))
     $("#ns")?.addEventListener("change", (e) => go("compare", { container: $("#c").value, namespace: e.target.value, ...mode }))
   }

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+**Compare works without version labels.** It answers "I changed something: did the app get slower or faster, and which function?"
+
+- **Restarts are found by themselves:** the collector records when an app starts (`prioby_start`): a deploy, a restart, a reload of `bun --watch`. Compare opens on the latest one, and puts the time before it next to the time after it. It had nothing to pick from when no app had two version labels.
+- Or pick a time ("15 min ago"), in place of four dates. Two builds and two time ranges are still there.
+- **What got faster** is named too, and judged as strictly as what got slower. A row said "less" for any drop, also one by chance.
+- **Fewer false alarms, and more N+1s found, without `-in`:** when an app's calls changed by different amounts, their number per second and the app's CPU now tell which of them are more traffic. In 360 simulated apps each, with no change in the code: 78 were called slower when one route got 3 to 10 times busier (before 120), and 40 with another mix of requests (before 51). An N+1 beside a background timer was found in all 360 (before 337). This holds for `compare.mjs` in CI too.
+- The table says how often each function was called, next to the time per call.
+- Plain words: Before and After for A and B, your own time zone, and what to do when there is no data.
+
 ## v1.4.1 — 2026-12-26
 
 **If you profile a Bun app, use this version instead of v1.4.0.** There, a Bun app that does little got no function names, or only after a restart under a running collector.

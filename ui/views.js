@@ -103,6 +103,25 @@ export function compareWindows(q, [from, to]) {
   const a = [n("aFrom") ?? b[0] - GAP - len, n("aTo") ?? b[0] - GAP]
   return Object.fromEntries([["aFrom", a[0]], ["aTo", a[1]], ["bFrom", b[0]], ["bTo", b[1]]].map(([k, v]) => [k, Math.round(v)]))
 }
+// An app's changes, oldest first, from its starts (/api/starts): those less than two minutes apart are one, as when a deploy
+// replaces its containers one by one or an editor saves again and again
+export function changesOf(starts) {
+  const out = []
+  for (const { at, version } of starts) {
+    const last = out.at(-1)
+    if (last && at - last.to < 12e4) Object.assign(last, { to: at, version, n: last.n + 1 }); else out.push({ from: at, to: at, version, n: 1 })
+  }
+  return out
+}
+// The two time windows around a change: up to an hour on each side, and no further than the changes next to it. After it, the
+// first 30 seconds are left out: an app that starts is busier than it will be.
+export const SETTLE = 30e3
+export function aroundChange({ from, to }, changes, now) {
+  const prev = changes.filter((c) => c.to < from).at(-1), next = changes.find((c) => c.from > to), last = next ? next.from - GAP : now
+  return { aFrom: Math.max(from - 36e5, prev ? prev.to + SETTLE : 0), aTo: from - GAP, bFrom: Math.min(to + SETTLE, last - GAP), bTo: Math.min(to + 36e5, last) }
+}
+// compare.mjs calls the two sides A and B, as its options do, and writes times in UTC; the page says Before and After, in the reader's time
+export const inWords = (text) => text.replace(/\bA\b/g, "Before").replace(/\bB\b/g, "After").replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, (t) => timeOf(Date.parse(t), DAY))
 // The compare.mjs command for a Compare view: each side { version } or { from, to } (epoch ms, as the CLI takes them);
 // since: how far back version sides look; namespace: the app's Kubernetes namespace, or none. The CLI's --container is
 // a regular expression for the whole name
@@ -132,17 +151,22 @@ export function buildsOf(apps, container, namespace) {
 // Compare's rows, one per function and kind, with what the gate (compare.mjs) said of it: slower, by what; else the
 // change in percent for the same work, or a note why there is none. What got slower comes first.
 // sigOf(title, i): [label, color] for a wait kind of out.waits, or nothing to use its title; cpuSig: [label, color]
+const LESS = { time: "faster", calls: "fewer calls", cpu: "less CPU", lock: "less waiting" }
+export const lessOf = ({ how, ratio }) => how === "failed" ? "fails less often" : `${ratio == null || ratio === Infinity ? "many times" : `${fmt(ratio, ratio < 9.95 ? 1 : 0)}×`} ${LESS[how]}`
+const NOTES = { "only in A": "not seen after", "only in B": "not seen before" }
 const MORE = { time: "the time", calls: "the calls", cpu: "the CPU", lock: "the waiting", new: "the waiting" }
 export function compareRows(out, sigOf, cpuSig) {
   const t = (ns) => ns == null ? "—" : amount(ns, "nanoseconds"), rows = []
+  // how often a side made the calls, while it ran
+  const rate = (w, calls) => { const s = out.sides?.[w], n = s && calls / (Date.parse(s.to) - Date.parse(s.from)) * 1e3; return !n || !isFinite(n) ? "" : n >= 1 ? `${fmt(n, n < 9.95 ? 1 : 0)}/s` : n * 60 >= 1 ? `${fmt(n * 60, 0)}/min` : `${int(calls)} in all` }
   const add = (r, sig, what, show) => {
     if (r.how === "calls" || r.how === "failed") [what, show] = ["calls", (x) => int(x.calls)]
-    rows.push({ fn: r.fn, route: r.route, sig, what, before: show(r.a), after: show(r.b), note: r.why ?? "", change: r.gate || r.why || r.ratio == null ? null : 100 * (r.ratio - 1),
+    rows.push({ fn: r.fn, route: r.route, sig, what, before: show(r.a), after: show(r.b), rateA: rate("a", r.a.calls), rateB: rate("b", r.b.calls), note: NOTES[r.why] ?? inWords(r.why ?? ""), faster: r.faster ? lessOf(r.faster) : "", change: r.gate || r.why || r.ratio == null ? null : 100 * (r.ratio - 1),
       slower: !r.gate ? "" : r.how === "failed" ? "fails more often" : r.ratio == null ? "new" : `${fmt(r.ratio, r.ratio < 9.95 ? 1 : 0)}× ${MORE[r.how]}` })
   }
   Object.entries(out.waits).forEach(([title, list], i) => { for (const r of list) add(r, sigOf(title, i) || [title, "var(--wait)"], r.route ? "per request" : "per call", (x) => t(x.nsPerCall)) })
   for (const r of out.cpu) if (r.a.calls && r.b.calls) add(r, cpuSig, "CPU per call", (x) => t(x.nsPerCall)); else add(r, cpuSig, "share of CPU", (x) => pct(x.share))
-  const rank = (r) => r.slower ? Infinity : r.change ?? -Infinity
+  const rank = (r) => r.slower ? Infinity : r.faster ? 1e9 : r.change ?? -Infinity
   return rows.sort((x, y) => (rank(y) > rank(x)) - (rank(y) < rank(x)))
 }
 

@@ -492,7 +492,9 @@ export function compare(A, B, { fns, match, top = 15, failOver = null, every = f
   }
   if (failOver != null) {
     const { marks, judged, idle, rises, work, cpu: judgedCpu, ...verdict } = gate(A, B, { own, filter, fns, failOver, blocked, notes }), lift = 1 + failOver / 100
-    out.gate = verdict
+    // what got faster is what would be slower the other way round: judged as strictly
+    const back = blocked.hard.length ? { slower: [], marks: new Map() } : gate(B, A, { own, filter, fns, failOver, blocked, notes: [] }), better = ({ how }) => how !== "new"
+    out.gate = { ...verdict, faster: back.slower.filter(better).map(({ fn, kind, how, ratio }) => ({ fn, kind, how, ratio })) }
     out.regressions = verdict.slower.map((c) => `${c.fn}: ${c.text}`.replace(/\s+/g, " ")) // one line each: in a job's log, a line of a name could read as a command to the runner
     for (const [title, rows] of [["cpu", out.cpu], ...Object.entries(out.waits)]) for (const r of rows) {
       const { a, b } = r, key = `${title}\n${r.fn}`, cpu = title === "cpu", rise = rises.get(key), rose = () => `+${Math.round(100 * (r.ratio - 1))}%, not judged as slower: `
@@ -500,6 +502,7 @@ export function compare(A, B, { fns, match, top = 15, failOver = null, every = f
       const [x, y] = [a, b].map(({ ns }, w) => judgedCpu[w] ? judgedCpu[w][r.fn] ?? 0 : ns)
       r.ratio = a.calls && b.calls && a.nsPerCall ? b.nsPerCall / a.nsPerCall : cpu && work && x ? y / x / work : null
       if (marks.has(key)) { Object.assign(r, { gate: "slower", ...marks.get(key), ...(a.ns || a.calls ? {} : { ratio: null }) }); continue }
+      if (back.marks.has(key) && better(back.marks.get(key))) { r.faster = back.marks.get(key); continue }
       const why = IDLE.has(title) ? "includes idle time, not judged" : !a.ns && !a.calls ? "only in B" : !b.ns && !b.calls ? "only in A"
         : (cpu ? Math.max(a.ns, b.ns) < MIN_CPU : Math.min(a.calls, b.calls) < MIN_CALLS) ? `too few ${cpu ? "CPU samples" : "calls"} to judge`
         : r.ratio == null ? cpu && work && a.ns ? "not judged: in A it ran only while no requests were counted" : "not judged: nothing tells how much work each side did"
@@ -584,8 +587,13 @@ function gate(A, B, { own, filter, fns, failOver, blocked, notes }) {
   const cpuNs = sides.map((parts, w) => sum(only(parts, w).flatMap((x) => (x.cpu ?? []).map((s) => s.value)))), cpuUp = measured && cpuNs.every((v) => v > MIN_CPU) ? up(cpuNs) : null
   const votes = [...makes.get(ALL).values()].filter(known).map((x) => [up(x), 1 / (0.02 + 1 / x[0] + 1 / x[1])]).sort((x, y) => x[0] - y[0]), off = (x) => Math.abs(Math.log(x / cpuUp))
   const vote = (q) => { let left = q * sum(votes.map(([, k]) => k)); return votes.find(([, k]) => (left -= k) <= 0)?.[0] }, some = votes.length > 2
-  // three paths or more outvote the odd one; of two, the one that moved like the app's CPU
-  const traffic = perRequest || !votes.length ? 1 : some ? vote(0.5) : votes.reduce((x, y) => (cpuUp ? off(y[0]) < off(x[0]) : y[1] > x[1]) ? y : x)[0]
+  // three paths or more outvote the odd one. Of two, or when they are split (one function makes ten times the calls, the
+  // others as many), the one that made as many calls a second as before, when the app's CPU rose much less than the other:
+  // ten times the traffic would have cost more. Else the one that moved like the app's CPU
+  const peak = (xs) => xs.reduce((x, y) => Math.max(x, y), 0)
+  const pace = all[1] / sum(secs[1]) / (all[0] / sum(secs[0])), split = some && cpuUp && vote(0.75) >= 1.5 * vote(0.25), picks = split ? [0.5, 0.25, 0.75].map(vote) : some ? [vote(0.5)] : votes.map(([x]) => x).reverse()
+  const level = picks.length > 1 && cpuUp ? picks.find((x) => Math.abs(Math.log(x * pace)) < Math.log(1.25) && cpuUp * pace < Math.sqrt(peak(picks) * pace)) : null
+  const traffic = perRequest || !votes.length ? 1 : level ?? picks.reduce((x, y) => (cpuUp ? off(y) < off(x) : y > x) ? y : x)
   // sure of the traffic: requests, or paths that agree with each other and with the app's CPU
   const trusted = perRequest || (some && vote(0.75) < 1.5 * vote(0.25) && cpuUp != null && off(traffic) < Math.log(2))
   const perWork = (v, w) => only(v.map((x, i) => x / Math.max(1, work[w][i]) / (w ? traffic : 1)), w), perSec = (v, w) => only(v.map((x, i) => x / secs[w][i]), w)
@@ -611,7 +619,7 @@ function gate(A, B, { own, filter, fns, failOver, blocked, notes }) {
   // How much more of the work came to a function than in A, at least 1: a busier route is not slower. The requests of its
   // handler tell (-in), or its calls, when all of them moved alike. Else it can be as much as the route that grew most
   // (without -in, the path of calls), less what chance explains. k: that factor; told: by the requests of its handler
-  const grew = (x) => Math.max(1, up(x) / traffic), noise = (x) => Math.exp(Math.sqrt(1 / x[0] + 1 / x[1])), peak = (xs) => xs.reduce((x, y) => Math.max(x, y), 0)
+  const grew = (x) => Math.max(1, up(x) / traffic), noise = (x) => Math.exp(Math.sqrt(1 / x[0] + 1 / x[1]))
   const seen = (x) => [...x?.values() ?? []].filter(([a, b]) => a && b >= MIN_CALLS), got = perRequest ? seen(new Map([...asks.get(ALL)].filter(([k]) => !PROBE.test(k)))) : seen(makes.get(ALL)), most = perRequest ? peak([1, ...got.map(up)]) : Infinity, sure = peak([1, ...got.map((x) => grew(x) / noise(x))])
   const came = (m, most = Infinity) => new Map([...m].map(([fn, x]) => [fn, seen(x)]).filter(([fn, xs]) => fn !== ALL && xs.length).map(([fn, xs]) => {
     const alike = peak(xs.map((x) => up(x) / noise(x))) * peak(xs.map((x) => 1 / up(x) / noise(x))) < MORE
@@ -759,7 +767,7 @@ function gate(A, B, { own, filter, fns, failOver, blocked, notes }) {
     : !judged.size ? `No function has enough calls or CPU on both sides: A made ${Math.round(all[0])} calls and used ${dur(cpuNs[0])} of CPU, B ${Math.round(all[1])} and ${dur(cpuNs[1])}.` : null
   if (reason && !hard.length && !soft.length) soft.push(reason) // it follows from what unlike() found
   // one or two kinds of calls that moved apart from the CPU: other traffic, or other calls per request?
-  if (!perRequest && !some && cpuUp && off(traffic) > Math.log(2.5)) hard.push(`${traffic > cpuUp ? "B" : "A"} made ${times(Math.max(traffic / cpuUp, cpuUp / traffic))} the calls of ${traffic > cpuUp ? "A" : "B"} for the same CPU, and nothing tells whether that is other traffic or other calls per request. ${ask}`)
+  if (!perRequest && !some && cpuUp && level == null && off(traffic) > Math.log(2.5)) hard.push(`${traffic > cpuUp ? "B" : "A"} made ${times(Math.max(traffic / cpuUp, cpuUp / traffic))} the calls of ${traffic > cpuUp ? "A" : "B"} for the same CPU, and nothing tells whether that is other traffic or other calls per request. ${ask}`)
   const added = [...fresh].filter(([, v]) => v >= 0.01).sort((x, y) => y[1] - x[1]).slice(0, 10).map(([f]) => f), open = [...rises.values()].filter((h) => !h.told && !slower.some((x) => x.fn === h.fn)).sort((x, y) => (x.fn === ALL) - (y.fn === ALL))
   const facts = [short && requests.some((v) => sum(v)) && (perRequest ? `Requests were counted in only a part of the work of ${short} ${gap}: CPU and numbers of calls are compared for that part.` : `Too few requests were counted in ${short} ${gap}, so the gate compares by calls, not per request.`),
     speed && `B had ${speed.toFixed(2)} times A's traffic, per container and second (${perRequest ? "its incoming requests" : trusted ? "from the calls it makes" : "from the calls it makes, and uncertain: a rise counts only if it shows per second too, and more calls only from three times as many"}).`,

@@ -238,7 +238,7 @@ What each page shows: [ui.md](ui.md). What the numbers mean (exact counts versus
 
 Give each build a version: the `org.opencontainers.image.version` label in Docker, `app.kubernetes.io/version` on the pod, or `PRIOBY_VERSION` for SDK data.
 
-**On the page**: **Compare builds**, pick the app and the two versions. The answer is at the top: slower, not slower, or cannot tell, with the reason. A slower function comes with how much slower it got, where it is in the code and what to look at next. Below it, every function has its numbers before and after. No versions? Compare two time ranges.
+**On the page**: **Compare**, pick the app and what changed: two versions, one of its restarts (the page finds them by itself), or a time. The answer is at the top: slower, faster, not slower, or cannot tell, with the reason. A slower function comes with how much slower it got, where it is in the code and what to look at next. Below it, every function has its numbers before and after.
 
 **In CI**: the same answer from a terminal. Node 20.3 or newer, no packages:
 

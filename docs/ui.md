@@ -1,6 +1,6 @@
 # The Prioby page
 
-The Prioby page is where you read Prioby's data. For each app it lists the functions that waited on the database, other services and the disk, with calls and time per call. Click a function to see its call paths, who called it, what it called, and how it changed over time. The menu has three pages: Apps, Compare builds (is the new build slower?) and Health (is Prioby working?).
+The Prioby page is where you read Prioby's data. For each app it lists the functions that waited on the database, other services and the disk, with calls and time per call. Click a function to see its call paths, who called it, what it called, and how it changed over time. The menu has three pages: Apps, Compare (is the new build slower?) and Health (is Prioby working?).
 
 It is one small container. It only reads: Parca's HTTP query API, and each collector's status. Parca is the store; it is not changed. Parca still serves its own page on its port, but you do not need it.
 
@@ -28,7 +28,7 @@ No apps? The page shows **Getting started** in their place: one line per step, o
 
 ## One app
 
-One page with everything Prioby knows about the app, from every source at once. The header says whether it is live, its host and its builds (**Compare builds** when there are two or more: it compares the two with the latest data, older as Before). **Data from** shows what arrives for it: **CPU** (per function), **Waits** (network and disk, per function) and the **Prioby SDK** (async calls and memory per function, optional). Two senders replace the sampled CPU per function, and the CPU column says which: **JS CPU (Bun SDK)** from the Bun SDK, and **CPU (Prioby collector)** of Ruby and Bun from the collector's `-ruby-cpu` (both send `prioby_cpu`; the page tells them apart by the SDK's `sdk_version` label).
+One page with everything Prioby knows about the app, from every source at once. The header says whether it is live, its host and its builds (**Did it get slower?** compares its two latest builds, or the time before and after its latest restart). **Data from** shows what arrives for it: **CPU** (per function), **Waits** (network and disk, per function) and the **Prioby SDK** (async calls and memory per function, optional). Two senders replace the sampled CPU per function, and the CPU column says which: **JS CPU (Bun SDK)** from the Bun SDK, and **CPU (Prioby collector)** of Ruby and Bun from the collector's `-ruby-cpu` (both send `prioby_cpu`; the page tells them apart by the SDK's `sdk_version` label).
 
 Then: the function of your own code that waited longest; CPU, network calls, disk flushes and memory (average, now, and a line over the range); **Peak times**, the slice of the range when each was highest, against the average; and **Functions**: each function once, with columns for CPU, Network and Disk flushes, and an **Other** column that lists the function's other kinds (connecting, DNS, failed calls, lock waits, file I/O, CPU queue, the SDK's calls), each with its time; hover one for its calls × the time of one call. Under each time: its calls × the time of one call. **Time measured** adds them up (the SDK's database and HTTP calls are not added again when the network already timed them), with a bar split by kind, and a **load line**: its time in each slice of the range. A function's time includes the functions it calls, so a loop or handler that runs others (the demo store's `main.loop.func1`, the goroutine behind its load buttons) is near the top. A kind button keeps the functions with that kind of time, most first. A kind that was timed but none of it in the functions shown (Go resolves DNS in a goroutine of its own, outside your code) says how much on its greyed button, and still has its flame graph. With SDK memory, memory per function follows (not for Bun, whose SDK sends only the heap's total: its tile shows it). **Off-CPU time per function** shows with the collector's `-off-cpu` (timed, with the number of waits), or with a Parca agent of your own that samples it: its samples scaled by 1/`OFF_CPU` (the agent keeps that share of off-CPU events, 10% by default), an estimate. At the bottom, a flame graph for each kind that has functions (CPU, network, disk, the SDK's async database, HTTP and gRPC calls, connects, DNS, locks…).
 
@@ -121,23 +121,31 @@ A profile that would not fit in the page's memory is refused, and the page says 
 
 Above each flame graph: **Top-down** starts at the thread's start; **Bottom-up** starts at where the time is spent and goes up to its callers, so many small paths into one slow call add up into one box. **Hide frames** takes a regular expression (`^runtime\.`, a library's prefix): those frames are left out and their time goes to the frame above.
 
-## Compare builds
+## Compare
 
-Did a new build of an app make anything slower? Pick the app, the build **Before** and the build **After**. The answer at the top is one of three:
+You deployed, restarted or changed something. Did the app get slower or faster, and which function? Pick the **App** and, under **What changed?**, one of:
 
-- **2.0 is slower than 1.0**, with each function that got worse: what changed and by how much, where it is in the code, what calls it, and what to look at next. Its name opens the function's page for build After.
-- **2.0 is not slower than 1.0**, and how many functions were judged.
-- **Prioby cannot tell**, and why: too little traffic, a build without data, two builds measured by two versions of Prioby ([what to do](compare.md#when-it-could-not-compare)).
+- **New build**, when the app ran with two version labels in the page's time range. Pick the build **Before** and the build **After**. It is what the page starts with when there are two.
+- **Restart at …**: the collector (v1.5.0 or newer) records when an app starts, so each deploy, restart and reload of `bun --watch` is in the list by itself, for the last 24 hours or the page's range if that is longer. Starts less than two minutes apart are one entry. No version label is needed. Without two builds the page opens on the latest restart.
+- **Something else, at a time I pick**: a config change, a database migration, more traffic. Type in when, or click **5 min ago**, **15 min ago**…
+- **Compare two time ranges**: for full control, From and To of each side.
 
-It is the verdict of [`compare.mjs`](compare.md) `--fail-over 25`, from the same code that CI runs ([how it decides](compare.md#5-how-it-decides)). Every function is judged, not only the rows shown. The lines under the answer say from when to when each side has data, how B's traffic compares with A's, which functions are new in B, and what other traffic may explain.
+For a restart or a time, the page compares up to an hour before with up to an hour after, and no further than the restarts next to it. The first 30 seconds after it are left out: an app that starts is busier than it will be.
 
-Below it, one row per function and kind (CPU, network, disk, the SDK's calls, connects, DNS, failed calls, locks, incoming requests…): the time per call before and after (or the share of the app's CPU, when calls are not counted) and the change for the same work, with what got slower first. A row that is not judged says why. The table lists your own code, and incoming requests per route; **all** lists every function.
+The answer is at the top:
 
-**Two time ranges** compares one app over two windows, for a deploy that changed no version label (many images, Bun's among them, carry the base image's version) or a config or traffic change. Pick From and To of each, in your time zone; with none in the address, After is the page's range and Before the same length just before it. Links take **the period just before** or **the same time yesterday** as Before, or compare **the first half of After against its second half**: a check that an app is steady enough to be compared. The windows go in the address (`mode=time&aFrom=&aTo=&bFrom=&bTo=`, Unix ms). Each window holds every build that ran in it.
+- **shop got slower after the restart at 16:15** (or **2.0 is slower than 1.0**), with each function that got worse: what changed and by how much, where it is in the code, what calls it, and what to look at next. Its name opens the function's page.
+- **shop got faster**, with the functions that did and by how much. Faster is judged as strictly as slower.
+- **shop did not get slower**, and how many functions were judged.
+- **Prioby cannot tell yet**, and why: too little traffic, a side without data, two sides measured by two versions of Prioby ([what to do](compare.md#when-it-could-not-compare)). A minute of traffic on each side is the least, ten are better.
+
+It is the verdict of [`compare.mjs`](compare.md) `--fail-over 25`, from the same code that CI runs ([how it decides](compare.md#5-how-it-decides)); A there is Before here, and B is After. **About this comparison** says how the traffic of the two sides compares, which functions are new, and what other traffic may explain.
+
+Below it, one row per function and kind (CPU, network, disk, the SDK's calls, connects, DNS, failed calls, locks, incoming requests…): the time per call and how often it was called, before and after (or the share of the app's CPU, when calls are not counted) and the change for the same work, with what got slower first, then what got faster. A row that is not judged says why. The table lists your own code, and incoming requests per route; **all** lists every function.
+
+**Compare two time ranges** has links that take **the period just before** or **the same time yesterday** as Before, or compare **the first half of After against its second half**: a check that an app is steady enough to be compared. Each window holds every build that ran in it. The choice is in the address, to share: `a=&b=` (builds), `mode=at&at=` (Unix ms) or `mode=time&aFrom=&aTo=&bFrom=&bTo=`.
 
 An app that runs in several Kubernetes namespaces is compared in one of them at a time: pick it next to the app. **Reproduce in CI** prints the `compare.mjs` command for the same view. Live refreshes this page once a minute.
-
-Only one build listed? Your builds need a version label: `org.opencontainers.image.version` on the container, or `app.kubernetes.io/version` on the pod ([compare.md](compare.md)). Widen the time range to cover both builds, or compare two time ranges.
 
 ## SDK data (`#/sdk`, not in the menu)
 

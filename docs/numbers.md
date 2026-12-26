@@ -41,6 +41,7 @@ How exact the times are, measured against programs that count and time their own
 | `prioby_async` | SDKs | one async database or HTTP call, from its start to its end, under the function that started it | `async_wait` (nanoseconds), `calls` (count) |
 | `prioby_memory` | SDKs | the runtime's own memory sample | `inuse_space` (live bytes, Node), `alloc_space` (allocated bytes, Java, .NET with `PRIOBY_MEMORY=1`) or `window_inuse_space` (Python, Ruby: bytes allocated during 0.2 s of every upload interval and still alive at its end) |
 | `prioby_cpu` | Node SDK under Bun (without it, Bun's functions are in `parca_agent`) | one 52.6 ms sample (19 Hz) of a JavaScript stack, from JavaScriptCore's own sampler ([below](#what-a-call-is)) | `samples` (count), `cpu` (nanoseconds) |
+| `prioby_start` | collector | a program in a container started and still ran 3 seconds later: a deploy, a restart, a reload of `bun --watch`. The page's [Compare](ui.md#compare) finds restarts with it | `starts` (count) |
 | `prioby_ping` | collector (`-ping`) | the health check's tiny test profile; ignore it | |
 | `parca_agent` | collector (`-cpu`), or a Parca agent of your own | one CPU sample of any process, about 19 a second on each busy CPU. The type has the name that the stock Parca agent uses, so the page reads either of the two | `samples` (count) |
 

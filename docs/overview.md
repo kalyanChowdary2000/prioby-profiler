@@ -42,7 +42,7 @@ flowchart LR
 | Which function uses the CPU? | the collector |
 | How many times was a function called? | the collector with `-calls` (compiled languages), or an SDK with `PRIOBY_COUNT` |
 | Which async function waits, and which function uses memory? | the SDK (optional) |
-| Did the last deploy make a function slower? | the page (Compare builds), and the compare script for CI |
+| Did the last deploy make a function slower? | the page (Compare), and the compare script for CI |
 | Is the collector on each host healthy? | the page (Health) |
 
 **What is exact.** Every wait is counted and timed, so totals are exact. On a busy host only some stacks are read: the split between functions that send the same request is an estimate. How close, and what a call is: [understanding the numbers](numbers.md).

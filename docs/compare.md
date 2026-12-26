@@ -14,7 +14,7 @@ It reads your Parca server. It needs Node 20.3 or newer and no packages, and it 
 curl -O https://raw.githubusercontent.com/kalyanChowdary2000/prioby-profiler/main/tools/compare/compare.mjs
 ```
 
-**Compare builds** on the Prioby page runs the same code and gives the same answer ([ui.md](ui.md#compare-builds)).
+**Compare** on the Prioby page runs the same code and gives the same answer. It also finds an app's restarts by itself, so it needs no version label ([ui.md](ui.md#compare)).
 
 ## 1. Try it on a running app
 
@@ -105,7 +105,7 @@ Each side is cut into ten parts with the same amount of work in each, or into up
 
 So a slow minute, a database that hangs once, or a few very slow calls fail nothing: they are in one or two of the ten parts. Other traffic fails nothing either: B may have half or twice the requests of A, and more of one route and fewer of another.
 
-What other traffic may explain fails nothing, and the answer says so (`8 functions judged; 2 rose, which other traffic may explain`) and names it: a loop or a timer that runs as often with fewer requests, or a function that did more while a route got as much busier. The same load on both sides leaves nothing to explain. When it is not sure how much more traffic B had, it says so, and counts a rise only if it shows for each second too.
+What other traffic may explain fails nothing, and the answer says so (`8 functions judged; 2 rose, which other traffic may explain`) and names it: a loop or a timer that runs as often with fewer requests, or a function that did more while a route got as much busier. The same load on both sides leaves nothing to explain. When it is not sure how much more traffic B had, it says so, and counts a rise only if it shows for each second too. When the app's calls changed by different amounts, it goes by the ones that were made as often per second as before, or that moved like the app's CPU: ten times the calls of one function while the others stayed is an N+1, not ten times the traffic. Only `-in` knows for sure: without it, a route that got many times busier can be called slower.
 
 A build fails for:
 

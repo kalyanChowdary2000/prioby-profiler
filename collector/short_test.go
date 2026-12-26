@@ -278,3 +278,19 @@ func TestKernelForks(t *testing.T) {
 		t.Errorf("%d samples, want %.0f", all, want)
 	}
 }
+
+// A program that starts in a container is one start of it, each time; one of the host is none.
+func TestStarts(t *testing.T) {
+	s, pid := newStarts(), strconv.Itoa(os.Getpid())
+	s.add([]string{pid, pid, "4194999"}) // no process has the last one
+	got := s.flush(time.Now(), 10*time.Second)
+	if k := procKey(uint32(os.Getpid())); k.Container == "" {
+		if len(got) != 0 {
+			t.Errorf("%d series of a program outside containers", len(got))
+		}
+		return
+	}
+	if len(got) != 1 || got[0].labels["__name__"] != "prioby_start" || len(got[0].prof.Sample) != 1 || got[0].prof.Sample[0].Value[0] != 2 {
+		t.Errorf("want one series with 2 starts, got %v", got)
+	}
+}

@@ -1,7 +1,7 @@
 // The page's pure logic (ui/views.js), without a browser: node --test ui/views.test.mjs
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { compareRows, dataStart, rangeOf, timeOf, toLocalInput, sortValue, groupApps, healthLine, nodeMismatch, gettingStarted, compareWindows, compareCommand, buildsOf, fullName, chartTable, estimateRuns, waitTotals, ranFor } from "./views.js"
+import { compareRows, dataStart, rangeOf, timeOf, toLocalInput, sortValue, groupApps, healthLine, nodeMismatch, gettingStarted, compareWindows, changesOf, aroundChange, inWords, compareCommand, buildsOf, fullName, chartTable, estimateRuns, waitTotals, ranFor } from "./views.js"
 import { WAITS } from "../tools/compare/compare.mjs"
 
 const side = (calls, nsPerCall) => ({ calls, ns: calls * nsPerCall, nsPerCall })
@@ -25,6 +25,14 @@ test("compareRows: every wait kind of compare.mjs has a row, past the kinds with
 test("ranFor: an app that started a moment ago ran for the slices with data of it, not for the whole range", () => {
   assert.equal(ranFor([[0, 0, 0, 2, 0], [0, 0, 0, 0, 7], [0, 0, 0, 0, 0]], 60e3), 120e3)
   assert.equal(ranFor([[0, 0], [0, 0], [0, 0]], 60e3), 60e3) // all of it in the slice that is still filling
+})
+
+test("compareRows: faster only when the gate says so, under what got slower; plain words for the sides", () => {
+  const rows = compareRows({ waits: { Net: [row("maybe", side(50, 4e6), side(50, 1e6)), row("gone", side(50, 4e6), side(0, null), { why: "only in A" }), row("quick", side(50, 4e6), side(50, 1e6), { faster: { how: "time", ratio: 4 } }), row("slow", side(50, 1e6), side(50, 4e6), { gate: "slower", how: "time", ratio: 4 })] }, cpu: [] }, () => null, [])
+  assert.deepEqual(rows.map((r) => [r.fn, r.faster, r.note]), [["slow", "", ""], ["quick", "4.0× faster", ""], ["maybe", "", ""], ["gone", "", "not seen after"]])
+  const sides = { a: { from: "2026-01-01T00:00:00Z", to: "2026-01-01T00:10:00Z" }, b: { from: "2026-01-01T01:00:00Z", to: "2026-01-01T01:10:00Z" } }, often = (a, b) => { const [r] = compareRows({ sides, waits: { Net: [row("f", side(a, 1e6), side(b, 1e6))] }, cpu: [] }, () => null, []); return [r.rateA, r.rateB] }
+  assert.deepEqual([...often(12000, 900), ...often(50, 3)], ["20/s", "1.5/s", "5/min", "3 in all"]); assert.equal(rows[0].rateA, "")
+  assert.equal(inWords("B had 2 times A's traffic. The CPU of A"), "After had 2 times Before's traffic. The CPU of Before"); assert.doesNotMatch(inWords("A: no data from 2026-12-26T09:14:22.121Z"), /Z|T09/)
 })
 
 test("compareRows: what the gate said of each row, what got slower first", () => {
@@ -116,6 +124,15 @@ test("gettingStarted: what is missing, from the hosts, types and apps", () => {
   const busy = gettingStarted({ hosts: { ...hosts, configured: ["h:9464"], collectors: [{ node: "n1", seriesWritten: 3, checks: [{ name: "BTF", status: "warn", detail: "none" }] }], nodes: [{ node: "n1", agent: 1 }] }, types: [], apps: [{}], shown: 0 })
   assert.deepEqual(busy.map((s) => [s.title, s.ok]), [["The page reaches Parca", true], ["A Prioby collector answers", true], ["Start-up warnings", null], ["The collector writes to Parca", true], ["CPU samples arrive", true], ["Apps are labelled", true], ["Your apps show up", null]])
   assert.match(busy[2].detail, /n1: BTF: none/)
+})
+
+test("changes: restarts close together are one; the windows around one end at its neighbours, or after an hour", () => {
+  const M = 6e4, T = 1e12, starts = [0, 1, 2, 30, 200].map((m) => ({ at: T + m * M, version: "" })), changes = changesOf(starts), [one, two, three] = changes, now = T + 210 * M
+  assert.deepEqual(changes.map((c) => [(c.from - T) / M, (c.to - T) / M, c.n]), [[0, 2, 3], [30, 30, 1], [200, 200, 1]])
+  assert.deepEqual(aroundChange(one, changes, now), { aFrom: T - 60 * M, aTo: T - 1e4, bFrom: T + 2 * M + 3e4, bTo: T + 30 * M - 1e4 })
+  assert.deepEqual(aroundChange(two, changes, now), { aFrom: T + 2 * M + 3e4, aTo: T + 30 * M - 1e4, bFrom: T + 30 * M + 3e4, bTo: T + 90 * M })
+  assert.deepEqual(aroundChange(three, changes, now), { aFrom: T + 140 * M, aTo: T + 200 * M - 1e4, bFrom: T + 200 * M + 3e4, bTo: now })
+  const w = aroundChange({ from: now - 5e3, to: now - 5e3 }, changes, now); assert.ok(w.bFrom < w.bTo && w.aFrom < w.aTo) // a moment ago: no window that the server refuses
 })
 
 test("compare by time: the windows from the URL, else the range and the period before it; the CLI command to match", () => {

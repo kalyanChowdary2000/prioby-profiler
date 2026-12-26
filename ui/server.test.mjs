@@ -14,13 +14,15 @@ import { FakeParca } from "../tools/compare/fake-parca.mjs"
 // its SDK sends JS CPU (prioby_cpu); the agent sees only kernel frames in it. lonely (eee): a Go app on a host with no collector, whose
 // heap Parca scrapes. A service of the host, a kernel thread. In prod, orders and billing call their container app; orders-1 is a pod
 // on cgroup v2, whose SDK does not know its container's id and whose container restarted (f0, then f1).
-const AT = Math.floor(Date.now() / 1e4) * 1e4 - 1e4 + 1, NETQ = "prioby_net:net_wait:nanoseconds:calls:count:delta", CALLSQ = "prioby_net:calls:count:calls:count:delta", AGENT = "parca_agent:samples:count:cpu:nanoseconds:delta"
+const AT = Math.floor(Date.now() / 1e4) * 1e4 - 1e4 + 1, DEPLOY = AT - 2 * 864e5, NETQ = "prioby_net:net_wait:nanoseconds:calls:count:delta", CALLSQ = "prioby_net:calls:count:calls:count:delta", AGENT = "parca_agent:samples:count:cpu:nanoseconds:delta"
 const main = (fn) => [["main.handler", "/src/main.go", 1], [fn, "/src/shop.go", 9]], js = (fn, file) => [["processTicksAndRejections"], [fn, file]]
 function parca() {
   const p = new FakeParca(), put = (type, labels, ...stacks) => p.put(type, labels, AT, stacks)
   const on = (container_id, labels) => ({ container_id, node: "n1", ...labels }), one = on("aaa", { container: "shop", version: "1.0" }), two = on("bbb", { container: "shop", version: "2.0" })
   const pod = (workload, id) => on(id, { container: "app", workload, namespace: "prod", pod: `${workload}-1`, version: "7" })
   for (const l of [one, two, { ...one, container_id: "ddd", namespace: "team-b" }, on("eee", { container: "lonely", node: "n2" }), on("cron.service", { container: "cron.service", node: "n2" }), pod("orders", "f1"), pod("orders", "f0"), pod("billing", "f2")]) put(AGENT, l, [main(l.workload ? `main.${l.workload}` : "main.scoreOrders"), 1e9])
+  // two days ago, out of the other tests' ranges: a deploy, and a shell opened in the container
+  for (const [comm, cpu] of [["node", 9e8], ["bash", 1e8]]) for (const [type, v] of [["prioby_start:starts:count:starts:count:delta", 1], [AGENT, cpu]]) p.put(type, { container: "worker", version: "3", comm, node: "n1" }, DEPLOY, [[[["work"]], v]])
   put(AGENT, { node: "n1" }, [[["kthread"]], 5e9]); put(AGENT, on("ccc", { container: "bun" }), [[["el0_svc"]], 2e9])
   const call = { proto: "tcp", dport: "5432", le: "33554432", prioby_version: "1.0" }
   put(NETQ, { ...one, ...call }, [main("main.listProducts"), 300e6]); put(CALLSQ, { ...one, ...call }, [main("main.listProducts"), 10])
@@ -325,6 +327,11 @@ test("compare two builds: the same verdict, reasons and rows as compare.mjs, and
     const [none, { error }] = await get(url.replace("b=2.0", "b=3.0"))
     assert.equal(none, 404); assert.match(error, /^B: no data for app shop in version 3\.0 .* It has data then in version 1\.0, 2\.0\.$/)
   })
+})
+
+test("starts: when the app's own program started, not a shell in its container", async () => {
+  const [s, out] = await get(`/api/starts?from=${DEPLOY - 36e5}&to=${DEPLOY + 6e4}`)
+  assert.equal(s, 200); assert.equal(out.recorded, true); assert.deepEqual(out.starts.map(({ container, version }) => [container, version]), [["worker", "3"]]); assert.ok(Math.abs(out.starts[0].at - DEPLOY) <= 1e4)
 })
 
 test("compare two time windows of one app (no version label), as compare.mjs --a <from>/<to>", async () => {

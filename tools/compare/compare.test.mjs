@@ -268,6 +268,20 @@ test("gate: the slower function is named, by the app's own code, with what chang
   assert.deepEqual(named(await gated(SAME, slowUser(25), { top: 1 })), ["main.getUser"])
 })
 
+test("gate: ten times the calls of one function are no traffic when the app's CPU stayed", async () => {
+  // three paths of calls, no two alike: the middle one is no measure
+  const site = (n) => ({ cpu: [[own("main.render"), 60]], net: [[db("main.load", "main.items"), 100, 40], [db("main.load", "main.price"), n, 3], [[lib.sql, lib.read], n / 4, 1]] })
+  assert.deepEqual((await gated(site(100), site(1000))).regressions, ["main.price: 10 times the network calls to :5432 for the same work"])
+})
+
+test("gate: what got faster is judged like what got slower, and marked in its row", async () => {
+  const items = (n, ms) => ({ ...SAME, net: [[db("main.handle", "main.items"), n, ms], ...NETWORK] })
+  const quick = await gated(slowUser(25), SAME), row = quick.waits[WAITS[0][0]].find((r) => r.fn === "main.getUser")
+  assert.deepEqual(quick.gate.faster.map((x) => [x.fn, x.how, Math.round(x.ratio)]), [["main.getUser", "time", 5]]); assert.equal(row.faster.how, "time"); assert.equal(row.gate, undefined)
+  assert.deepEqual((await gated(items(1000, 1), items(10, 1))).gate.faster.map((x) => [x.fn, x.how]), [["main.items", "calls"]])
+  assert.deepEqual((await gated(SAME, times(0.5))).gate.faster, []); assert.deepEqual((await gated(SAME, slowUser(25))).gate.faster, [])
+})
+
 test("gate: more calls for the same work (an N+1), and calls that fail", async () => {
   const items = (n, ms) => ({ ...SAME, net: [[db("main.handle", "main.items"), n, ms], ...NETWORK] })
   assert.deepEqual((await gated(items(10, 20), items(1000, 1))).regressions, ["main.items: 100 times the network calls to :5432 for the same work"])
@@ -294,7 +308,8 @@ test("gate: another mix of requests is not slower; an N+1 and more CPU in a busi
     const same = await gated(site(sent, before), site(sent, after)); assert.deepEqual([same.gate.result, same.regressions], ["pass", []], `on the stack: ${sent}`)
     const worse = await gated(site(sent, before), site(sent, after, { items: 40, render: 10 })); assert.deepEqual(named(worse).sort(), ["main.items", ...(sent ? ["main.render"] : [])], `on the stack: ${sent}`)
     // what may be the traffic is said: the busier route where nothing ties it to its requests, and without -in the CPU next to an N+1
-    assert.equal(same.gate.rose > 0, sent !== "handler", `on the stack: ${sent}`); assert.equal(/ judged(; \d rose, which other traffic may explain)?\)\.\n/.exec(report("shop", same))[1] != null, sent !== "handler")
+    const rose = sent !== "handler" && sent != null // without -in, the CPU says how much more traffic there was
+    assert.equal(same.gate.rose > 0, rose, `on the stack: ${sent}`); assert.equal(/ judged(; \d rose, which other traffic may explain)?\)\.\n/.exec(report("shop", same))[1] != null, rose)
     if (sent === "handler") assert.doesNotMatch(told(same, worse), /other traffic/)
     else assert.match(told(sent ? same : worse), sent ? /other traffic may explain it: main\.render \(2\.8 times the CPU per request\)/ : /other traffic may explain it: main\.render \(\d+ times the CPU for the same work\)/, `on the stack: ${sent}`)
   }

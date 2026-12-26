@@ -509,6 +509,20 @@ const api = {
     return compareApp(p, { container, namespace: q.get("namespace") || null, a, b, match, every: !match && !auto, top: Number(q.get("top") || 15), failOver })
   },
 
+  // When each app started (prioby_start: deploys, restarts, reloads of bun --watch), oldest first. Only the app's own program
+  // counts, the one with the most CPU in the last 15 minutes of the range: not a shell somebody opened in its container.
+  // recorded: false when no collector writes them (before v1.5.0).
+  async starts(q) {
+    const r = range(q), type = (await types()).find((t) => t.name === "prioby_start")
+    if (!type) return { recorded: false, starts: [] }
+    const by = ["container", "workload", "namespace", "comm"], key = (l) => `${appName(l)}\u0000${l.namespace ?? ""}`
+    const [got, cpu] = await Promise.all([p.series(typeQuery(type) + "{}", r, [...by, "version"], "10s"), p.series(CPU + "{}", [Math.max(r[0], r[1] - 9e5), r[1]], by)])
+    const main = new Map()
+    for (const s of cpu.sort((x, y) => x.total - y.total)) if (s.labels.container) main.set(key(s.labels), s.labels.comm)
+    return { recorded: true, starts: got.filter((s) => s.labels.container && (main.get(key(s.labels)) ?? s.labels.comm) === s.labels.comm)
+      .flatMap((s) => s.points.filter(([, v]) => v > 0).map(([at]) => ({ container: appName(s.labels), namespace: s.labels.namespace ?? "", version: s.labels.version ?? "", at }))).sort((x, y) => x.at - y.at) }
+  },
+
   // Apps that send SDK data, joined to their container through the CPU samples (joiner). jsCpuNs: the Bun SDK's JS CPU.
   async sdk(q) {
     const r = range(q)

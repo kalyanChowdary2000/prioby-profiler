@@ -533,6 +533,7 @@ func run() int {
 	}
 	var early atomic.Pointer[grpcProbe] // gp, once it is there
 	started := make(chan []string, 16)  // programs to probe now, not at the next scan (below)
+	starts := newStarts()
 	if err := readStarts(ctx, func(pid libpf.PID, first bool) {
 		if g := early.Load(); g != nil && first {
 			g.started(uint32(pid))
@@ -542,6 +543,7 @@ func run() int {
 		}
 		go trc.ForceProcessPID(pid) // it waits while the profiler is busy with others
 	}, func(pids []string) {
+		starts.add(pids)
 		select {
 		case started <- pids:
 		default: // the next scan finds them
@@ -727,6 +729,7 @@ func run() int {
 			ss = append(ss, w.flush(last, now.Sub(last), final)...)
 		}
 		ss = append(ss, gw.flush(last, now.Sub(last))...)
+		ss = append(ss, starts.flush(last, now.Sub(last))...)
 		if r.cpu != nil {
 			ss = append(ss, r.cpu.flush(last, now.Sub(last))...)
 		}

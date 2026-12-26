@@ -115,6 +115,26 @@ func readStarts(ctx context.Context, read func(pid libpf.PID, first bool), ran f
 	return nil
 }
 
+// starts counts the programs in containers that started and still ran at the second look (prioby_start): when an app was
+// deployed or restarted, for the page's Compare. A program that starts itself anew under the same PID (bun --watch) counts
+// too; what an app forks does not, and most health checks are over by then.
+type starts struct{ *agg }
+
+func newStarts() starts {
+	a := newAgg("prioby_start", "starts", "count")
+	a.count = "" // the value is the count
+	return starts{a}
+}
+
+func (s starts) add(pids []string) {
+	for _, p := range pids {
+		pid, _ := strconv.ParseUint(p, 10, 32)
+		if k := procKey(uint32(pid)); k.Container != "" && k.Comm != "" {
+			s.agg.add(k, []frame{marker("started")}, 1)
+		}
+	}
+}
+
 // budget is what was read of the readsPerSec in the second sec.
 type budget struct {
 	sec int64
