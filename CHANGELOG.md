@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+**If you profile a Bun app, use this version instead of v1.4.0.** There, a Bun app that does little got no function names, or only after a restart under a running collector.
+
+- **Bun:** the names come within seconds, or about half a minute for an app that does next to nothing, also when it has run for hours. For that, the collector samples the main thread of a Bun process it does not know yet more often (499 times a second, only while that thread runs), until it knows its functions.
+- **The app page lists only your own functions** when it has any. In an app that mostly waits for work it listed those of the runtime, the libraries and Linux too. They are one click away under "all functions", and folded away when the app has none of its own.
+- A function without a name of its own shows the one it is in: `inside withRequestId (core/http/request-id.ts)`, where it said `<anonymous>`.
+- The collector could stop following Bun's network waits for up to a minute when it was held up for a moment.
+
 ## v1.4.0 — 2026-12-26
 
 **Bun apps show their functions, with nothing in the app.** The collector names the JavaScript and TypeScript functions of a Bun app from outside: no package, no `--preload`, no setting. CPU time per function needs Bun 1.2.23 or newer; database, Redis and HTTP waits per function need Bun 1.3.6 or newer and Linux 6.6 or newer. [How it works and what is missing](docs/overview.md#how-bun-is-profiled).

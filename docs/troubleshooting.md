@@ -62,7 +62,7 @@ Everything else keeps running. The same lines are on the page under **Health**, 
 
 ## My function is not named
 
-- **A Bun app, and none of its functions are there.** `docker compose logs prioby` says `Bun, its JavaScript functions have names` once it has them: give the app some traffic, since the collector learns from functions it sees at work.
+- **A Bun app, and none of its functions are there.** `docker compose logs prioby` says `Bun, its JavaScript functions have names` once it has them, for a quiet app after about half a minute. An app that does nothing at all needs some traffic: the collector learns from functions it sees at work. **v1.4.0** often never names a quiet app: upgrade.
   - **No such line:** the app runs Bun before 1.2.23, or a Parca agent takes the CPU samples: set `PRIOBY_RUBY_CPU=true` ([existing Parca](existing-parca.md#2-settings-of-the-collector)).
   - **CPU has functions, waits have none:** that needs Bun 1.3.6 or newer and kernel 6.6 or newer, and a function that waits with `await` ([what is not named](overview.md#how-bun-is-profiled)).
   - **You run the SDK under Bun:** its log says `prioby: sdk … on, sending to …`; that has to be the Parca server your page reads. An app that crashes, is killed or calls `process.exit()` within its first 2 seconds sends nothing, unless it shuts down cleanly on `SIGTERM`.
