@@ -133,11 +133,12 @@ test("every frame of a stack is kept, same-named neighbours too; generic names k
   const b = profileOf([
     [[["get", "/w/cached.ts", 8], ["get", "/w/cached.ts", 20], ["fib", "/w/app.ts", 6], ["fib", "/w/app.ts", 6]], 5], // two classes' get
     [[["<anonymous>", "/app/src/http/request-id.ts", 4], ["<anonymous>", "/app/src/http/request-id.ts", 9]], 2], // two closures
+    [[["inside withRequestId", "/app/src/http/request-id.ts", 4]], 1],
     [[["<anonymous>", "/app/node_modules/drizzle/session.js", 3]], 1],
     [[["<anonymous>", "/$bunfs/root/shop", 3], ["price", "/$bunfs/root/shop", 9]], 1], // compiled with bun build --compile
   ])
   const names = parseProfile(b).map((s) => s.frames.map((f) => f.fn).reverse().join(" > "))
-  assert.deepEqual(names, ["get > get > fib > fib", "<anonymous> (src/http/request-id.ts) > <anonymous> (src/http/request-id.ts)", "<anonymous> (node_modules/drizzle/session.js)", "<anonymous> ($bunfs/root/shop) > price"])
+  assert.deepEqual(names, ["get > get > fib > fib", "<anonymous> (src/http/request-id.ts) > <anonymous> (src/http/request-id.ts)", "inside withRequestId (src/http/request-id.ts)", "<anonymous> (node_modules/drizzle/session.js)", "<anonymous> ($bunfs/root/shop) > price"])
   assert.deepEqual(["/$bunfs/root/shop", "/w/app.ts", "/app/node_modules/pg/client.js"].map((f) => OWN_FILES.test("price", f)), [true, true, false])
   assert.equal(fnTotals(b).fns["<anonymous> (node_modules/drizzle/session.js)"], 1)
   const c = profileOf([[[["fetch", ""], ['router.get("/", ...)', "/w/routes/orders.ts", 4]], 5], [[["fetch", "/w/server.ts", 9], ["GET /orders/:id", "/w/server.ts", 3], ["quote", "/w/server.ts", 2]], 3], [[["printf(char const*, ...)", "io.cc", 3]], 1]])

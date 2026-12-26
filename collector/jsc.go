@@ -461,7 +461,11 @@ func (p *jscProc) funcOf(k jsKey, now time.Time) *jsFunc {
 		}
 	}
 	if name == "" {
-		name = nameBefore(p.cut(t, int(k.start)-400, int(k.start)))
+		if name = nameBefore(p.cut(t, int(k.start)-400, int(k.start))); name == "<anonymous>" {
+			if in := around(p.cut(t, int(k.start)-1<<16, int(k.start))); in != "" {
+				name = "inside " + in
+			}
+		}
 	}
 	f.FunctionName = libpf.Intern(name)
 	fn = &jsFunc{f: unique.Make(f), unlinked: un, at: now}
@@ -512,7 +516,7 @@ func nameBefore(text string) string {
 				continue
 			}
 			m := calleeOf.FindStringSubmatch(text[:i])
-			if text[i] != '(' || m == nil {
+			if text[i] != '(' || m == nil || m[1] == "return" || m[1] == "await" {
 				return "<anonymous>"
 			}
 			if to := firstPath.FindStringSubmatch(text[i+1:]); to != nil {
@@ -522,6 +526,39 @@ func nameBefore(text string) string {
 		}
 	}
 	return "<anonymous>"
+}
+
+var (
+	funcLine   = regexp.MustCompile(`^(?:export |default |async )*function\s*\*?\s*([\w$]+)\s*\(.*\{$`)
+	givenLine  = regexp.MustCompile(`^(?:export |const |let |var |static )*([#\w$]+)\s*[=:]\s*(?:async\s*)?(?:function\b.*|(?:\(.*\)|[\w$]+)\s*=>\s*)\{$`)
+	methodLine = regexp.MustCompile(`^(?:static |async |get |set |\*\s*)*([#\w$]+)\s*\(.*\)\s*\{$`)
+)
+
+// around is the function with a name that the end of text is in, "" if there is none: of the lines above that are indented less, the
+// first one that begins a function. The engine is given what Bun prints, which is always indented by its blocks.
+func around(text string) string {
+	lines := strings.Split(text, "\n")
+	in := 1 << 30
+	for i, l := range slices.Backward(lines) {
+		body := strings.TrimLeft(l, " \t")
+		n := len(l) - len(body)
+		if body == "" && i < len(lines)-1 || n >= in {
+			continue
+		}
+		in = n
+		if i == len(lines)-1 {
+			continue // its own
+		}
+		body = strings.TrimRight(body, " \r")
+		for _, re := range []*regexp.Regexp{funcLine, givenLine, methodLine} {
+			m := re.FindStringSubmatch(body)
+			if m == nil || re == methodLine && (strings.Contains(body, "=>") || strings.Contains(body, "function") || slices.Contains([]string{"if", "for", "while", "switch", "catch", "with"}, m[1])) {
+				continue
+			}
+			return m[1]
+		}
+	}
+	return ""
 }
 
 // lineOf is the line of the place off of the text t, in the source file at path.

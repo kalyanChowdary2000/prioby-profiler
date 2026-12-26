@@ -61,7 +61,7 @@ const JS = /\.[cm]?[jt]sx?$|^\/\$bunfs\//
 const GENERIC = /^(?:<anonymous>|\(anonymous\)|anonymous|<lambda>|<module>|<listcomp>|<genexpr>|<dictcomp>|execute|run|call|apply|then|emit|map|next|handler|callback|wrapper|inner|__call__|default)$/
 // under Bun also what the SDK calls a callback (app.get("/", ...), <anonymous> in auth), a file's top level, a route
 // file's GET, and a handler named fetch, which is not the fetch the app calls
-const JS_GENERIC = /\.\.\.\)|^(?:<anonymous> in .*|\(module\)|fetch|GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/
+const JS_GENERIC = /\.\.\.\)|^(?:<anonymous> in .*|inside .*|\(module\)|fetch|GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/
 const keyed = (f) => f.file && (GENERIC.test(f.fn) || (JS.test(f.file) && JS_GENERIC.test(f.fn))) ? { ...f, fn: `${f.fn} (${f.file.split("/").filter(Boolean).slice(-3).join("/")})` } : f
 // match=own-files: the app's own JavaScript, TypeScript, Python and Ruby files, not dependencies or the runtime (by the
 // frame's file; used as a pattern with test(fn, file)). The page and this CLI judge the same functions with it. The bare

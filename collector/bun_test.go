@@ -156,6 +156,65 @@ func TestKernelBun(t *testing.T) {
 	}
 }
 
+// An app that does next to nothing, at the rate of an install: its functions are known all the same, and soon.
+func TestKernelBunIdle(t *testing.T) {
+	needBPF(t)
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		t.Skip("needs bun")
+	}
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() { _ = http.Serve(l, http.NotFoundHandler()) }()
+	file := t.TempDir() + "/idle.js"
+	if err := os.WriteFile(file, []byte(`
+const work = (n) => { let s = 0; for (const e = performance.now() + n; performance.now() < e; ) s++; return s }
+const price = (n) => work(n), total = (n) => price(n) + work(n), order = (n) => total(n) + price(n)
+async function tick() { await (await fetch(process.argv[2])).text(); order(0.2) }
+setInterval(tick, 500)`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bun, file, "http://"+l.Addr().String())
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	time.Sleep(3 * time.Second) // it has started, which is work
+
+	bunNames.Store(nil)
+	r := newTraceReporter(0)
+	r.np = newNetProbe("http://192.0.2.1:7070", r.onDur, func(what string, err error) { t.Error(what, err) })
+	r.cpu = newCPUSampler(cpuHz, false, false, nil)
+	trc := startTracerAt(t, r, cpuHz)
+	enable(t, trc, r.np.extProbe)
+	trc.BeforeSample = r.cpu.countUnread(t.Context(), trc.GetEbpfMaps()["pid_page_to_mapping_info"])
+	if err := errors.Join(trc.AttachTracer(nil), trc.EnableProfiling()); err != nil {
+		t.Fatal(err)
+	}
+	b := bunNames.Load()
+	if b == nil {
+		t.Fatal("no names for Bun: see above")
+	}
+	waits := features.HaveBPFLinkUprobeMulti() == nil
+	if err := b.follow(r.np); (err == nil) != waits {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	for known := false; !known; time.Sleep(100 * ms) {
+		if time.Since(began) > 2*time.Minute {
+			t.Fatal("its functions are not known after two minutes")
+		}
+		b.mu.Lock()
+		p := b.procs[uint32(cmd.Process.Pid)]
+		known = p != nil && p.ready && (!waits || p.exe.enter != 0)
+		b.mu.Unlock()
+	}
+	t.Logf("known after %v", time.Since(began).Round(100*ms))
+}
+
 // The hook rests when it runs too often, and not because two ticks came at once.
 func TestKernelBunGuard(t *testing.T) {
 	needBPF(t)
@@ -195,9 +254,28 @@ func TestBunNameBefore(t *testing.T) {
 		`setTimeout(x => x, `:                 "setTimeout(...)",
 		`[1, `:                                "<anonymous>",
 		`return `:                             "<anonymous>",
+		`return (async `:                      "<anonymous>",
 		``:                                    "<anonymous>",
 	} {
 		if got := nameBefore(text); got != want {
+			t.Errorf("%q: %q, want %q", text, got, want)
+		}
+	}
+}
+
+// A function without any name is told by the one around it.
+func TestBunAround(t *testing.T) {
+	for text, want := range map[string]string{
+		"export function withRequestId(fetch) {\n  return async (request) => ":                                "withRequestId",
+		"function f() {\n}\nexport async function g(a = h(1)) {\n  if (a) {\n    const b = 1;\n\n    return ": "g",
+		"class Pool {\n  a() {\n  }\n  async connect(url) {\n    for (const u of url) {\n      (async () => ": "connect",
+		"const make = (a) => {\n  other(() => {\n    return ":                                                 "make",
+		"const o = {\n  open: async function() {\n    return ":                                                "open",
+		"on(\"x\", function(a) {\n  return ":                                                                  "",
+		"function f() {\n}\nreturn ":                                                                          "",
+		"":                                                                                                    "",
+	} {
+		if got := around(text); got != want {
 			t.Errorf("%q: %q, want %q", text, got, want)
 		}
 	}
