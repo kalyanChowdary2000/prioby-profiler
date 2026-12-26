@@ -469,9 +469,9 @@ async def main():
 asyncio.run(main())
 """, PRIOBY_SERVER=parca.address, PRIOBY_COUNT="priced, slow_total,Repo.save,fails,nothere", PRIOBY_SERVICE="check")
     assert r.returncode == 0 and "not hooked" not in r.stderr and "not timed" not in r.stderr, r.stderr
-    assert f"prioby: sdk 1.4.0 on, sending to http://{parca.address}; hooks: asyncpg, psycopg, aiomysql, motor, pymongo, aiohttp, httpx, redis, grpc" in r.stderr, r.stderr
+    assert f"prioby: sdk 1.4.1 on, sending to http://{parca.address}; hooks: asyncpg, psycopg, aiomysql, motor, pymongo, aiohttp, httpx, redis, grpc" in r.stderr, r.stderr
     assert "; memory: off\n" in r.stderr and not parca.of("prioby_memory")[0], "memory without being asked"
-    assert all(lab["service"] == "check" and lab["sdk_version"] == "1.4.0" for lab, _ in parca.sent), parca.sent[0]
+    assert all(lab["service"] == "check" and lab["sdk_version"] == "1.4.1" for lab, _ in parca.sent), parca.sent[0]
     for kind, op, calls, function in (
             ("db", "SELECT orders", 1, "list_orders"), ("db", "UPDATE carts", 1, "main"), ("db", "SELECT prepared", 2, "prepared"),
             ("db", "SELECT batches", 2, "in_batches"), ("db", "COPY", 1, "copied"), ("db", "DELETE sessions", 1, "drop_sessions"),

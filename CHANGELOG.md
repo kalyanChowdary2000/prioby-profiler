@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.4.1 — 2026-12-26
 
 **If you profile a Bun app, use this version instead of v1.4.0.** There, a Bun app that does little got no function names, or only after a restart under a running collector.
 

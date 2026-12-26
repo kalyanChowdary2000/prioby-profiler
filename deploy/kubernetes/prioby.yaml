@@ -56,7 +56,7 @@ spec:
       # limit the critical classes with a ResourceQuota) then start no pods: add a ResourceQuota or your own PriorityClass first
       containers:
         - name: prioby
-          image: ghcr.io/kalyanchowdary2000/prioby:v1.4.0
+          image: ghcr.io/kalyanchowdary2000/prioby:v1.4.1
           # CPU per function is on by default (-cpu auto: 19 samples a second on each CPU, none on a node that runs the stock parca-agent).
           # Add -lock, -fileio, -runq, -chan, -gc, -in, -off-cpu (lock waits, file reads and writes, CPU run-queue delay, Go channel
           # waits and GC pauses, incoming HTTP requests, every wait off the CPU) to turn them on: they cost more (docs/numbers.md#overhead)

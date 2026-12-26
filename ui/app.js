@@ -260,7 +260,7 @@ const fnButton = (fn, query, calls) => `<button type="button" class="fnbtn" data
 // shortcut: by name only; a user's app named like them is hidden too (the checkbox shows it).
 const OWN_STACK = (c) => /parca|prioby/.test(c) && /(^|[-_/])(parca|parca-agent|prioby|ui)(-\d+|-run-[0-9a-f]+)?(\.service)?$/.test(c) // -run-…: docker compose run
 // The install commands, as in README.md and docs/how-to-use.md; keep them in step.
-const REL = "https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.0"
+const REL = "https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.1"
 const SETUP = {
   docker: { title: "Get started: one file", sub: "One Linux host with Docker. Parca, the store, comes with it.", lines: ["mkdir prioby && cd prioby", `curl -fsSLO ${REL}/compose.yml`, "echo COMPOSE_PROFILES=parca > .env", "docker compose up -d"], foot: "Then open <b>http://localhost:7171</b>. Remove it: <code>docker compose down</code>." },
   parca: { title: "Another host, or your own Parca", sub: "Prioby sends to a Parca server that already runs: the first host's, or your own.", lines: ["mkdir prioby && cd prioby", `curl -fsSLO ${REL}/compose.yml`, "echo PARCA=10.0.0.5:7070 > .env", "docker compose up -d"], foot: "Use your Parca's address. A Parca agent of your own can stay: Prioby then leaves the CPU to it (docs/existing-parca.md)." },

@@ -29,7 +29,7 @@ ENV RUBYOPT=-r/opt/prioby/prioby.rb PRIOBY_SDK_ENABLED=1 PRIOBY_SERVER=http://pa
 **3.** Build, start the app, use it, and look for these lines in its log:
 
 ```
-prioby: sdk 1.4.0 on, sending to http://parca:7070; hooks: none yet (pg, mysql2, trilogy, redis-client, net-http when the app loads them); memory: off
+prioby: sdk 1.4.1 on, sending to http://parca:7070; hooks: none yet (pg, mysql2, trilogy, redis-client, net-http when the app loads them); memory: off
 prioby: hooked pg
 ```
 

@@ -35,7 +35,7 @@ import time
 import weakref
 
 __all__ = ["pprof"]
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 
 _inside = contextvars.ContextVar("prioby_inside", default=None)  # [True] while a recorded call runs: the calls it makes are part of it
 _asked = contextvars.ContextVar("prioby_asked", default=())  # the functions of another thread that wait for what runs in this context
