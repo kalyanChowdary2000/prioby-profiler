@@ -14,6 +14,7 @@
 // shortcut: no gRPC streams; PRIOBY_COUNT reaches top-level function declarations only.
 const bun = !!process.versions.bun
 const VERSION = '1.3.0'
+const FIRST_MS = 2000 // the first upload
 const OPS_MAX = 50 // operation labels per process (cardinality)
 const JSC_US = 52632 // Bun: JSC sampler interval, 19 Hz like Parca's agent
 const STACKS_S = 50 // stacks taken a second in the whole process (pick()): one 40 frames deep costs 0.05 to 0.1 ms. Every call is still timed and counted
@@ -33,7 +34,12 @@ const COL0 = older('1.4.4') ? 1 : 0, SHORT = older('1.4.0')
 let warned = 0 // before start(): its hooks may warn
 // the variable starts JSC's sampler at 1 ms and its traces pile up unread: profile() stops it
 const stopJsc = () => { try { require('bun:jsc').profile(() => {}, JSC_US) } catch (e) { console.error(`prioby: JSC sampler not stopped: ${e?.message}`) } }
-if (process.env.PRIOBY_SDK_ENABLED === '1') {
+// a second copy, loaded from another path (the app's package, and one in NODE_OPTIONS), would hook and send all that the first one does again
+const ON = Symbol.for('prioby.sdk'), first = globalThis[ON]
+if (first === __filename) { /* `bun --hot` runs every file of the app again after an edit, this one too */ }
+else if (first) console.error(`prioby: loaded twice, from ${first} and ${__filename}: the first one runs, once is enough`)
+else if (process.env.PRIOBY_SDK_ENABLED === '1') {
+  globalThis[ON] = __filename
   try { start() } catch (e) { console.error(`prioby: not started: ${e?.message}`); if (bun) stopJsc() }
 } else {
   if (jscSampling) stopJsc()
@@ -43,7 +49,7 @@ if (process.env.PRIOBY_SDK_ENABLED === '1') {
 // Bun: Workers load the SDK too (the preload does not reach them), so the sampler the variable starts in each one is
 // drained, or stopped when the SDK is off, and a Worker's CPU and waits are named
 // (not when this file is gone: `bun build` writes the source path into a bundle, and a Worker given it fails to start)
-if (bun && (process.env.PRIOBY_SDK_ENABLED === '1' || jscSampling) && require('node:fs').existsSync(__filename)) {
+if (bun && !first && (process.env.PRIOBY_SDK_ENABLED === '1' || jscSampling) && require('node:fs').existsSync(__filename)) {
   const pre = (W) => typeof W !== 'function' ? W : new Proxy(W, {
     construct: (t, [url, o, ...r], nt) => {
       try { return Reflect.construct(t, [url, { ...o, preload: [__filename, ...[].concat(o?.preload || [])] }, ...r], nt) } catch (e) { return Reflect.construct(t, [url, o, ...r], nt) }
@@ -567,7 +573,7 @@ function start() {
     const copy = /[\\/]runtime[\\/]([\w-]+\.js)$/.exec(file)?.[1] // of Prisma's runtime, next to a client generated into an output folder
     return copy && libs.get('@prisma/client/runtime/' + copy)
   }
-  const done = new Set(), hooked = new Set() // files, names of libraries
+  const done = new Map(), hooked = new Set() // files with their exports, before and after the hook; names of libraries
   // the startup line comes a second after the start, or at the end of a shorter program: with the libraries the app has loaded by then
   let told // how many of them the log has named
   const tell = () => {
@@ -578,9 +584,10 @@ function start() {
   }
   function loaded(file, m) {
     const l = libOf(file)
-    if (!l || done.has(file)) return
-    done.add(file)
-    try { if (l[1](m.exports, m, file) === false) return } catch (e) { console.error(`prioby: ${l[0]} is not hooked: ${e?.message}`); return }
+    if (!l || done.get(file)?.includes(m.exports)) return // else it is new, or loaded again with new exports (`bun --hot`)
+    const was = m.exports
+    done.set(file, [was])
+    try { if (l[1](was, m, file) === false) return } catch (e) { console.error(`prioby: ${l[0]} is not hooked: ${e?.message}`); return } finally { done.set(file, [was, m.exports]) }
     if (hooked.has(l[0])) return
     hooked.add(l[0])
     if (told !== undefined) setTimeout(tell, 1000).unref()
@@ -594,7 +601,7 @@ function start() {
     a.seen = true
     if (!libOf(f)) return
     const file = f.startsWith('file:') ? require('node:url').fileURLToPath(f) : f
-    if (!done.has(file)) { use(file); done.add(file) }
+    if (!done.has(file)) { use(file); if (!done.has(file)) done.set(file, []) }
   }
 
   const M = require('node:module')
@@ -602,10 +609,13 @@ function start() {
   // (not node_modules) gets, for a declaration `function NAME(` at the start of a line, `NAME = timed(NAME)` put in
   // front of its first line: declared functions exist before a file's first line runs, so every caller, and every
   // route registered with the function, gets the timed one. Same line numbers: the text goes on line 1.
-  let countNames = (process.env.PRIOBY_COUNT || '').split(',').map((s) => s.trim()).filter((s) => /^[\p{ID_Start}_$][\p{ID_Continue}$]*$/u.test(s))
+  const listed = (process.env.PRIOBY_COUNT || '').split(',').map((s) => s.trim()).filter(Boolean)
+  let countNames = listed.filter((s) => /^[\p{ID_Start}_$][\p{ID_Continue}$]*$/u.test(s))
+  const left = listed.filter((s) => !countNames.includes(s)) // such as Repo.save, which the other SDKs take
+  if (left.length && !bun && isMainThread) console.error(`prioby: PRIOBY_COUNT: not counted: ${left.join(', ')} (Node counts only functions declared at the top level of a file, by their plain names)`)
   if (bun) {
     // its runtime plugins load every file they match as an ES module, which breaks CommonJS files, and Node's module hooks do not run
-    if (countNames.length) console.error('prioby: PRIOBY_COUNT is not available under Bun')
+    if (listed.length && isMainThread) console.error('prioby: PRIOBY_COUNT is not available under Bun')
     countNames = []
     const js = M._extensions['.js']
     M._extensions['.js'] = function (m, file) { const r = runApp(depth, js, this, [m, file]); loaded(file, m); return r }
@@ -618,8 +628,9 @@ function start() {
       return r
     }
   }
+  const found = new Set() // of countNames
   if (countNames.length) try {
-    globalThis[Symbol.for('prioby.count')] = (fn, name, file, line) => counted(fn, { fn: name, file: place(file), line })
+    globalThis[Symbol.for('prioby.count')] = (fn, name, file, line) => { found.add(name); return counted(fn, { fn: name, file: place(file), line }) }
     const esm = (url, src) => url.startsWith('file:') && !url.includes('/node_modules/') ? countSrc(typeof src === 'string' ? src : new TextDecoder().decode(src), url, countNames) : src
     if (M.registerHooks) { // ES modules, in this thread (Node >= 22.15)
       M.registerHooks({ load(url, ctx, next) { const r = next(url, ctx); return r.format === 'module' ? { ...r, source: esm(url, r.source) } : r } })
@@ -665,6 +676,11 @@ function start() {
     first('postgres', ['cjs/src/query.js', 'src/query.js'])
     if (bun) first('@prisma/client', ['runtime/library.js', 'runtime/client.js'])
   }
+  // after an edit `bun --hot` runs the libraries again too, with new classes: nothing tells of the ES modules among them
+  if (bun && process.execArgv.includes('--hot')) setInterval(() => {
+    for (const file of done.keys()) use(file)
+    module.children?.splice(0) // Bun adds each new copy here, and would never free the old ones; a bundle has none
+  }, 1000).unref()
   const early = new Set([...hooked].slice(before))
 
   // --- the runtime's own clients ---
@@ -765,6 +781,20 @@ function start() {
   } catch (e) { session = null; heap = `off (${e?.message})` }
 
   if (isMainThread) { setTimeout(tell, 1000).unref(); process.once('exit', tell) } // one line, not one per Worker
+  // a name that no file has (a typing mistake) is said once, after a minute or at the end. Not by a tool that starts the app (npm, pm2), which loads
+  // none of its files, not beside a Worker, which may have loaded the file, and not by the primary process of a cluster, whose workers load it
+  if (isMainThread && countNames.length && !/[\\/]node_modules[\\/]/.test(entry)) {
+    const missing = () => {
+      clearTimeout(minute)
+      process.off('exit', missing)
+      const names = countNames.filter((n) => !found.has(n))
+      if (names.length && !worker && !require('node:cluster').settings?.exec) console.error(`prioby: PRIOBY_COUNT: nothing counted for ${names.join(', ')}: no JavaScript file that this process has loaded so far has "function ${names[0]}(" at the start of a line`)
+    }
+    const minute = setTimeout(missing, 60_000).unref()
+    let worker = false
+    process.on('worker', (w) => { worker ||= w.constructor.name !== 'InternalWorker' }) // that one is Node's own: it runs the hooks of M.register
+    process.once('exit', missing)
+  }
 
   let jsc = null
   if (bun) {
@@ -777,6 +807,7 @@ function start() {
     } catch (e) { jsc = null; warn(`cpu: ${e?.message}`) }
   }
 
+  setTimeout(flush, Math.min(FIRST_MS, flushMs), false, true).unref() // an app that fails at its start ends by process.exit() or an error, which sends nothing
   setInterval(flush, flushMs).unref()
   // the last batch, at most 2 s, when the program ends by itself, and on SIGTERM when the app handles SIGTERM itself
   // (a SIGTERM listener of ours alone would make SIGTERM wait for a busy event loop: an app stuck in a loop would
@@ -849,7 +880,7 @@ function start() {
     return Object.values(groups)
   }
 
-  let memNext = 0 // when the heap profile may be taken again (Date.now())
+  let memNext = flushMs > FIRST_MS ? Date.now() + 2 * FIRST_MS : 0 // when the heap profile may be taken (again): not with the first upload, while the app starts
   let msPerMB = 1 // pause per MB of used heap, learned from each heap profile; the first guess is one CPU's
   const memOff = (why) => {
     // V8 has one heap sampler per process. Stopped under another profiler (Pyroscope, Datadog, Google Cloud: native add-ons), it makes that one
@@ -930,21 +961,32 @@ function start() {
     }
   }
 
-  async function flush(last) { // never rejects: a rejected promise from a timer would end the app
+  const missed = [] // the CPU cells of a first upload that reached nobody; its waits are in ended
+  async function flush(last, first) { // first: the early one. It never rejects: a rejected promise from a timer would end the app
     if (uploading) { if (last) hold ||= setTimeout(() => stop?.(), 2000); return } // the data waits for the next flush. At the end, the upload in flight gets 2 s more
     if (last && silent) return // and a server that did not answer is not waited for once more
     uploading = true
+    const start = since, end = Date.now()
+    let waits = [], cpu = []
+    const again = () => { // Parca may start after the app: the next upload has this one's data too. Not when the server is only silent: it may have stored it
+      if (!first || silent) return ''
+      ended.push(...waits)
+      missed.push(...cpu)
+      since = start
+      return '; trying again with the next upload'
+    }
     try {
-      const start = since, end = Date.now(), waits = waitCells()
+      waits = waitCells()
       since = end
-      const cpu = cpuCells() // taken now: JSC's traces up to this flush
+      const traces = cpuCells() // taken now: JSC's traces up to this flush
       if (bun) {
         const fresh = [...new Set(waits.flatMap((g) => g.cells).map((c) => c.frames))].filter((f) => !f.named) // a stack may be used again: by the next call of the same library
-        const found = sourceNames([...fresh, ...cpu.map((c) => c.frames)].flat())
+        const found = sourceNames([...fresh, ...traces.map((c) => c.frames)].flat())
         await (last ? Promise.race([found, new Promise((ok) => setTimeout(ok, 100).unref())]) : found) // the last batch cannot wait for a big file
         for (const f of fresh) { named(f); f.named = true }
-        for (const c of cpu) c.frames = trim(named(c.frames))
+        for (const c of traces) c.frames = trim(named(c.frames))
       }
+      cpu = [...traces, ...missed.splice(0)]
       const out = []
       for (const { kind, op, cells } of waits) {
         out.push(await (kind === 'call'
@@ -955,14 +997,17 @@ function start() {
       // duration 0: Parca stores it as a snapshot (gauge), not a delta (upstream/parca pkg/parcacol/querier.go)
       if (mem.length) out.push(await series('prioby_memory', {}, { types: [['inuse_space', 'bytes']], period: ['space', 'bytes'], cells: mem, startMs: Date.now(), durMs: 0 }))
       if (cpu.length) out.push(await series('prioby_cpu', {}, { types: [['samples', 'count'], ['cpu', 'nanoseconds']], period: ['cpu', 'nanoseconds'], periodValue: JSC_US * 1000, cells: cpu, startMs: start, durMs: end - start }))
-      if (looks > 0 && !last) unhooked(waits).catch(() => { looks = 0 })
+      if (looks > 0 && !last && !first) unhooked(waits).catch(() => { looks = 0 }) // first: the app may be connected, and not have asked yet
       if (!out.length) return
-      const ctl = new AbortController(), timer = setTimeout(stop = () => { silent = true; ctl.abort(new Error('no answer from the server')) }, last ? 2000 : 10000).unref()
+      const ctl = new AbortController(), timer = setTimeout(stop = () => { silent = true; ctl.abort(new Error('no answer from the server')) }, last || (bun && first) ? 2000 : 10000).unref() // Bun's fetch holds a program that has ended
       const r = await post(JSON.stringify({ series: out }), ctl.signal, last).finally(() => clearTimeout(timer))
       silent = false
-      if (r.status > 299) warn(`writeraw: ${hide(server)} answers ${r.status} ${r.text.slice(0, 200)}${r.status === 401 || r.status === 403 ? ' (PRIOBY_TOKEN)' : ''}`)
+      // 502, 503: of a proxy whose Parca has not started
+      if (r.status > 299) warn(`writeraw: ${hide(server)} answers ${r.status} ${r.text.slice(0, 200)}${r.status === 401 || r.status === 403 ? ' (PRIOBY_TOKEN)' : r.status === 502 || r.status === 503 ? again() : ''}`)
       else if (!/^\s*\{/.test(r.text)) warn(`writeraw: ${hide(server)} answers ${r.status}, but it is not Parca: set PRIOBY_SERVER to Parca's address`) // a login page, the port of the Prioby page
-    } catch (e) { warn(`writeraw: nothing sent to ${hide(server)}: ${hide(fetchError(e))}`) } finally { // drop the batch; never block the app
+    } catch (e) { // drop the batch; never block the app
+      warn(`writeraw: nothing sent to ${hide(server)}: ${hide(fetchError(e))}${again()}`)
+    } finally {
       uploading = false
       if (hold) { clearTimeout(hold); hold = undefined; flush(true) } // the program has ended: its last batch
     }
@@ -1458,6 +1503,7 @@ function sqlOp(s) {
 // PRIOBY_COUNT: the text put on line 1 of a file that declares a listed function at the start of a line. Self-contained:
 // the loader thread gets a copy. 'use strict' and #! stay first.
 function countSrc(src, file, names) {
+  if (src.includes('Symbol.for("prioby.count")')) return src // already: Node 20 runs a --require file in its loader thread too, which then has two hooks
   let pre = ''
   for (const n of names) {
     const m = new RegExp(`^(?:export\\s+(?:default\\s+)?)?(?:async\\s+)?function\\s*\\*?\\s*${n.replace(/\$/g, '\\$')}\\s*\\(`, 'm').exec(src)
@@ -1853,6 +1899,21 @@ if (require.main === module) { // both: hooks, operation labels and (Node) PRIOB
       constructor(strings, handler) { let resolve; super((ok) => { resolve = ok }); this.strings = strings; this.handler = handler; this.resolve = resolve }
       static get [Symbol.species]() { return Promise }
       then(...a) { this.handler(this); return super.then(...a) } }`,
+    // under `bun --hot`: after an edit all of these run again, the SDK too, in the same process
+    'hot.mjs': `import pg from 'pg'
+      import postgres from 'postgres'
+      import { appendFileSync } from 'node:fs'
+      globalThis.runs = (globalThis.runs || 0) + 1
+      if (runs === 1) {
+        globalThis.got = []
+        const srv = Bun.serve({ port: 0, async fetch(q) { got.push(...(await q.json()).series); return new Response('{}') } })
+        process.env.PRIOBY_SERVER = '127.0.0.1:' + srv.port
+      }
+      require(${JSON.stringify(__filename)})
+      await Bun.sleep(1200)
+      await new pg.Client().query('SELECT * FROM hot')
+      await postgres()\`SELECT * FROM hot\`
+      if (runs < 3) appendFileSync('hot.mjs', '//'); else setTimeout(() => { console.log(JSON.stringify(got)); process.exit() }, 1000)`,
     // a query builder: its query is sent by a runner, after an await
     'node_modules/knex/package.json': '{"main": "knex.js"}',
     'node_modules/knex/knex.js': `exports.Builder = require('./lib/query/querybuilder.js')`,
@@ -2021,6 +2082,21 @@ if (require.main === module) { // both: hooks, operation labels and (Node) PRIOB
         await new Bun.SQL('postgres://x@127.0.0.1:1/x')\`SELECT * FROM bunsql\`.catch(() => {})
         await new Bun.RedisClient('redis://127.0.0.1:1', { autoReconnect: false }).hget('a', 'b').catch(() => {})
         await lib.nodeFetch('http://127.0.0.1:1').catch(() => {})
+        // and answered, by the least of a Postgres and of a Redis that they accept
+        const { createServer } = await import('node:net'), msg = (t, b = '') => { const m = Buffer.from(t + '\\0\\0\\0\\0' + b); m.writeInt32BE(b.length + 4, 1); return m }
+        const serve = (answer) => new Promise((ok) => { const s = createServer((c) => c.on('data', (d) => answer(d, c))).listen(0, '127.0.0.1', () => ok('127.0.0.1:' + s.unref().address().port)) })
+        const done = msg('C', 'SELECT 0\\0'), ready = msg('Z', 'I'), says = { P: [msg('1')], D: [msg('t', '\\0\\0'), msg('n')], B: [msg('2')], E: [done], Q: [done, ready], S: [ready] }
+        process.env.POSTGRES_URL = 'postgres://x@' + await serve((d, c) => {
+          if (!d[0]) return c.write(Buffer.concat([msg('R', '\\0\\0\\0\\0'), ready])) // the first message has no type
+          for (let i = 0; i < d.length; i += 1 + d.readInt32BE(i + 1)) for (const m of says[String.fromCharCode(d[i])] || []) c.write(m)
+        }) + '/x?sslmode=disable'
+        await Bun.sql\`SELECT * FROM bundefault\`
+        await Bun.sql.unsafe('SELECT * FROM bununsafe')
+        await Bun.sql.begin(async function inTx(tx) { await tx\`SELECT * FROM buntx\` })
+        await Bun.sql.close()
+        const redis = new Bun.RedisClient('redis://' + await serve((d, c) => { for (const [, cmd] of String(d).matchAll(/^\\*\\d+\\r\\n\\$\\d+\\r\\n(\\w+)/gm)) c.write(cmd === 'HELLO' ? '%1\\r\\n+proto\\r\\n:3\\r\\n' : '+OK\\r\\n') }))
+        if (await redis.send('TOUCH', ['a']) !== 'OK') throw new Error('Bun.redis lost its answer')
+        redis.close()
       }
       if (process.versions.bun) await builtins()
       async function cartRedis4() { const c = createClient(); await c.hGetAll('a'); await c.HGETALL('b'); await c.sendCommand(['SET', 'k', 'v']); await c._executeMulti([]) }
@@ -2085,9 +2161,9 @@ if (require.main === module) { // both: hooks, operation labels and (Node) PRIOB
       await import('./app.mjs?token=zqx')
       setTimeout(() => { if (tokens.join() !== 'Bearer t,Bearer t,none') { console.error('tokens: ' + tokens); process.exitCode = 3 } console.log(JSON.stringify(got)); srv.close() }, 1200)
     })`
-  const run = (cwd) => { // what the app in this folder sent: "name kind operation" -> { strings, value, calls }, summed over uploads
-    const r = require('node:child_process').spawnSync(process.execPath, ['-e', runner], { cwd, encoding: 'utf8',
-      env: { ...process.env, PRIOBY_SDK_ENABLED: '1', PRIOBY_FLUSH: '0.3', PRIOBY_TOKEN: 't\n', ...(bun ? { BUN_JSC_useTailCalls: '0' } : { PRIOBY_COUNT: 'priced,slowTotal,onError,shipQuote,deco,unfinished,nothere' }) } })
+  const run = (cwd, args = ['-e', runner]) => { // what the app in this folder sent: "name kind operation" -> { strings, value, calls }, summed over uploads
+    const r = require('node:child_process').spawnSync(process.execPath, args, { cwd, encoding: 'utf8', timeout: 120_000,
+      env: { ...process.env, PRIOBY_SDK_ENABLED: '1', PRIOBY_FLUSH: '0.3', PRIOBY_TOKEN: 't\n', BUN_JSC_useTailCalls: '0', PRIOBY_COUNT: 'priced,slowTotal,onError,shipQuote,deco,unfinished,nothere,Repo.save' } })
     assert.ok(r.status === 0, `app stopped: ${r.status} ${r.stderr}`)
     const got = {}
     for (const s of JSON.parse(r.stdout)) {
@@ -2102,8 +2178,16 @@ if (require.main === module) { // both: hooks, operation labels and (Node) PRIOB
     return { got, log: r.stderr }
   }
   const { got, log } = run(dir2), seven = run(path.join(dir2, 'seven')) // Prisma 7: no client in node_modules, one generated into the app's source
+  if (bun) {
+    const hot = run(dir2, ['--hot', 'hot.mjs'])
+    assert.ok(hot.got['prioby_async db SELECT hot']?.calls === 6 && !hot.log.includes('loaded twice'), `after two edits: ${hot.got['prioby_async db SELECT hot']?.calls} of 6 calls: ${hot.log}`)
+    fs.writeFileSync(path.join(dir2, 'whole.mjs'), `import ${JSON.stringify(__filename)}\nsetTimeout(() => { console.log('[]'); process.exit() }, 1500)`)
+    require('node:child_process').spawnSync(process.execPath, ['build', '--target=bun', 'whole.mjs', '--outfile=whole.js'], { cwd: dir2 })
+    assert.match(run(dir2, ['--hot', 'whole.js']).log, /the SDK is bundled/) // and the app runs on
+  }
   fs.rmSync(dir2, { recursive: true })
   assert.match(log, /on, sending to http:\/\/127\.0\.0\.1:\d+; hooks: /)
+  assert.match(log, bun ? /PRIOBY_COUNT is not available under Bun/ : /PRIOBY_COUNT: not counted: Repo\.save \([^]*PRIOBY_COUNT: nothing counted for nothere: /)
   // the libraries as the app loaded them, then the runtime's own clients
   assert.deepStrictEqual([...log.matchAll(/hooks: (.*?);|also hooked: (.*)/g)].flatMap((m) => (m[1] || m[2]).split(', ')).sort(), ['pg', 'mysql2', 'ioredis', 'mongodb', 'mongoose', '@grpc/grpc-js', 'redis', 'postgres', 'drizzle-orm', 'prisma', 'knex', 'sequelize', 'kysely', 'stripe', 'fetch', 'http', 'https', 'fs',
     ...(bun ? ['Bun.sql', 'Bun.redis'] : ['undici', 'count priced slowTotal onError shipQuote deco unfinished nothere'])].sort(), log)
@@ -2122,7 +2206,8 @@ if (require.main === module) { // both: hooks, operation labels and (Node) PRIOB
   assert.deepStrictEqual([by('SELECT halves', 'halfA'), by('SELECT halves', 'halfB')], [20, 20], 'the split of 20 and 20 calls')
   for (const fn of ['knexed', 'sequelized', 'postgresed']) assert.strictEqual(by(`SELECT ${fn}`, fn), 1, `${fn}: ${JSON.stringify(got[`prioby_async db SELECT ${fn}`]?.by)}`)
   assert.ok(got['prioby_async db SELECT kyselyed'].calls === 2 && by('SELECT kyselyed', 'kyselyed') >= 1, `kysely: ${JSON.stringify(got['prioby_async db SELECT kyselyed'].by)}`) // under Bun from the second call on
-  if (bun) for (const op of ['db SELECT bunsql', 'db HGET', 'http']) has(`prioby_async ${op}`, 'builtins', op === 'http' ? 4 : 1)
+  if (bun) for (const op of ['db SELECT bunsql', 'db SELECT bundefault', 'db SELECT bununsafe', 'db HGET', 'db TOUCH', 'http']) has(`prioby_async ${op}`, 'builtins', op === 'http' ? 4 : 1)
+  if (bun) has('prioby_async db SELECT buntx', 'inTx', 1)
   for (const fn of ['burstA', 'burstB']) has('prioby_async db SELECT burst', fn, 2000) // every call counted, though not every stack taken
   assert.ok(got.prioby_memory?.strings.has('inuse_space'), 'no prioby_memory')
   has('prioby_async db GET', 'cartRedis', 2)
@@ -2153,9 +2238,23 @@ if (require.main === module) { // both: hooks, operation labels and (Node) PRIOB
   if (!bun) for (const fn of ['priced', 'slowTotal', 'shipQuote']) has('prioby_calls', fn)
   // >= 19 ms: setTimeout(20) counts from libuv's cached loop time, so by the clock it can end up to 1 ms early (CI: 19.3 ms)
   assert.ok(bun || (got.prioby_calls.calls === 9 && got.prioby_calls.value >= 57e6), `prioby_calls: ${got.prioby_calls?.calls} calls, ${got.prioby_calls?.value} ns`)
+  const { spawnSync, execFile } = require('node:child_process'), env = { ...process.env, PRIOBY_SDK_ENABLED: '1', PRIOBY_MEMORY: '0', BUN_JSC_useTailCalls: '0' }
+  // The first upload, after 2 s, in programs that run while the next ones do. crashed: an app that fails after 3 s has sent what it did.
+  // Parca starts after the app, by itself (late), behind a proxy (proxied) or behind Docker's own, which closes the connection (closed): the next
+  // upload has it all, and the log says so. mute, soon: a server that never answers holds a program that has ended for 2 s, under Bun too
+  const nobody = require('node:net').createServer().listen(0), first = (act) => `if (!n++) { ${act} } else { console.log(b); s.end('{}') }`
+  const firsts = [[0, 3000, '', first("console.log(b); s.end('{}')")], [2500, 4000, '3', first("console.log(b); s.end('{}')")], [0, 4000, '3', first('s.writeHead(502).end()')], [0, 4000, '3', first('q.socket.destroy()')],
+    [0, 0, ''], [0, 0, '1']].map(([listen, exit, flush, act]) => new Promise((ok) => {
+    const port = exit ? 20000 + Math.floor(Math.random() * 20000) : nobody.address().port
+    execFile(process.execPath, ['-e', `process.on('exit', () => console.error('ended after ' + Math.round(performance.now()))); require(${JSON.stringify(__filename)})
+      let n = 0; const srv = require('node:http').createServer((q, s) => { let b = ''; q.on('data', (c) => { b += c }).on('end', () => { if (q.url.includes('writeraw')) { ${act} } else s.end() }) })
+      async function migrate() { await fetch('http://127.0.0.1:1').catch(() => {}) }
+      function boot() { for (const t = Date.now(); Date.now() - t < 500;); }
+      migrate(); if (${exit}) { setTimeout(() => srv.listen(${port}, '127.0.0.1'), ${listen}); setTimeout(() => process.exit(1), ${exit}) } else setTimeout(() => {}, 2300); boot()`],
+    { env: { ...env, PRIOBY_SERVER: `127.0.0.1:${port}`, PRIOBY_FLUSH: flush, PRIOBY_MEMORY: '' } }, (e, out, log) => ok({ status: e?.code ?? 0, sent: out.trim().split('\n'), log, ms: +log.match(/ended after (\d+)/)?.[1] }))
+  }))
   // SIGTERM ends the program at once after a listener that came and went (execa's), also when it is busy; an app that shuts down by itself keeps
   // its time
-  const { spawnSync } = require('node:child_process'), env = { ...process.env, PRIOBY_SDK_ENABLED: '1', PRIOBY_MEMORY: '0', BUN_JSC_useTailCalls: '0' }
   const term = (code, kill = "setTimeout(() => process.kill(process.pid, 'SIGTERM'), 50)") => spawnSync(process.execPath, ['-e', `require(${JSON.stringify(__filename)}); ${code}; ${kill}; setTimeout(() => {}, 4000)`], { encoding: 'utf8', env: { ...env, PRIOBY_SERVER: 'me:p@w@127.0.0.1:1' } })
   const went = "const f = () => {}; process.on('SIGTERM', f); setTimeout(() => process.off('SIGTERM', f), 20)", gone = term(went), t0 = Date.now()
   const busy = term(went, "setTimeout(() => { require('node:child_process').spawn('sh', ['-c', 'sleep 0.2; kill -TERM ' + process.pid]); for (const t = Date.now(); Date.now() - t < 4000;); }, 1200)")
@@ -2172,10 +2271,25 @@ if (require.main === module) { // both: hooks, operation labels and (Node) PRIOB
   // loaded, and off: one line, but not when it is off on purpose
   const off = (on) => spawnSync(process.execPath, [bun ? '--preload' : '--require', __filename, '-e', '1'], { encoding: 'utf8', env: { ...process.env, PRIOBY_SDK_ENABLED: on, BUN_JSC_useSamplingProfiler: '0' } }).stderr
   assert.deepStrictEqual([undefined, 'true', '0', ''].map(off), ['on\n', 'on (it is true)\n'].map((x) => `prioby: the SDK is loaded but off: PRIOBY_SDK_ENABLED=1 turns it ${x}`).concat('', ''))
+  // a second copy from another path: the first one runs, alone
+  const load = bun ? '--preload' : '--require', copy = path.join(fs.realpathSync(os.tmpdir()), `prioby-copy-${process.pid}.cjs`)
+  fs.copyFileSync(__filename, copy)
+  const two = spawnSync(process.execPath, [load, __filename, load, copy, '-e', 'setTimeout(() => {}, 1200)'], { encoding: 'utf8', env: { ...env, PRIOBY_SERVER: '127.0.0.1:1' } }).stderr
+  fs.rmSync(copy)
+  assert.ok(two.split('prioby: sdk ').length === 2 && two.includes(`prioby: loaded twice, from ${__filename} and ${copy}: `), two)
   if (process.platform === 'linux') { // a connection to a database's port (PgBouncer's), and no library hooked
     const { stderr } = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(__filename)}); const net = require('node:net'), go = () => { net.connect(6432); setTimeout(() => process.exit(), 1500) }; net.createServer(() => {}).on('error', go).listen(6432, go)`], { encoding: 'utf8', env: { ...env, PRIOBY_FLUSH: '0.3', PRIOBY_SERVER: '127.0.0.1:1' } })
     assert.match(stderr, /prioby: the app is connected to port 6432, but no client library for it is hooked: /)
     if (!bun) assert.match(seven.log, /prioby: the app is connected to port 6379, but no client library/) // not 5432: Prisma is hooked. Bun has a client of its own
+  }
+  if (!bun) { // a name of PRIOBY_COUNT that no file declares is said, but not by the primary process of a cluster
+    const said = (code) => spawnSync(process.execPath, ['--require', __filename, '-e', code], { encoding: 'utf8', env: { ...env, PRIOBY_COUNT: 'nothere' } }).stderr.includes('nothing counted for nothere: ')
+    assert.deepStrictEqual([said('1'), said("require('cluster').setupPrimary({ exec: 'server.js' })")], [true, false])
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prioby-check-')), app = path.join(dir, 'app.mjs') // each function of an ES module is counted once
+    fs.writeFileSync(path.join(dir, 'first.mjs'), `const s = Symbol.for('prioby.count'), f = globalThis[s]; let n = 0; globalThis[s] = (...a) => { n++; return f(...a) }; process.on('exit', () => console.log(n))`)
+    fs.writeFileSync(app, "import './first.mjs'\nfunction once() {}\nonce()")
+    assert.strictEqual(spawnSync(process.execPath, ['--require', __filename, app], { encoding: 'utf8', env: { ...env, PRIOBY_COUNT: 'once' } }).stdout, '1\n', 'an ES module with --require')
+    fs.rmSync(dir, { recursive: true })
   }
   const typo = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(__filename)}); fetch('http://127.0.0.1:1').catch(() => {})`], { encoding: 'utf8', env: { ...env, PRIOBY_SERVER: 'me:pa/ss@127.0.0.1:1' } })
   assert.ok(typo.status === 0 && typo.stderr.includes('writeraw: ') && !/pa\/|ss@/.test(typo.stderr), typo.stderr) // no address: no password in the log either
@@ -2199,5 +2313,13 @@ if (require.main === module) { // both: hooks, operation labels and (Node) PRIOB
     assert.strictEqual(sent.filter((s) => s.stacks.some((st) => st.includes('workerCall'))).length, 1, last.stderr)
     assert.strictEqual(sent.filter((s) => s.name === 'prioby_memory').length, 1, 'heap profiles of a program with a Worker')
   }
-  console.log('self-check ok')
+  Promise.all(firsts).then(([crashed, late, proxied, closed, mute, soon]) => {
+    nobody.close()
+    for (const [name, r] of Object.entries({ crashed, late, proxied, closed })) {
+      const has = (fn) => r.sent.filter((b) => b && JSON.parse(b).series.some((s) => require('node:zlib').gunzipSync(Buffer.from(s.samples[0].rawProfile, 'base64')).includes(fn))).length
+      assert.ok(r.status === 1 && has('migrate') === 1 && (!bun || has('boot') === 1) && (bun || name !== 'crashed' || !r.sent[0].includes('prioby_memory')) && r.log.includes('; trying again') === (name !== 'crashed'), `the first upload, ${name}: ${r.status} ${r.sent.join('\n').slice(0, 400)} ${r.log}`)
+    }
+    for (const r of [mute, soon]) assert.ok(r.status === 0 && r.ms < 7000, `a server that does not answer held a finished program: ended after ${r.ms} ms: ${r.log}`)
+    console.log('self-check ok')
+  })
 }

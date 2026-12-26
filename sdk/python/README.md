@@ -4,12 +4,16 @@ The [Prioby](https://github.com/kalyanChowdary2000/prioby-profiler) SDK for Pyth
 
 You need a Parca server and the Prioby page, where you look at the data: [how to install them](https://github.com/kalyanChowdary2000/prioby-profiler#install). An app shows up there about 10 seconds after its first calls.
 
+The package is not on PyPI yet; install it from a checkout of the repository:
+
 ```sh
-pip install prioby     # in a checkout of the repository: pip install ./sdk/python
+pip install ./sdk/python
 
 export PRIOBY_SDK_ENABLED=1 PRIOBY_SERVER=http://<parca-host>:7070 PRIOBY_SERVICE=my-app
-prioby-run uvicorn main:app --workers 4     # or gunicorn, celery, rq, python app.py: the start command that you have
+prioby-run uvicorn main:app --workers 4
 ```
+
+After `prioby-run` comes the start command that you have: gunicorn, celery, rq or `python app.py` too.
 
 The app prints one line when the SDK is on: `prioby: sdk … on, sending to …`. Without `PRIOBY_SDK_ENABLED=1` it does nothing. If it cannot send, one line in the app's log says what to change, and the app runs on.
 

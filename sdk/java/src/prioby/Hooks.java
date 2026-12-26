@@ -30,6 +30,7 @@ public final class Hooks {
     static final int DEPTH = 200;
     static final int OPS_MAX = 50; // operation labels per process (cardinality)
     static final int SQL_MAX = 1000; // statements whose label is kept, none longer than that
+    static final int OPEN_MAX = 100_000; // calls of a method whose futures are waited for: 10 MB
 
     static final Map<String, Series> SERIES = new ConcurrentHashMap<>(); // "db SELECT orders", "http " or "call <function>"
     private static final Map<String, Series> SQL = new ConcurrentHashMap<>(); // a statement's text -> its series
@@ -113,8 +114,8 @@ public final class Hooks {
                 c.io = null;
                 if (kind == 'g' && result == null) return; // another driver's URL: DriverManager asks them all
             }
-            if (result instanceof CompletableFuture && !((CompletableFuture<?>) result).isDone()) ((CompletableFuture<?>) result).whenComplete(k);
-            else k.series.add(k.stack, k.weight, now - k.start);
+            if (!(result instanceof CompletableFuture)) k.series.add(k.stack, k.weight, now - k.start);
+            else if (k.series.room(k.stack != null)) ((CompletableFuture<?>) result).whenComplete(k); // now, when it is done. Not isDone(): that of a minimalCompletionStage() throws
         } catch (Throwable t) { Agent.warn("hooks", what + ": " + t); }
     }
 
@@ -183,7 +184,9 @@ public final class Hooks {
     /** The series of a kind and operation, or of a counted function. */
     static final class Series {
         final String kind, operation;
-        final LongAdder begun = new LongAdder(), calls = new LongAdder(), time = new LongAdder(); // since the start: calls begun, ended, and their ns
+        final LongAdder begun = new LongAdder(), calls = new LongAdder(), time = new LongAdder(), left = new LongAdder(); // since the start: calls begun, ended, and their ns; left out by room()
+        private volatile boolean full; // room() said no
+        private boolean said;
         volatile double chance = 1; // to have a call's stack taken
         long before; // begun when this second began (share)
         private long sentCalls, sentTime;
@@ -192,6 +195,16 @@ public final class Hooks {
         Series(String kind, String operation) {
             this.kind = kind;
             this.operation = operation;
+        }
+
+        /** For one more future to wait for. A method can give every caller the same one, which never ends: each call would add 100 bytes to it. */
+        boolean room(boolean look) { // look: at a call whose stack was taken, as the sums cost up to 0.3 us when many threads call
+            boolean no = look ? full = begun.sum() - calls.sum() - left.sum() > OPEN_MAX : full;
+            if (!no) return true;
+            left.increment();
+            if (!said) System.err.println("prioby: " + OPEN_MAX + " calls of " + (operation.isEmpty() ? kind : operation) + " have not ended: more of them are not counted until some have");
+            said = true;
+            return false;
         }
 
         void add(List<Frame> stack, double weight, long ns) {

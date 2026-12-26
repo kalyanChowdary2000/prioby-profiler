@@ -137,10 +137,23 @@ final class Check {
         same(kotlin.what("shop/Money$Companion", 1, "of", "(I)V", true), "call void shop.Money$Companion.of(int)", "a function of a companion object, named as in the source");
         same(kotlin.what("shop/Quotes", 1, "fetch", "(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;", true), null, "a suspend function, whose every resume would count as a call");
         same(new TreeSet<>(kotlin.found), "[Money.of, fetch]", "names that some class had");
+        Patch made = new Patch(false, false, Set.of("save"));
+        for (int i = 0; i < Patch.COUNTED_MAX; i++) made.what("made/Repo" + i, 1, "save", "()V", true);
+        same(made.what("made/Another", 1, "save", "()V", true) + ", " + made.what("made/Repo7", 1, "save", "()V", true), "null, call void made.Repo7.save()", "an app that makes classes all the time");
         Hooks.enter("call a", null, null); Hooks.exit(null, "call a");
         Hooks.enter("call a", null, null); Hooks.exit(null, "call a");
         List<List<Frame>> two = new ArrayList<>(Hooks.take().values().iterator().next().keySet());
         that(two.size() == 2 && two.get(0).get(1) == two.get(1).get(1), "two stacks share the frames they have in common");
+        CompletableFuture<Integer> never = new CompletableFuture<>();
+        Runnable many = () -> { for (int i = 0; i < 3 * Hooks.OPEN_MAX; i++) { Hooks.enter("call n", null, null); Hooks.exit(never, "call n"); } };
+        many.run();
+        int hang = never.getNumberOfDependents();
+        that(hang >= Hooks.OPEN_MAX && hang < 2 * Hooks.OPEN_MAX, hang + " calls hang on a future that each of them gave back");
+        never.complete(1);
+        many.run();
+        long ended = 0;
+        for (long[] v : Hooks.take().get(Hooks.SERIES.get("call n")).values()) ended += v[1];
+        that(ended > hang + Hooks.OPEN_MAX, "when it has ended after all, they are counted, and new ones again: " + ended + " after " + hang);
         for (long v : new long[]{0, 1, 127, 128, 300, 1L << 40, Long.MAX_VALUE}) {
             ByteArrayOutputStream o = new ByteArrayOutputStream();
             Agent.varint(v, o);
@@ -346,14 +359,15 @@ final class Check {
             calls - - | double shop.Shop$Repo.save(long, double, java.lang.String[]) 2
             calls - - | int shop.Shop.priced(int) 1000
             calls - - | java.util.concurrent.CompletableFuture shop.Shop.quote() 1
+            calls - - | java.util.concurrent.CompletionStage shop.Shop.stage() 1
             calls - - | long shop.Shop.factorial(int) 5
             calls - - | void shop.Shop.fails() 2""";
-        String[] names = {"PRIOBY_COUNT=priced, Repo.save,,shop.Shop.fails,quote,factorial,nothere,Shop.not_here,2 bad!"};
+        String[] names = {"PRIOBY_COUNT=priced, Repo.save,,shop.Shop.fails,quote,stage,factorial,nothere,Shop.not_here,2 bad!"};
         for (String how : List.of("calls", "closed")) c.put(how, name -> {
             Run r = run(name, List.of(names), got(all), how);
             same(lines(table(r, 1)), all, "calls");
             same(String.join("\n", r.said), "prioby: PRIOBY_COUNT: 2 bad! is not a method name: write save, Repo.save or com.shop.Repo.save\n"
-                    + on(name, HOOKS + ", count Repo.save Shop.not_here factorial nothere priced quote shop.Shop.fails", OFF) + "\nprioby: PRIOBY_COUNT: no class loaded so far has Shop.not_here, nothere", "what the SDK says");
+                    + on(name, HOOKS + ", count Repo.save Shop.not_here factorial nothere priced quote shop.Shop.fails stage", OFF) + "\nprioby: PRIOBY_COUNT: no class loaded so far has Shop.not_here, nothere", "what the SDK says");
             Map<String, Long> ns = table(r, 0);
             for (Map.Entry<String, Integer> least : Map.of("getConnection", 40, "SELECT orders", 30, "fetchQuotes", 90, "fetchOne", 60, "quote", 50).entrySet()) {
                 long ms = ns.entrySet().stream().filter(e -> e.getKey().contains(least.getKey())).mapToLong(Map.Entry::getValue).sum() / 1_000_000;
@@ -429,7 +443,7 @@ final class Check {
             same(lines(table(r, 1)) + r.said.get(1), all + "prioby: -javaagent names this SDK twice: once is enough", "the agent loaded twice");
         });
         if (JAVA >= 25) c.put("cache", name -> { // the app's classes come from an AOT cache, loaded before any agent runs
-            String cache = Path.of(store).resolveSibling("app.aot").toString(), count = "PRIOBY_COUNT=Shop.priced,Repo.save,shop.Shop.fails,Shop.quote,factorial";
+            String cache = Path.of(store).resolveSibling("app.aot").toString(), count = "PRIOBY_COUNT=Shop.priced,Repo.save,shop.Shop.fails,Shop.quote,Shop.stage,factorial";
             same(run(name, List.of(count), "-XX:AOTCacheOutput=" + cache, "calls").said, List.of("prioby: off in this run, which makes an AOT cache; on when the app runs with that cache"), "the run that makes the cache");
             Run r = run(name, List.of(count), got(all), "-XX:AOTCache=" + cache, "-XX:AOTMode=on", "calls");
             same(lines(table(r, 1)) + r.said.get(0), all + "prioby: PRIOBY_COUNT: write Repo.factorial, not factorial: of the classes in the AOT cache, only named ones are searched", "calls in classes from the cache");

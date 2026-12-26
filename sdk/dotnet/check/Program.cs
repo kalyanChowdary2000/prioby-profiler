@@ -1,4 +1,4 @@
-// The app that run.sh starts with the SDK on, and for `shapes` without it too: check.dll self|shapes|busy|memory|broken|job|server
+// The app that run.sh starts with the SDK on, and for `shapes` without it too: check.dll self|shapes|busy|memory|broken|threads|job|server
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
@@ -19,6 +19,7 @@ object? Inside(string field) => sdk!.GetType("Prioby.Sdk")!.GetField(field, Bind
 FieldInfo Local(string name) => ((Action)Inside("drain")!).Target!.GetType().GetField(name)!; // a variable of the SDK's Memory()
 List<(string[] Frames, long[] Values)> Take() => (List<(string[], long[])>)Sdk("Prioby.Sdk+Count", "Take");
 static int Priced(int n) => n * 2;
+static void Big() { for (var i = 0; i < 90; i++) { var t = new Thread(() => { for (var n = 0; n < 256; n++) Shop.Job.Big(n, 8); }); t.Start(); t.Join(); } }
 
 switch (args[0])
 {
@@ -56,7 +57,7 @@ switch (args[0])
             .Select(x => $"{x.Key} {x.Sum(v => v[1])}{(x.Key.Contains("Async") ? x.Sum(v => v[0]) is var ns && ns >= 29_000_000 ? ", 30 ms" : $", {ns} ns" : "")}"));
         break;
 
-    case "busy": // the first counted call; millions of calls 40 methods deep, 3 of 4 from A, then 50 from C; a method that calls itself 8,000 times
+    case "busy": // the first counted call; millions of calls 40 methods deep, 3 of 4 from A, then 50 from C; a method that calls itself 8,000 times; one that gives every caller the same Task
         Shop.Busy.First();
         var made = 0L;
         void Rush(int depth, double seconds)
@@ -79,13 +80,16 @@ switch (args[0])
         const string save = "Shop.Busy.Save";
         long all = Sum(burst, 1, save, save) + Sum(then, 1, save, save), fromA = 100 * Sum(then, 1, save, "Shop.Busy.A") / Sum(then, 1, save, save), fromC = Sum(then, 1, save, "Shop.Busy.C");
         long levels = Sum(Take(), 1, "Shop.Busy.Down", "Shop.Busy.Down"), first = Sum(burst, 0, "Shop.Busy.First", "Shop.Busy.First");
-        Console.WriteLine($"{all} of {made} calls, {fromA}% of them from A and {fromC} from C; {levels} levels in {took:F2} s; the first call {first} ns");
-        if (all == made && made > 500_000 && fromA is > 60 and < 90 && fromC is > 30 and < 70 && levels == 8001 && took < 3 && first < 50_000) Console.WriteLine("busy ok");
+        var heap = GC.GetTotalMemory(true);
+        for (var i = 0; i < 1_000_000; i++) _ = Shop.Host.Never();
+        var grown = (GC.GetTotalMemory(true) - heap) / 1_000_000;
+        Console.WriteLine($"{all} of {made} calls, {fromA}% of them from A and {fromC} from C; {levels} levels in {took:F2} s; the first call {first} ns; {grown} MB on a Task that never ends");
+        if (all == made && made > 500_000 && fromA is > 60 and < 90 && fromC is > 30 and < 70 && levels == 8001 && took < 3 && first < 50_000 && grown < 30) Console.WriteLine("busy ok");
         break;
 
     case "memory": // 200 MB in small pieces, and 2.5 GB in big ones: 256 stacks on each of 90 threads, more than the SDK keeps before it begins again
         Shop.Job.Make(200);
-        for (var i = 0; i < 90; i++) { var t = new Thread(() => { for (var n = 0; n < 256; n++) Shop.Job.Big(n, 8); }); t.Start(); t.Join(); }
+        Big();
         long Bytes(string under) { lock (Inside("Lock")!) return ((Dictionary<string[], long>)Inside("alloc")!).Where(x => x.Key.Any(f => f.StartsWith(under))).Sum(x => x.Value) / 1_000_000; }
         for (var i = 0; i < 100 && Bytes("Shop.Job.Big") < 2500; i++) Thread.Sleep(100); // events arrive with a delay
         var stacks = ((Dictionary<string[], long>)Inside("alloc")!).Count;
@@ -97,6 +101,13 @@ switch (args[0])
     case "broken": // the thread that reads the runtime's events fails, and .NET ends an app only when its last events are read
         Local("known").SetValue(((Action)Inside("drain")!).Target, null);
         Shop.Job.Make(200);
+        break;
+
+    case "threads": // one more than .NET up to 10 has room for
+        var memory = ((Action)Inside("drain")!).Target!;
+        Local("ended").SetValue(memory, 100_000);
+        Big();
+        Console.WriteLine(((Thread)Local("reader").GetValue(memory)!).Join(10_000) == Environment.Version.Major < 11 ? "threads ok" : "the session does not end, or for no reason");
         break;
 
     case "job": // ends at once: all of it must be in the upload at exit
@@ -184,6 +195,11 @@ namespace Shop
         static void Save() => x++;
         public static void First() => x++;
         public static void Down(int n) { if (n > 0) Down(n - 1); x++; }
+    }
+    static class Host // not in Busy: the first call there would make the Task
+    {
+        static readonly Task never = new TaskCompletionSource().Task;
+        public static Task Never() => never;
     }
     static class Job
     {

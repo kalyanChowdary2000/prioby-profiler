@@ -23,8 +23,11 @@ docker run --rm --name "dotnet-build-$$" --cpus=1 --memory=1g -v "$PWD:/w" -v "$
   dotnet publish /tmp/shop -o /tmp/shop/out --nologo -v q
   PRIOBY_SDK_ENABLED=1 DOTNET_STARTUP_HOOKS=/tmp/shop/out/prioby/Prioby.dll dotnet /tmp/shop/out/shop.dll 2>&1 | grep "^prioby: sdk "
   ! grep -i "harmony\|traceevent" /tmp/shop/out/shop.deps.json'
+echo "$PWD/build is ready. Now its checks on .NET 8, 9, 10 and 11, a few minutes"
 V=$(sed -n 's/.*<Version>\([^<]*\).*/\1/p' Prioby.csproj)
+failed=
 for v in 8.0 9.0 10.0 11.0; do
   docker run --rm --name "dotnet-check-$$" --cpus=1 --memory=768m --read-only -e V="$V" -v "$PWD:/w:ro" -v "$PWD/../testdata:/testdata:ro" -v "$vol:/check" \
-    "mcr.microsoft.com/dotnet/runtime:$v" sh /w/check/run.sh
+    "mcr.microsoft.com/dotnet/runtime:$v" sh /w/check/run.sh || failed="$failed $v"
 done
+[ -z "$failed" ] || { echo "The checks failed on .NET$failed on this machine, not on the others"; exit 1; }

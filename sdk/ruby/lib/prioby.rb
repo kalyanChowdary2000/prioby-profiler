@@ -41,12 +41,12 @@ module Prioby
   STACKS_MAX = 1000 # different stacks per series and upload: a long PRIOBY_FLUSH does not fill the memory
   OPS_MAX = 50 # operation labels: the first 50 get their own, later ones are "other" (cardinality)
   KNOWN_MAX = 1000 # statements whose series is remembered, and prepared statements per connection
+  COUNT_MAX = 5000 # series, with a counted method each: 7 MB, and 3 ms a second
   # What the SDK's own code could raise in the app's threads (in a Ractor always: Ractor::Error, nothing is recorded there). Not
   # StandardError: that is also what Timeout or Thread#raise throws into the app's thread at that moment, and it must arrive
   FAULTS = [NameError, TypeError, ArgumentError, IndexError, RangeError, EncodingError, RegexpError, ThreadError, FrozenError, Ractor::Error].freeze
   RANDOM = Random.new # its own: the app's rand after srand(42) stays what it was
-  SERIES = {} # [kind, operation] or [:call, method] => Series
-  TRACES = [] # PRIOBY_COUNT: a TracePoint per method
+  SERIES = {} # [kind, operation] or [:call, id of a method's code] => Series
   KNOWN = {} # hash of an SQL text, a Redis command, or a kind => Series
   LIBRARY = %r{/gems/|/lib/ruby/|\A<|\A\z} # files that are not the app's
   OWN = Hash.new { |h, path| h[path] = !LIBRARY.match?(path.to_s) }.compare_by_identity # file => is it the app's? For one upload
@@ -306,16 +306,21 @@ module Prioby
   # Puts `code` in the place of the class's own method, which stays as prioby_NAME. In the class itself, not in a module before it: a gem
   # that patches the method with alias calls what it found there, and a module in front of both would be called by it again, for ever.
   def wrap(cls, names, args, code = "Prioby.record(#{args}) { |x| original(*a, &x) }")
-    front = cls.ancestors.take_while { |m| m != cls } # modules that other gems have put before it
     names.each do |m|
       hidden = cls.private_method_defined?(m)
       next unless hidden || cls.method_defined?(m)
-      own = cls.instance_method(m)
-      own = own.super_method while front.include?(own.owner)
-      cls.define_method(:"prioby_#{m}", own)
+      cls.define_method(:"prioby_#{m}", own_method(cls, m))
       cls.class_eval("ruby2_keywords def #{m}(*a, &b) = #{code.gsub("original", "prioby_#{m}")}", __FILE__, __LINE__)
       cls.send(:private, :"prioby_#{m}", *(m if hidden))
     end
+  end
+
+  # the class's own method, not the one of a module that is put before it (prepend)
+  def own_method(cls, name)
+    front = cls.ancestors.take_while { |m| m != cls }
+    own = cls.instance_method(name)
+    own = own.super_method while front.include?(own.owner)
+    own
   end
 
   # remembers what a prepared statement does, for the calls that name only the statement
@@ -406,14 +411,28 @@ module Prioby
     cls = Module === owner ? MODULE_NAME.bind_call(owner).to_s : "" # not owner.name: a class may define its own
     names = [name.to_s, "#{cls}.#{name}", "#{cls.split("::").last}.#{name}"] & @count
     return if names.empty?
+    method = own_method(singleton ? class << owner; self; end : owner, name) # not owner.method: a request has its own
+    code = RubyVM::InstructionSequence.of(method)
     s = Series.new(:call, nil)
-    tp = TracePoint.new(:call, :return) { |t| counted(s, t.event) }
-    tp.enable(target: singleton ? owner.method(name) : owner.instance_method(name)) # raises for an attr_reader and other methods without Ruby code
-    SERIES[[:call, s.object_id]] = s
-    TRACES << tp
+    # A `def` that runs for many owners (module_function, a concern, one object's own method) is one code: a second TracePoint on it would
+    # count each call twice. The block of a define_method has one for each method. Only the id: the code would keep a reloaded class
+    key = [:call, (code.nil? || code.label.start_with?("block ") ? s : code).object_id]
+    unless SERIES.key?(key)
+      if SERIES.size >= COUNT_MAX # an app that makes them all the time: each costs memory, and YJIT its compiled code
+        @last_names, @not_found = {}, []
+        return say("PRIOBY_COUNT: too many methods of these names: those defined from now on are not counted")
+      end
+      trace(s).enable(target: method) # raises for an attr_reader and other methods without Ruby code
+      SERIES[key] = s
+    end
     @not_found -= names
   rescue StandardError, ScriptError => e
     warn_once("count #{name}: #{e.message}")
+  end
+
+  # Not in count_method, whose variables it would keep, the app's object among them. Ruby keeps it as long as the method (one on a block for ever)
+  def trace(s)
+    TracePoint.new(:call, :return) { |t| counted(s, t.event) }
   end
 
   # a TracePoint block must never raise into the app; :return also comes when the method raises
@@ -541,7 +560,7 @@ module Prioby
     # duration 0: Parca stores it as a snapshot (gauge), not a delta. Not inuse_space: only the window's objects
     out << profile(labels("prioby_memory"), types: [%w[window_inuse_space bytes]], period: %w[space bytes], cells: mem, start: now, dur: 0) unless mem.empty?
     upload(%({"series":[#{out.join(",")}]}), limit)
-  rescue StandardError, ScriptError => e # drop the batch; never block the app
+  rescue StandardError, ScriptError, SystemStackError => e # drop the batch; never block the app
     warn_once("flush: #{e.message}")
   ensure
     @busy = false
@@ -762,7 +781,7 @@ module Prioby
     end
     walk.(RubyVM::AbstractSyntaxTree.parse_file(path), "")
     found
-  rescue StandardError, SyntaxError
+  rescue StandardError, SyntaxError, SystemStackError # a `case` with a thousand branches is that many levels deep
     []
   end
 
@@ -1068,6 +1087,35 @@ if $PROGRAM_NAME == __FILE__ # self-check: ruby sdk/ruby/lib/prioby.rb
     check.("counted time", sum.(counted.select { |f, _| f[0] == "Object#slow" }, 0).between?(20_000_000, 60_000_000))
     raise err unless err.include?("count Repo.find Repo.sav Repo.save fails priced slow (pg") && err.include?("PRIOBY_COUNT: nothing counted for Repo.sav: this process")
 
+    # one `def` that runs for many owners is counted once for each call, and one behind a module's (prepend) beside it; methods made all the
+    # time do not slow the app, and their objects can go
+    out, err = run.(<<~'APP', { "PRIOBY_COUNT" => "rounded,audited,saved,shipped,asked,own,made" })
+      module Tax; module_function; def rounded(n) = n; end
+      module Audited; def self.included(c) = c.class_eval { def audited = 1 }; end
+      class Base; private def saved = 1; end
+      class Child < Base; public :saved; end
+      module Loud; def shipped = super; end
+      class Parcel; prepend Loud; def shipped = 1; end
+      class Request; def method = "GET"; end
+      request = Request.new
+      def request.asked = 1
+      classes = Array.new(3) { Class.new { include Audited } }
+      GC.start # nobody holds the TracePoints but Ruby
+      classes.each { |c| c.new.audited }
+      7.times { Tax.rounded(1); Child.new.saved; Parcel.new.shipped; request.asked }
+      class Order; end
+      t = Prioby.now_ns
+      5000.times { o = Order.new; def o.own = 1; o.own }
+      5100.times { o = Object.new; o.define_singleton_method(:made) { 1 }; o.made }
+      puts Prioby.now_ns - t < 3_000_000_000
+      GC.start
+      puts ObjectSpace.each_object(Order).count < 100
+    APP
+    counted = got.select { |_, l| l["__name__"] == "prioby_calls" }.flat_map(&:last)
+    check.("methods made again and again", out, "true\ntrue\n")
+    check.("counted once", counted.group_by { |f, _| f[0][/\w+\z/].to_s }.to_h { |f, cells| [f, sum.(cells, 1)] }.except("").sort, [["asked", 7], ["audited", 3], ["own", 5000], ["rounded", 7], ["saved", 7], ["shipped", 14]])
+    raise err unless err.include?("prioby: PRIOBY_COUNT: too many methods of these names: ")
+
     # an exception from another thread (a Timeout) arrives, also when the SDK's own lines run at that moment, and recording goes on after it
     run.(<<~'APP', { "PRIOBY_COUNT" => "hot" })
       require "pg"
@@ -1086,6 +1134,11 @@ if $PROGRAM_NAME == __FILE__ # self-check: ruby sdk/ruby/lib/prioby.rb
         end
       end
     APP
+
+    # a file that is too deep for the SDK's thread: the query keeps its method, without the class
+    File.write("#{dir}/lexer.rb", "class Lexer\n  def token(c, n)\n    case n\n#{(1..2000).map { |i| "    when #{i} then c.exec('SELECT 1 FROM t')\n" }.join}    end\n  end\nend\n")
+    run.('Thread.abort_on_exception = true; require "pg"; require "lexer"; Lexer.new.token(PG.connect, 1); sleep(1.5)', { "PRIOBY_FLUSH" => "0.3" })
+    check.("a query in a deep file", names.(of.("SELECT t"))[0]&.first, "token")
 
     # memory only when asked for
     raise "memory" if got.any? { |_, l| l["__name__"] == "prioby_memory" }

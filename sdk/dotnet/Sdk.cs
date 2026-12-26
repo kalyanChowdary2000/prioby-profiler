@@ -34,6 +34,7 @@ public static class Sdk
 {
     public const string Version = "1.3.0"; // also in Prioby.csproj
     const int StacksMax = 2000; // different stacks per upload, of calls and of memory: the total of the others is sent without them
+    const int ThreadsMax = 100_000; // that ended while memory is on: 70 MB, on .NET 8 to 10
     static readonly object Lock = new();
     static readonly string[] NoStack = ["[not unwound]"]; // the collector's name for it
     static Dictionary<string[], long> alloc = new();
@@ -105,6 +106,7 @@ public static class Sdk
         var names = new Dictionary<ulong, string?>(); // of the method at an address; "": there is none, null: the SDK's own
         const BindingFlags inside = BindingFlags.Instance | BindingFlags.NonPublic;
         FieldInfo threads = typeof(TraceThreads).GetField("threads", inside)!, ids = typeof(TraceThreads).GetField("threadIDtoThread", inside)!;
+        var ended = 0; // threads that allocated and are gone
         string[] Named(TraceCallStack? cs)
         {
             var frames = new List<string>();
@@ -137,6 +139,9 @@ public static class Sdk
                     alloc[frames] = alloc.GetValueOrDefault(frames) + d.AllocationAmount64;
                 }
             if (known.Count < 10 * StacksMax) return;
+            // the runtime itself keeps 0.7 KB of each such thread for ever, whatever becomes of the session; .NET 11 does not
+            if (Environment.Version.Major < 11 && (ended += Math.Max(0, source.TraceLog.Threads.Count - Directory.GetDirectories("/proc/self/task").Length)) > ThreadsMax)
+                throw new InvalidOperationException($"{ThreadsMax} threads of this app have ended, and .NET {Environment.Version.Major} keeps 0.7 KB of each while memory is on. A restart of the app begins again"); // to the reader
             // TraceLog keeps every stack and every thread: an app with new ones all the time would run out of memory
             known.Clear();
             names.Clear();
@@ -298,6 +303,7 @@ public static class Sdk
     public static class Count
     {
         const int Budget = 100; // stacks taken a second, by all counted methods together
+        const int OpenMax = 100_000; // calls of a method whose Tasks are waited for: 12 MB
         static HashSet<string> names = new(), last = new(); // as listed; the part after the last dot
         static HashSet<string> unseen = new(); // names no method had so far
         static readonly SortedSet<string> cannot = new(StringComparer.Ordinal); // methods found and not counted, with the reason
@@ -528,6 +534,7 @@ public static class Sdk
             long calls, open, ticks; // since the start; open: async calls not finished
             long calls0, ticks0; // when this second began
             double rate, load; // calls and ticks of the last second; 0 when it was within the level
+            bool full; // said that there are too many open calls
             long sentCalls, sentTicks;
             public long Second => Volatile.Read(ref calls) - calls0;
 
@@ -552,6 +559,12 @@ public static class Sdk
                 {
                     var now = Stopwatch.GetTimestamp();
                     if (now >= next) Roll(now);
+                    if (Volatile.Read(ref open) >= OpenMax) // a method can give every caller the same Task, which never ends: each call would add 120 bytes to it
+                    {
+                        if (!full) Say($"count: {OpenMax} calls of {own[^1]} have not ended: more of them are not counted until some have");
+                        full = true;
+                        return;
+                    }
                     Interlocked.Increment(ref open);
                     var w = Pick(Interlocked.Increment(ref calls) - calls0, -1);
                     var stack = w > 0 ? Stack() : null;

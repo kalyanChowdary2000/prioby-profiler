@@ -17,6 +17,9 @@ on memory PRIOBY_MEMORY=1
 grep -qx "memory ok" out || fail memory
 on broken PRIOBY_MEMORY=1
 said "prioby: memory stopped: "
+on threads PRIOBY_MEMORY=1
+grep -qx "threads ok" out || fail threads
+[ "$net" -gt 10 ] || said "prioby: memory stopped: 100000 threads of this app have ended"
 
 # what is wrong with a set-up is said in one line, and the app runs on
 on job PRIOBY_SDK_ENABLED=true
@@ -52,8 +55,9 @@ if [ "$net" -gt 10 ]; then
 fi
 
 grep -q "^__name__=prioby_calls .* auth=Bearer t0k: Shop.Job.Save" server || fail "no calls of a short job: $(cat server)"
-on busy PRIOBY_COUNT=Shop.Busy.Save,C,Down,First
+on busy PRIOBY_COUNT=Shop.Busy.Save,C,Down,First,Never
 grep -qx "busy ok" out || fail busy
+said "prioby: count: 100000 calls of Shop.Host.Never have not ended"
 
 # counted methods do and give back what they do without the SDK, the counts are exact, and a method that is not counted is named
 all='Priced,Outer,Inner,Late.Get,Fails,Locked,When,Cell,Slice,Kind,Full,Own,ByName,Caller,Current,Same,LoadAsync,Repo.GetAsync,Shop.Repo.Late,Kept,NotHere,Shop.Late/<>c/<<-cctor>b__3_0>d.MoveNext' # the last one as the page shows it: an async lambda

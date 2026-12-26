@@ -48,11 +48,13 @@ STACKS = 100  # stacks taken per second, all series together
 _planned = _taken = 0  # when the budget was last shared out, and the stacks taken since
 _random = random.Random().random
 _since = time.time()
-_warned = 0.0
 _HERE = os.path.dirname(os.path.abspath(__file__)) + os.sep
 _own_tracing = False  # tracemalloc is on because of the SDK (not the app)
 TRACE_S = 0.2  # tracemalloc on for this long per flush interval
 EXIT_TIMEOUT_S = 2  # the last upload at exit: a finished program waits at most this long
+# memory that a process shares with those forked from it, from start() on: 1 while the server does not answer in time, when none waits for it at
+# its end; and when the log had its last line: a queue that forks a process for each job must not fill it
+_shared = [0.0, 0.0]
 _memory = False  # PRIOBY_MEMORY=1
 FRAMES = 16  # stack depth per allocation; the function is usually within the first few
 _NO_STACK = (("[not unwound]", "", 0),)  # the collector's name for it
@@ -898,6 +900,7 @@ def _flush(server, timeout=10, mem=None, hello=False):
         out.append(_profile({**me, "__name__": "prioby_memory"}, types=[("window_inuse_space", "bytes")], period=("space", "bytes"), cells=mem, start=now, dur=0))
     if out or hello:
         _send(server, out, timeout)  # an error drops the batch (caller logs it); never blocks the app
+        _shared[0] = 0
 
 
 _open = None  # urllib's opener
@@ -947,9 +950,8 @@ def _say(m):
 
 
 def _warn(m):
-    global _warned
-    if time.time() - _warned > 60:
-        _warned = time.time()
+    if time.time() - _shared[1] > 60:
+        _shared[1] = time.time()
         _say(m)
 
 
@@ -964,10 +966,14 @@ def _read(p):
 def _loop(server, every, stop, stopped, hello):
     last = False
     while not last:
-        try:
-            last = stop.acquire(timeout=max(0.0, every - TRACE_S) if _memory else every)
-            _flush(server, EXIT_TIMEOUT_S if last else 10, _memory_window() if _memory and not last else None, hello and not last)
+        until = time.monotonic() + (max(0.0, every - TRACE_S) if _memory else every)
+        while not (last := stop.acquire(timeout=max(0.0, min(1.0, until - time.monotonic())))) and not _shared[0] and time.monotonic() < until:
+            pass  # once a second a look at _shared: a forked process may have found the server silent
+        t = time.monotonic()
+        try:  # to a silent server also without data, to see when it is back: until then the forked ones do not send their last calls
+            _flush(server, EXIT_TIMEOUT_S if last else 10, _memory_window() if _memory and not last else None, (hello or _shared[0]) and not last)
         except Exception as e:  # drop the batch; never stop the app
+            _shared[0] = time.monotonic() - t >= EXIT_TIMEOUT_S  # not when it is refused at once: that costs no process anything
             _warn(_why(server[0], e))
         hello = False
     stopped.release()
@@ -986,8 +992,11 @@ def _thread(server, every, hello=False):
         """The last upload, by the same thread: Python 3.12 starts none at exit, and a slow name look-up has no time limit of its own."""
         global _leave
         _leave = lambda: None  # os._exit after atexit
+        if _shared[0]:
+            return
         stop.release()
         if not stopped.acquire(timeout=EXIT_TIMEOUT_S):
+            _shared[0] = 1  # for the next job of a queue that forks a process for each
             _warn(f"writeraw: {server[0]}: no answer in {EXIT_TIMEOUT_S} s at exit, the last calls are not sent")
     _leave = leave
 
@@ -1042,7 +1051,7 @@ def _server():
 
 
 def start():
-    global _memory, tracemalloc
+    global _memory, _shared, tracemalloc
     first = "PRIOBY_CHILD" not in os.environ  # autoload/sitecustomize.py sets it: one line per start command, not one per process
     try:
         if sys.version_info < (3, 11):
@@ -1051,6 +1060,8 @@ def start():
             threading.Thread(daemon=True)
         except RuntimeError:  # an isolated sub-interpreter: nothing there could upload. The main one says so, in _OTHERS
             return
+        import mmap
+        _shared = memoryview(mmap.mmap(-1, 16)).cast("d")
         server = _server()
         text = os.environ.get("PRIOBY_FLUSH") or "10"
         try:

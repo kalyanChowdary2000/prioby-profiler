@@ -18,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 final class Patch implements ClassFileTransformer {
     static final String HTTP = "jdk/internal/net/http/HttpClientImpl", CALL = "call ";
+    static final int COUNTED_MAX = 10_000; // methods: each has a series as long as the app runs, 0.4 KB
     private static final Set<String> EXECUTE = Set.of("execute", "executeQuery", "executeUpdate", "executeLargeUpdate", "executeBatch", "executeLargeBatch");
     private static final int STATIC = 0x8, BRIDGE = 0x40, NATIVE = 0x100, ABSTRACT = 0x400, PUBLIC = 0x1;
     private static final int ACONST_NULL = 1, LDC_W = 19, ALOAD_0 = 42, ALOAD_1 = 43, DUP = 89, SWAP = 95, IINC = 132, IFEQ = 153, JSR = 168, TABLESWITCH = 170, LOOKUPSWITCH = 171, IRETURN = 172, ARETURN = 176,
@@ -27,7 +28,9 @@ final class Patch implements ClassFileTransformer {
     private final Set<String> count; // PRIOBY_COUNT: save, Repo.save or com.shop.Repo.save
     private final byte[][] names; // the method names looked for, as a class file holds them
     private final ClassLoader platform = ClassLoader.getPlatformClassLoader();
+    private boolean full; // said that no more are counted
     final Set<String> found = ConcurrentHashMap.newKeySet(); // the names of PRIOBY_COUNT that some class had
+    private final Set<String> counted = ConcurrentHashMap.newKeySet(); // what the hooks are told of each
 
     Patch(boolean http, boolean jdbc, Set<String> count) {
         this.http = http;
@@ -118,7 +121,15 @@ final class Patch implements ClassFileTransformer {
                 System.err.println("prioby: PRIOBY_COUNT: " + dotted + "." + name + " is not counted: a suspend function of Kotlin returns whenever it waits, and is called again to go on");
                 return null;
             }
-            return hit ? CALL + Frame.name(dotted, name, desc) : null;
+            if (!hit) return null;
+            String function = CALL + Frame.name(dotted, name, desc);
+            if (counted.size() >= COUNTED_MAX && !counted.contains(function)) { // an app that makes classes all the time
+                if (!full) System.err.println("prioby: PRIOBY_COUNT: " + COUNTED_MAX + " methods are counted, and no more of the classes that load from now on");
+                full = true;
+                return null;
+            }
+            counted.add(function);
+            return function;
         }
         if ((access & (PUBLIC | STATIC)) != PUBLIC) return null;
         if (cls.equals(HTTP)) return name.equals("send") || name.equals("sendAsync") && desc.contains("PushPromiseHandler;)") ? "http" : null; // sendAsync(request, handler) calls that one

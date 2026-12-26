@@ -165,12 +165,14 @@ public class Shop {
         for (int i = 0; i < 2; i++) new Repo().save(1L, 2.0, "x");
         for (int i = 0; i < 2; i++) try { fails(); } catch (IllegalStateException e) { /* counted too */ }
         quote().join();
+        stage().thenAccept(x -> { });
         factorial(5);
     }
 
     static int priced(int cents) { return cents + cents / 5; }
     static class Repo { double save(long id, double price, String... names) { return id + price + names.length; } }
     static void fails() { throw new IllegalStateException("no stock"); }
+    static java.util.concurrent.CompletionStage<Integer> stage() { return CompletableFuture.completedStage(42); }
     static CompletableFuture<Integer> quote() { return CompletableFuture.supplyAsync(() -> 42, CompletableFuture.delayedExecutor(50, TimeUnit.MILLISECONDS)); }
     static long factorial(int n) { return n < 2 ? 1 : n * factorial(n - 1); }
 

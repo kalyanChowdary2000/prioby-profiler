@@ -90,15 +90,16 @@ def _cells(prof):
 
 
 class _Server:
-    """Stands in for Parca and keeps what it is sent; with another answer, for a login page or a proxy in front of it."""
-    def __init__(self, status=200, body=b"{}", location=""):
+    """Stands in for Parca and keeps what it is sent; with another answer, for a login page or a proxy in front of it; asleep: for one
+    that does not answer, until it is asked for /wake."""
+    def __init__(self, status=200, body=b"{}", location="", asleep=False):
         import base64
         import gzip
         import json
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         self.sent, self.auth = [], []  # [(labels, cells)] and the authorization header of each request
-        me = self
+        me, awake = self, threading.Event()
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
@@ -106,6 +107,9 @@ class _Server:
                 for s in json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b'{"series": []}')["series"]:
                     prof = gzip.decompress(base64.b64decode(s["samples"][0]["rawProfile"]))
                     me.sent.append(({x["name"]: x["value"] for x in s["labels"]["labels"]}, _cells(prof)))
+                if self.path == "/wake" or not asleep:
+                    awake.set()
+                awake.wait()
                 self.send_response(status)
                 self.send_header("location", location)
                 self.end_headers()
@@ -117,6 +121,7 @@ class _Server:
                 pass
 
         http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        http.handle_error = lambda *_: None  # the process that asked has ended
         threading.Thread(target=http.serve_forever, daemon=True).start()
         self.address = f"127.0.0.1:{http.server_port}"
 
@@ -566,6 +571,34 @@ def _check_failures(run):
     """the app runs to its end when something around the SDK does not work"""
     r = run("-c", "import socket, time\nsocket.getaddrinfo = lambda *a, **k: time.sleep(30)\n" + _CALL, limit=20, PRIOBY_SERVER="http://parca.example")  # a slow name look-up
     assert r.returncode == 0 and "no answer in 2 s at exit" in r.stderr, r.stderr
+    parca = _Server(asleep=True)  # a queue that forks a process for each job: one of them waits for it, not each, and when it answers again they send
+    r = run("-c", """
+import asyncio, http.client, os, time, prioby, asyncpg
+def job(table):
+    pid = os.fork()
+    if not pid:
+        asyncio.run(asyncpg.Connection().fetch("SELECT 1 FROM " + table))
+        os._exit(0)
+    os.waitpid(pid, 0)
+t = time.time()
+for _ in range(4): job("asleep")
+print(time.time() - t)
+http.client.HTTPConnection(os.environ["PRIOBY_SERVER"]).request("GET", "/wake")
+time.sleep(1)
+job("awake")
+""", PRIOBY_SERVER=parca.address, PRIOBY_FLUSH="10")
+    assert r.returncode == 0 and float(r.stdout) < 2 * prioby.EXIT_TIMEOUT_S, f"4 jobs waited {r.stdout} s for a silent server: {r.stderr}"
+    assert parca.of("db", "SELECT awake")[0] == 1, f"nothing is sent after a silent server is back: {r.stderr}"
+    r = run("-c", """
+import asyncio, os, prioby, asyncpg
+for _ in range(4):
+    pid = os.fork()
+    if not pid:
+        asyncio.run(asyncpg.Connection().fetch("SELECT 1 FROM t"))
+        os._exit(0)
+    os.waitpid(pid, 0)
+""", PRIOBY_SERVER="127.0.0.1:1", PRIOBY_FLUSH="10")
+    assert r.returncode == 0 and r.stderr.count("prioby: writeraw: ") == 1, f"one line a minute, not one for each job: {r.stderr}"
     r = run("-c", "import sys\nsys.stderr.close()\n" + _CALL + "print('done')", PRIOBY_SERVER="127.0.0.1:1")
     assert r.returncode == 0 and r.stdout == "done\n", r.stdout
     r = run("-c", """
