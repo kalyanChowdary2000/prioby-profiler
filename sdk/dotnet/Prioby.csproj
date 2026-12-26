@@ -14,7 +14,7 @@
     <Authors>Prioby</Authors>
     <RepositoryUrl>https://github.com/kalyanChowdary2000/prioby-profiler</RepositoryUrl>
     <PackageProjectUrl>https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/docs/sdk/dotnet.md</PackageProjectUrl>
-    <Version>1.3.0</Version><!-- also Sdk.Version -->
+    <Version>1.3.1</Version><!-- also Sdk.Version -->
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <!-- the package holds build/ as it is, and no reference: the app's own dependencies stay as they are -->
     <IncludeBuildOutput>false</IncludeBuildOutput>

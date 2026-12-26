@@ -9,7 +9,7 @@ docker run --rm --cpus=1 --memory=1g -v "$PWD:/w" -w /w eclipse-temurin:17-jdk s
   javac -XDstringConcat=inline --release 17 -d build/classes src/prioby/*.java &&
   javac -Xlint:-options --release 8 -cp build/classes -d build/classes src/prioby/Start.java &&
   cp LICENSE build/classes/META-INF/LICENSE &&
-  printf "Premain-Class: prioby.Start\nCan-Retransform-Classes: true\nImplementation-Title: prioby\nImplementation-Version: 1.3.0\n" > build/MANIFEST.MF &&
+  printf "Premain-Class: prioby.Start\nCan-Retransform-Classes: true\nImplementation-Title: prioby\nImplementation-Version: 1.3.1\n" > build/MANIFEST.MF &&
   jar --create --file build/prioby.jar --manifest build/MANIFEST.MF -C build/classes . &&
   javac -nowarn --release 17 -cp build/prioby.jar -d build/check test/prioby/Check.java test/shop/Shop.java &&
   javac -Xlint:-options --release 8 -d build/check test/shop/Hello.java &&

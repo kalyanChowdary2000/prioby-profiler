@@ -45,7 +45,7 @@ Before any of them, check the host: Linux 5.10 or newer with BTF (`ls /sys/kerne
 
 ```sh
 mkdir prioby && cd prioby
-curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.0/compose.yml
+curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.1/compose.yml
 echo COMPOSE_PROFILES=parca > .env && docker compose up -d
 ```
 
@@ -174,7 +174,7 @@ A Dockerfile for each language, worker processes and other ways to start: the la
 **3. Check the app's log** for the start-up line:
 
 ```
-prioby: sdk 1.3.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on
+prioby: sdk 1.3.1 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on
 ```
 
 `hooks` lists the libraries it attached to in this process. After its first upload (every 10 seconds) open the app on the page: the line **Data from** shows **Prioby SDK** with a tick. All apps that send SDK data are listed at `#/sdk` (put it at the end of the page's address).

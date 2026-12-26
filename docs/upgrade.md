@@ -11,7 +11,7 @@ On Debian, and on Ubuntu with a kernel from before February 2026, make [one sett
 In the folder of your install, take the new file and start it:
 
 ```sh
-curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.0/compose.yml
+curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.1/compose.yml
 docker compose up -d
 ```
 
@@ -44,7 +44,7 @@ If you no longer know them, `docker inspect prioby-prioby-1 prioby-ui-1 --format
 **2. Take the new file and start it.** If you use `compose.parca-secure.yml`, download that and `parca-proxy.Caddyfile` again too.
 
 ```sh
-curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.0/compose.yml
+curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.1/compose.yml
 docker compose up -d --remove-orphans
 ```
 
@@ -62,11 +62,11 @@ What looks different afterwards:
 ## Kubernetes
 
 ```sh
-R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.0
+R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.1
 kubectl apply -f $R/prioby.yaml -f $R/ui.yaml
 ```
 
-With Helm, the second line is `helm upgrade prioby $R/prioby-1.3.0.tgz -n parca`.
+With Helm, the second line is `helm upgrade prioby $R/prioby-1.3.1.tgz -n parca`.
 
 **From v1.2.1 or older,** also stop the Parca agent, if you ran it for Prioby only: `kubectl -n parca delete daemonset/parca-agent`.
 
@@ -80,7 +80,7 @@ One node's collector is replaced after the other; `kubectl -n parca rollout stat
 
 ```sh
 A=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-for f in prioby-linux-$A prioby.service SHA256SUMS; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.0/$f; done
+for f in prioby-linux-$A prioby.service SHA256SUMS; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.1/$f; done
 sha256sum --ignore-missing -c SHA256SUMS
 sudo install -m 0755 prioby-linux-$A /usr/local/bin/prioby
 sudo install -m 0644 prioby.service /etc/systemd/system/prioby.service

@@ -32,7 +32,7 @@ namespace Prioby;
 
 public static class Sdk
 {
-    public const string Version = "1.3.0"; // also in Prioby.csproj
+    public const string Version = "1.3.1"; // also in Prioby.csproj
     const int StacksMax = 2000; // different stacks per upload, of calls and of memory: the total of the others is sent without them
     const int ThreadsMax = 100_000; // that ended while memory is on: 70 MB, on .NET 8 to 10
     static readonly object Lock = new();

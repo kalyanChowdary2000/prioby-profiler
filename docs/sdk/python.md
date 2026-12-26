@@ -22,7 +22,7 @@ CMD ["prioby-run", "uvicorn", "main:app", "--host", "0.0.0.0", "--workers", "4"]
 Start the app and look for this line in its log:
 
 ```
-prioby: sdk 1.3.0 on, sending to http://parca:7070; hooks: asyncpg, httpx, redis; memory: off
+prioby: sdk 1.3.1 on, sending to http://parca:7070; hooks: asyncpg, httpx, redis; memory: off
 ```
 
 `hooks` lists the installed libraries that it can time. The line comes once, however many worker processes there are.

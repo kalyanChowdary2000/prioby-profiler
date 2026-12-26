@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.3.1 — 2026-12-26
 
 **More numbers are right, more functions have a name, and the collector takes about a quarter less memory.** Your set-up and your `.env` stay as they are. Two things look different after the upgrade:
 
