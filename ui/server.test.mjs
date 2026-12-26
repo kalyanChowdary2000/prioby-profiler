@@ -351,6 +351,9 @@ test("own-code scope: a Go app's internal packages, Java by its names, Rust with
   const rust = scope("fw-platform-restate", { "<tokio::runtime::task::Root<T> as core::future::future::Future>::poll": 90, "std::sys::thread::start": 90, "restate_worker::partition::run::{{closure}}": 20, "main.parseSignal": 1, "github.com/opencontainers/runc/libcontainer.Init": 1 })
   assert.equal(rust.own.root, "restate_worker")
   assert.ok(rust.match.test("<restate_worker::Pp as core::fmt::Debug>::fmt")); assert.ok(!rust.match.test("std::sys::thread::start"))
+  // an idle app: nearly all of its time is waiting without a function
+  const idle = scopeOf(new URLSearchParams({ container: "idle", match: "auto" }), [{ cpu: { total: 0, fns: {} }, waits: { net: { wait: { total: 60000, fns: { "0x4e530b0": 59000, "[not unwound]": 800, iterate: 35000, appendAudit: 1 }, files: { appendAudit: "/app/libs/store/postgres.ts" } } } } }])
+  assert.equal(idle.match.source, "own-code")
   assert.equal(scope("lib-only", { "std::thread::run": 50, "tokio::task::poll": 40 }).own, null) // only libraries: no scope
 })
 

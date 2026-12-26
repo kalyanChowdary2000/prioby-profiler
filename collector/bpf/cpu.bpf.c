@@ -92,7 +92,7 @@ struct {
 #endif
 #define ADDR(x) ((x) & 0x0000ffffffffffffULL) // without the signature that arm64 can put into a return address
 
-static __always_inline void walk_bun(struct bpf_perf_event_data *ctx, __u32 pid)
+static __always_inline void walk_bun(struct bpf_perf_event_data *ctx, __u32 pid, __u32 cpu)
 {
   __u32 zero           = 0;
   struct bun *o        = bpf_map_lookup_elem(&buns, &pid);
@@ -114,7 +114,7 @@ static __always_inline void walk_bun(struct bpf_perf_event_data *ctx, __u32 pid)
   } else {
     return;
   }
-  s->at = bpf_ktime_get_ns(), s->pid = pid, s->cpu = bpf_get_smp_processor_id();
+  s->at = bpf_ktime_get_ns(), s->pid = pid, s->cpu = cpu;
   __u32 n = 0;
   for (__u32 i = 0; i < BUN_FRAMES; i++) {
     if (fp < 4096 || fp & 7 || bpf_probe_read_user(s->b, sizeof(s->b), (void *)fp))
@@ -149,7 +149,15 @@ int sample(struct bpf_perf_event_data *ctx)
     bpf_get_current_comm(e.comm, sizeof(e.comm));
     bpf_ringbuf_output(&unread, &e, sizeof(e), 0);
   }
-  walk_bun(ctx, e.pid);
+  walk_bun(ctx, e.pid, bpf_get_smp_processor_id());
   bpf_tail_call(ctx, &own, 0); // does not return on success
+  return 0;
+}
+
+// learn: more samples of one process of Bun, only for the way to its functions (bun.go quicken). CPU -1: no sample of the profiler's.
+SEC("perf_event")
+int learn(struct bpf_perf_event_data *ctx)
+{
+  walk_bun(ctx, cur_pid(), -1);
   return 0;
 }

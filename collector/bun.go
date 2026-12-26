@@ -3,6 +3,7 @@ package main
 import (
 	"debug/elf"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -13,9 +14,11 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/ringbuf"
+	"golang.org/x/sys/unix"
 
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
@@ -30,6 +33,8 @@ type bunNamer struct {
 	exes    map[string]*bunExe    // by file; nil: not Bun
 	pids    *ebpf.Map             // buns
 	rd      *ringbuf.Reader       // bun_samples
+	faster  *ebpf.Program         // learn
+	quick   []bunStack            // its samples
 	waiting map[uint32][]bunStack // by CPU: read, their sample is not here yet
 	waits   *bunWaits             // nil: network calls are not followed
 }
@@ -76,13 +81,13 @@ type bunFrame struct {
 
 const bunFrameSize = 64
 
-func newBunNamer(pids, samples *ebpf.Map) (*bunNamer, error) {
+func newBunNamer(pids, samples *ebpf.Map, faster *ebpf.Program) (*bunNamer, error) {
 	rd, err := ringbuf.NewReader(samples)
 	if err != nil {
 		return nil, err
 	}
 	rd.SetDeadline(time.Unix(1, 0)) // never block (readRing)
-	return &bunNamer{procs: map[uint32]*bunProc{}, exes: map[string]*bunExe{}, pids: pids, rd: rd, waiting: map[uint32][]bunStack{}}, nil
+	return &bunNamer{procs: map[uint32]*bunProc{}, exes: map[string]*bunExe{}, pids: pids, rd: rd, faster: faster, waiting: map[uint32][]bunStack{}}, nil
 }
 
 // started: the process runs a new program, maybe the same one again (bun --watch): nothing known of its memory is right any more.
@@ -151,10 +156,57 @@ func (b *bunNamer) proc(pid uint32) *bunProc {
 		}
 		if b.pids.Put(pid, cpuBun{}) != nil { // from now on its frames are sent
 			p = nil
+		} else {
+			go b.quicken(pid, p)
 		}
 	}
 	b.procs[pid] = p
 	return p
+}
+
+// quicken samples the main thread of p more often until its functions are known: 19 times a second, one that does little is hardly
+// ever seen at work. It costs only while that thread runs.
+func (b *bunNamer) quicken(pid uint32, p *bunProc) {
+	attr := unix.PerfEventAttr{Type: unix.PERF_TYPE_SOFTWARE, Config: unix.PERF_COUNT_SW_CPU_CLOCK, Sample: 499, Bits: unix.PerfBitFreq | unix.PerfBitDisabled}
+	attr.Size = uint32(unsafe.Sizeof(attr))
+	fd, err := unix.PerfEventOpen(&attr, int(pid), -1, -1, unix.PERF_FLAG_FD_CLOEXEC)
+	if err == nil {
+		defer unix.Close(fd)
+		err = errors.Join(unix.IoctlSetInt(fd, unix.PERF_EVENT_IOC_SET_BPF, b.faster.FD()), unix.IoctlSetInt(fd, unix.PERF_EVENT_IOC_ENABLE, 0))
+	}
+	if err != nil {
+		if !procGone(pid) {
+			logf("%s: Bun, its functions get names only once it is busy: %v", exeName(strconv.Itoa(int(pid))), err)
+		}
+		return
+	}
+	for n, done := 0, false; n < 5000 && !done; {
+		time.Sleep(200 * time.Millisecond)
+		b.mu.Lock()
+		b.read()
+		for _, s := range b.quick {
+			if q := b.procs[s.pid]; q != nil {
+				b.with(q, func() { b.taught(q, &s) })
+			}
+			if s.pid == pid {
+				n++
+			}
+		}
+		b.quick = nil
+		done = b.procs[pid] != p || p.ready && (p.exe.enter != 0 || b.waits == nil && time.Since(p.since) > 10*time.Second)
+		b.mu.Unlock()
+	}
+}
+
+// taught: p was seen at work.
+func (b *bunNamer) taught(p *bunProc, s *bunStack) {
+	if !p.ready {
+		b.learn(p, s)
+	} else if b.waits != nil {
+		if b.enters(p, s); p.exe.enter != 0 {
+			b.hook(p)
+		}
+	}
 }
 
 // readBunExe looks for the engine's settings, which have a section of their own (since Bun 1.2.x). nil: another program.
@@ -303,7 +355,11 @@ func (b *bunNamer) read() {
 		}
 		s.frames = make([]bunFrame, n)
 		_, _ = binary.Decode(r[32:], le, s.frames)
-		b.waiting[cpu] = append(b.waiting[cpu], s)
+		if cpu == 1<<32-1 {
+			b.quick = append(b.quick, s)
+		} else {
+			b.waiting[cpu] = append(b.waiting[cpu], s)
+		}
 	}
 }
 
@@ -326,11 +382,21 @@ func (b *bunNamer) take(cpu, pid uint32, at int64) *bunStack {
 	return &s
 }
 
+// cell: an object of the engine can be at this address. Most frames of an idle app are native code's, with anything in these places:
+// they must not crowd out the few functions. Objects are at multiples of 16, and so are the IDs of their structures.
+func (p *bunProc) cell(at uint64) bool {
+	if !pointer(at) || at%16 != 0 {
+		return false
+	}
+	id := p.u32(at)
+	return id != 0 && id%16 == 0
+}
+
 // learn finds the way to the functions of a new process: at once when another one runs the same program, else when the
 // frames of enough different functions were seen.
 func (b *bunNamer) learn(p *bunProc, s *bunStack) bool {
 	for _, f := range s.frames {
-		if (p.code.has(f.PC) || p.jscProc.exe.has(f.PC)) && pointer(f.Block) && pointer(f.Callee) && (p.base == 0 || slices.Contains(jsBlocks, p.classOf(f.Block))) {
+		if (p.code.has(f.PC) || p.jscProc.exe.has(f.PC)) && p.cell(f.Block) && p.cell(f.Callee) && (p.base == 0 || slices.Contains(jsBlocks, p.classOf(f.Block))) {
 			p.seen[[2]uint64{f.Block, f.Callee}] = true
 		}
 	}
@@ -342,12 +408,16 @@ func (b *bunNamer) learn(p *bunProc, s *bunStack) bool {
 	for k := range p.seen {
 		cells, blocks, funcs = append(cells, k[0], k[1]), append(blocks, k[0]), append(funcs, k[1])
 	}
-	p.jscOffsets = jscOffsets{}
+	p.jscOffsets = jscOffsets{classInfo: p.classInfo}
+	if p.base == 0 {
+		p.classInfo = 0
+	}
 	if known {
 		p.jscOffsets = *p.exe.offsets
 	}
 	began, err := time.Now(), error(nil)
-	if n := p.findBase(p.settings, cells); n < 3 {
+	if p.base == 0 && p.findBase(p.settings, cells) < 3 { // once found it stays: later tries have few objects, but functions
+		clear(p.class)
 		err, p.base = fmt.Errorf("no classes in its memory"), 0
 	} else if !known {
 		err = p.find(p.near(blocks), p.near(funcs))
@@ -359,10 +429,10 @@ func (b *bunNamer) learn(p *bunProc, s *bunStack) bool {
 		if p.base != 0 { // from now on only functions count
 			maps.DeleteFunc(p.seen, func(k [2]uint64, _ bool) bool { return !slices.Contains(jsBlocks, p.classOf(k[0])) })
 		}
-		if p.next = max(len(p.seen)+1, len(p.seen)*3/2); len(p.seen) > 1000 {
+		if p.next = max(len(p.seen)+1, len(p.seen)*5/4-10); len(p.seen) > 1000 {
 			clear(p.seen)
 		}
-		if p.tries++; p.tries == 8 {
+		if p.tries++; p.tries == 30 {
 			logf("%s: its JavaScript functions have no names so far: %v", exeName(pid), err)
 		}
 		return false

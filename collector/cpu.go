@@ -95,7 +95,7 @@ func (c *cpuSampler) countUnread(ctx context.Context, known *ebpf.Map) func(own 
 			return own
 		}
 		context.AfterFunc(ctx, func() { _, _ = rd.Close(), o.Close() })
-		if b, err := newBunNamer(o.Buns, o.BunSamples); err != nil {
+		if b, err := newBunNamer(o.Buns, o.BunSamples, o.Learn); err != nil {
 			logf("the JavaScript functions of Bun have no names: %v", err)
 		} else {
 			bunNames.Store(b)

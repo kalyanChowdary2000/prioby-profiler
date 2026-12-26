@@ -166,7 +166,9 @@ export function scopeOf(q, sides) {
   const totals = sides.flatMap((A) => [A.cpu, ...Object.values(A.waits).map((w) => w.wait)])
   const auto = q.get("match") === "auto", roots = rootsOf(totals)
   const share = (code) => { let top = 0; for (const t of totals) for (const [f, v] of Object.entries(t.fns)) if (v > top * t.total && code.test(f, t.files?.[f])) top = v / t.total; return top }
-  const mine = ["own-code", "own-native"].map((pattern) => ({ root: "your code", pattern, share: share(OWN_CODE[pattern]) })).find((x) => x.share >= 0.01)
+  // JavaScript, TypeScript, Python, Ruby: any at all, for most of an idle app's time is waiting for work. Else 1%: a health check may be in Go
+  const least = share(OWN_FILES) > 0 ? 0 : 0.01
+  const mine = ["own-code", "own-native"].map((pattern) => ({ root: "your code", pattern, share: share(OWN_CODE[pattern]) })).find((x) => x.share > 0 && x.share >= least)
   const words = q.get("container").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4)
   const found = mine ?? roots.find((r) => words.includes(r.root.toLowerCase())) ?? roots.find((r) => r.lang === "rust" && r.share >= 0.01 && !RUST_LIBS.test(r.root)) ?? null, own = auto ? found : null
   return { found, own, roots: [...(mine ? [mine] : []), ...roots], match: own ? regex(own.pattern) : auto ? null : regex(q.get("match")) }
