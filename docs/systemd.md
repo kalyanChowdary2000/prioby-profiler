@@ -8,7 +8,7 @@ For hosts whose apps run as systemd services, without Docker or Kubernetes. The 
 
 ```sh
 A=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-for f in prioby-linux-$A prioby.service SHA256SUMS; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.1/$f; done
+for f in prioby-linux-$A prioby.service SHA256SUMS; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.5.0/$f; done
 sha256sum --ignore-missing -c SHA256SUMS
 sudo install -m 0755 prioby-linux-$A /usr/local/bin/prioby
 sudo install -m 0644 prioby.service /etc/systemd/system/prioby.service
@@ -39,7 +39,7 @@ Run it on one machine that reaches Parca. With Docker:
 ```sh
 docker run -d --name prioby-ui --restart unless-stopped -p 127.0.0.1:7171:7171 \
   --read-only --security-opt no-new-privileges --cap-drop ALL \
-  -e PARCA=http://<parca-host>:7070 ghcr.io/kalyanchowdary2000/prioby-ui:v1.4.1
+  -e PARCA=http://<parca-host>:7070 ghcr.io/kalyanchowdary2000/prioby-ui:v1.5.0
 ```
 
 Without Docker, from a copy of the repository, with Node.js 20.3 or newer and nothing to install: `PARCA=http://<parca-host>:7070 node ui/server.mjs`. Started like this it listens on every address of the machine: give it a [login](ui.md#login) or close port 7171 in the firewall.

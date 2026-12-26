@@ -2,7 +2,7 @@
 
 **Prioby names the function behind every database, network and disk wait of the apps on a Linux host, and the functions that use the CPU.** It is one eBPF collector per host, a [Parca](https://www.parca.dev/) server, open source and unchanged, that stores the profiles, and a page that shows them. No app code changes, no other agent on the host, nothing privileged.
 
-> v1.4.1 is the published release: images on ghcr.io, binaries and install files on the GitHub release, the Node.js and Bun SDK on npm. The other SDKs are not on their registries yet: install them from this repository. Install it: [install guide](install.md). Use it: [how to use Prioby](how-to-use.md). All documentation: [docs](README.md).
+> v1.5.0 is the published release: images on ghcr.io, binaries and install files on the GitHub release, the Node.js and Bun SDK on npm. The other SDKs are not on their registries yet: install them from this repository. Install it: [install guide](install.md). Use it: [how to use Prioby](how-to-use.md). All documentation: [docs](README.md).
 
 ## How it works
 
@@ -63,7 +63,7 @@ On a Linux server with Docker Engine 25 or newer (Debian and older Ubuntu kernel
 
 ```sh
 mkdir prioby && cd prioby
-curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.1/compose.yml
+curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.5.0/compose.yml
 echo COMPOSE_PROFILES=parca > .env && docker compose up -d
 ```
 

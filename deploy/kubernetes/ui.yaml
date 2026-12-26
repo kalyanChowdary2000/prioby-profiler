@@ -36,7 +36,7 @@ spec:
       nodeSelector: { kubernetes.io/os: linux }
       containers:
         - name: ui
-          image: ghcr.io/kalyanchowdary2000/prioby-ui:v1.4.1
+          image: ghcr.io/kalyanchowdary2000/prioby-ui:v1.5.0
           env:
             - { name: PARCA, value: "http://parca.parca.svc.cluster.local:7070" }
             - { name: PRIOBY_STATUS, value: "prioby-status.parca.svc.cluster.local:9464" }

@@ -8,7 +8,7 @@ Install as for any Parca server, with its address in `.env`:
 
 ```sh
 mkdir prioby && cd prioby
-curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.1/compose.yml
+curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.5.0/compose.yml
 echo PARCA=10.0.0.5:7070 > .env
 docker compose up -d
 ```
@@ -58,7 +58,7 @@ Lines for `.env`, each only if it applies:
 Parca's agent manifest already sets `namespace`, `pod` and `container`. The rules for `container_id`, `version` and `workload` (the Deployment, StatefulSet, DaemonSet or Job, which the page names an app by) come with this file, which replaces the agent's ConfigMap (merge it by hand if you changed yours):
 
 ```sh
-R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.1
+R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.5.0
 kubectl apply -f $R/parca-agent-config.yaml
 kubectl -n parca rollout restart daemonset/parca-agent
 ```

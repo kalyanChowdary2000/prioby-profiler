@@ -1,6 +1,6 @@
 [project]
 name = "prioby"
-version = "1.4.1"
+version = "1.5.0"
 description = "Prioby SDK for Python: which asyncio function waits for each database, Redis, HTTP and gRPC call, how often and how long, sent to Parca"
 readme = "README.md"
 license = "Apache-2.0"

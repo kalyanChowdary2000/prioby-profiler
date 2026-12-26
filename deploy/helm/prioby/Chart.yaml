@@ -4,7 +4,7 @@ apiVersion: v2
 name: prioby
 description: Prioby collector (one per node) and the Prioby page, sending to a Parca server
 type: application
-version: 1.4.1
-appVersion: "v1.4.1"
+version: 1.5.0
+appVersion: "v1.5.0"
 home: https://github.com/kalyanChowdary2000/prioby-profiler
 sources: [https://github.com/kalyanChowdary2000/prioby-profiler]

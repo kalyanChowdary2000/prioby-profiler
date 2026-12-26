@@ -70,7 +70,7 @@ What you get:
 
 ## What you need
 
-A Linux server with Docker is enough for a first try. Everything is public: the code on GitHub, the images on ghcr.io and the install files on the v1.4.1 release.
+A Linux server with Docker is enough for a first try. Everything is public: the code on GitHub, the images on ghcr.io and the install files on the v1.5.0 release.
 
 | Item | What is needed |
 | --- | --- |
@@ -93,7 +93,7 @@ This starts the Prioby collector, the Prioby page and a Parca server on the same
 
 ```sh
 mkdir prioby && cd prioby
-curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.1/compose.yml
+curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.5.0/compose.yml
 echo COMPOSE_PROFILES=parca > .env
 docker compose up -d
 ```
@@ -116,7 +116,7 @@ On every other server, use the same file with the address of that Parca:
 
 ```sh
 mkdir prioby && cd prioby
-curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.1/compose.yml
+curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.5.0/compose.yml
 echo PARCA=10.0.0.5:7070 > .env
 docker compose up -d
 ```
@@ -133,13 +133,13 @@ Install the Parca server as Parca documents it, then Prioby from the release fil
 
 ```sh
 kubectl apply -f https://github.com/parca-dev/parca/releases/download/v0.30.1/kubernetes-manifest.yaml
-R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.1
+R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.5.0
 kubectl apply -f $R/prioby.yaml -f $R/ui.yaml
 kubectl -n parca rollout status deploy/prioby-ui
 kubectl -n parca port-forward svc/prioby-ui 7171
 ```
 
-The last command keeps running: open **http://localhost:7171**. If the first command says `namespaces "parca" not found`, run it again. With Helm, `helm install prioby $R/prioby-1.4.1.tgz -n parca` replaces the two `prioby.yaml` and `ui.yaml` files. Kubernetes has been tested in small clusters, [not yet in a managed one](docs/kubernetes.md#status): please tell us how it goes.
+The last command keeps running: open **http://localhost:7171**. If the first command says `namespaces "parca" not found`, run it again. With Helm, `helm install prioby $R/prioby-1.5.0.tgz -n parca` replaces the two `prioby.yaml` and `ui.yaml` files. Kubernetes has been tested in small clusters, [not yet in a managed one](docs/kubernetes.md#status): please tell us how it goes.
 
 ### Option 5: no Docker (systemd)
 
@@ -147,7 +147,7 @@ A single static binary per host, sending to your Parca server:
 
 ```sh
 A=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-for f in prioby-linux-$A prioby.service SHA256SUMS; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.1/$f; done
+for f in prioby-linux-$A prioby.service SHA256SUMS; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.5.0/$f; done
 sha256sum --ignore-missing -c SHA256SUMS
 sudo install -m 0755 prioby-linux-$A /usr/local/bin/prioby
 sudo install -m 0644 prioby.service /etc/systemd/system/prioby.service
@@ -216,7 +216,7 @@ PRIOBY_SERVICE=checkout
 PRIOBY_VERSION=1.4.2
 ```
 
-The app must be able to reach `PRIOBY_SERVER`: with the Parca of Option 1, an app in a container joins the Docker network `prioby_default` and uses `http://parca:7070` ([which address](docs/sdk/README.md#reaching-the-parca-server)). `PRIOBY_SERVICE` is your name for the app, `PRIOBY_VERSION` its build, to compare before and after. At start the app prints one line, for example `prioby: sdk 1.4.1 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on`. No line means it did not load. If anything fails, the SDK switches itself off and the app runs on unchanged.
+The app must be able to reach `PRIOBY_SERVER`: with the Parca of Option 1, an app in a container joins the Docker network `prioby_default` and uses `http://parca:7070` ([which address](docs/sdk/README.md#reaching-the-parca-server)). `PRIOBY_SERVICE` is your name for the app, `PRIOBY_VERSION` its build, to compare before and after. At start the app prints one line, for example `prioby: sdk 1.5.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on`. No line means it did not load. If anything fails, the SDK switches itself off and the app runs on unchanged.
 
 A timed call costs the app about 0.1 to 3 µs of CPU, depending on the language. Memory costs more in Python, Ruby and .NET, so it is off there unless `PRIOBY_MEMORY=1`. Steps, settings and measured cost per language: [SDK guide](docs/sdk/README.md).
 

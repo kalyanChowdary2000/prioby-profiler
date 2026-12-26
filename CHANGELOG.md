@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.5.0 — 2026-12-26
 
 **Compare works without version labels.** It answers "I changed something: did the app get slower or faster, and which function?"
 

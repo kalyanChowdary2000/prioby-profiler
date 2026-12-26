@@ -55,7 +55,7 @@ CMD ["node", "server.js"]
 Look for this line in the app's log:
 
 ```
-prioby: sdk 1.4.1 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on
+prioby: sdk 1.5.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on
 ```
 
 It comes one second after the start (at the end of a program that is shorter), with the libraries that the app has loaded by then. One that is loaded later is named in a line of its own: `prioby: also hooked: mysql2`.
@@ -186,7 +186,7 @@ services:
   api:   # your service's name
     configs: [{ source: prioby, target: /opt/prioby.mjs }]
     environment:
-      PRIOBY_SDK: "1.4.1"   # the version. To update: change it, then "up -d" again
+      PRIOBY_SDK: "1.5.0"   # the version. To update: change it, then "up -d" again
       PRIOBY_SDK_ENABLED: "1"
       PRIOBY_SERVER: http://parca:7070
       BUN_OPTIONS: --preload=/opt/prioby.mjs

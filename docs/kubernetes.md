@@ -23,7 +23,7 @@ The manifest creates the namespace after the objects in it: if the command says 
 ## 2. The collector
 
 ```sh
-R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.1
+R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.5.0
 kubectl apply -f $R/prioby.yaml
 kubectl -n parca rollout status daemonset/prioby --timeout=2m
 ```
@@ -76,8 +76,8 @@ kubectl -n parca rollout restart deploy/prioby-ui
 The chart installs the same objects as steps 2 to 4, in the release's namespace. Beside Parca's own manifest (step 1):
 
 ```sh
-R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.1
-helm install prioby $R/prioby-1.4.1.tgz -n parca
+R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.5.0
+helm install prioby $R/prioby-1.5.0.tgz -n parca
 ```
 
 From a copy of the repository, the chart is the folder `deploy/helm/prioby`.
@@ -85,17 +85,17 @@ From a copy of the repository, the chart is the folder `deploy/helm/prioby`.
 **With a Parca server elsewhere** the cluster has no namespace for it yet. Make one that lets the collector have its [rights](#what-the-manifest-asks-for):
 
 ```sh
-R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.1
+R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.5.0
 kubectl create namespace prioby
 kubectl label namespace prioby pod-security.kubernetes.io/enforce=privileged
-helm install prioby $R/prioby-1.4.1.tgz -n prioby --set parca=http://<parca-host>:7070
+helm install prioby $R/prioby-1.5.0.tgz -n prioby --set parca=http://<parca-host>:7070
 ```
 
 Step 3 is then `kubectl -n prioby …` with your Parca server's address after `-server`. Of step 4 you need only `rollout status` and `port-forward`, with `-n prioby`: the chart has installed the page (for its login, name the secret in the value `ui.loginSecret`). If that Parca is behind a [proxy with TLS and a token](install.md#tls-and-a-token), put the token and the proxy's CA certificate (`root.crt`) into a secret, and name it in the values:
 
 ```sh
 kubectl -n prioby create secret generic prioby --from-literal=token=<the PARCA_TOKEN> --from-file=ca.crt=root.crt
-helm upgrade --install prioby $R/prioby-1.4.1.tgz -n prioby --set parca=https://<PROXY_NAME>:7443,tokenSecret=prioby,caSecret=prioby
+helm upgrade --install prioby $R/prioby-1.5.0.tgz -n prioby --set parca=https://<PROXY_NAME>:7443,tokenSecret=prioby,caSecret=prioby
 ```
 
 | Value | What it does |
@@ -205,7 +205,7 @@ GKE Autopilot, Fargate and other platforms that forbid `hostPID` or added capabi
 ## Remove
 
 ```sh
-R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.1
+R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.5.0
 kubectl delete -f $R/ui.yaml -f $R/prioby.yaml
 kubectl -n parca delete secret prioby prioby-ui --ignore-not-found
 ```
