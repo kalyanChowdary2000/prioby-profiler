@@ -121,17 +121,23 @@ func leased(id string) bool { return fileOf(id) == id && strings.Contains(id, " 
 func (m fileIDs) layer(pid string) (at mount, path string, image, ok bool) {
 	exe, err := os.Readlink("/proc/" + pid + "/exe")
 	ns, noNS := os.Readlink("/proc/" + pid + "/ns/mnt")
-	root, noRoot := os.Readlink("/proc/" + pid + "/root") // not "/": in a chroot, where its mountinfo shows other mounts
-	if err != nil || noNS != nil || noRoot != nil || root != "/" {
+	if err != nil || noNS != nil {
 		return at, "", false, false
 	}
 	mounts, known := m[ns]
 	if !known {
-		text, err := os.ReadFile("/proc/" + pid + "/mountinfo")
+		all := seesAll(pid, ns)
+		text, err := os.ReadFile("/proc/" + all + "/mountinfo")
 		if err != nil {
 			return at, "", false, false
 		}
 		mounts = mountsOf(string(text))
+		for i, x := range mounts { // Docker in Docker, kind: a path of its own, which the host can have too
+			var host, own syscall.Stat_t
+			if x.upper != "" && (syscall.Stat(hostRoot+x.upper+x.root, &host) != nil || syscall.Stat("/proc/"+all+"/root"+x.at, &own) != nil || host.Ctim != own.Ctim) {
+				mounts[i].fs = ""
+			}
+		}
 		m[ns] = mounts
 	}
 	if at = mountUnder(mounts, exe); at.fs != "overlay" {
@@ -141,10 +147,7 @@ func (m fileIDs) layer(pid string) (at mount, path string, image, ok bool) {
 	if at.upper == "" {
 		return at, path, true, true
 	}
-	var st, own syscall.Stat_t
-	if syscall.Stat(hostRoot+at.upper+at.root, &st) != nil || syscall.Stat("/proc/"+pid+"/root"+at.at, &own) != nil || st.Ctim != own.Ctim {
-		return at, path, false, false // Docker in Docker, kind: a path of its own, which the host can have too
-	}
+	var st syscall.Stat_t
 	switch err := syscall.Lstat(hostRoot+at.upper+path, &st); {
 	case err == nil && st.Blocks > 0:
 		return at, path, false, true
@@ -152,6 +155,25 @@ func (m fileIDs) layer(pid string) (at mount, path string, image, ok bool) {
 		return at, path, true, true
 	}
 	return at, path, false, false
+}
+
+// seesAll is a process that sees all mounts of the mount namespace ns: pid, or another one when that is in a chroot, whose mountinfo
+// has only those below it. "": all are.
+func seesAll(pid, ns string) string {
+	sees := func(p string) bool {
+		n, _ := os.Readlink("/proc/" + p + "/ns/mnt")
+		root, _ := os.Readlink("/proc/" + p + "/root")
+		return n == ns && root == "/"
+	}
+	if sees(pid) {
+		return pid
+	}
+	for _, p := range running() {
+		if sees(p) {
+			return p
+		}
+	}
+	return ""
 }
 
 // inLayer opens the file id that process pid runs where it lies on the host, in a layer of its container; nil: it is not seen there.
