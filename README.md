@@ -53,7 +53,7 @@ What you get:
 
 **How exact it is.** Every call is counted and timed, so an app's totals are exact. In our [end-to-end test of this release](tests/e2e/README.md) the demo shop times itself: 30.7 ms per database query by its own clock, 30.4 ms in Prioby, and all 787 of its disk flushes counted. The function of a call comes from its stack, and of calls that look alike only some stacks are read: when two functions send the same query, the split between them is an estimate ([understanding the numbers](docs/numbers.md)).
 
-**Languages.** Go, Java, .NET, Python, Ruby and Rust work without an SDK. Where a function goes on before the reply comes (Node.js, Bun, Python's asyncio, Java's async HTTP client), a small [optional SDK](#optional-sdks-for-async-calls-and-memory) names it. PHP and Perl scripts are named too, and C and C++ programs from their symbols; we tried those with small programs, not in our lab. [What you get per language](docs/support.md#what-you-get-per-language).
+**Languages.** Go, Java, .NET, Python, Ruby, Rust and Bun work without an SDK. Where a function goes on before the reply comes (Node.js, Python's asyncio, Java's async HTTP client), a small [optional SDK](#optional-sdks-for-async-calls-and-memory) names it. PHP and Perl scripts are named too, and C and C++ programs from their symbols; we tried those with small programs, not in our lab. [What you get per language](docs/support.md#what-you-get-per-language).
 
 **What it does not time from outside.** HTTP/2, WebSocket and message queues (AMQP, NATS, MQTT) carry many calls at once on one connection, and so does a Redis, Cassandra or Kafka client that the whole app shares (Lettuce, ioredis) once its calls overlap. Prioby lists those connections instead of showing wrong times. A WebSocket inside TLS (`wss://`) cannot be told from a slow reply and shows as long calls. Go's gRPC and HTTP/2 calls are timed inside the program without a change to it (kernel 6.6 or newer), those of other languages by the SDK where it hooks the client library.
 
@@ -171,7 +171,7 @@ Within a few minutes of real traffic, the Prioby page answers "where does my app
 3. Under **Functions**, type the name of the function that handles that route into the filter box, press Enter, and click it (not sure of its name? Search your code for the route). Its panel shows where its time went and **Its steps**: each function it called, with the time per call. The step with the biggest share is the one to look at; click it to go deeper.
 4. The time goes to another service? **open ↗** beside a function opens its own page, which names each destination by its port: Postgres :5432, a service on :8080. If that service is yours, open its app and start again there.
 
-If you know the function already, start at step 3: that needs no setting. The list of endpoints covers plain HTTP/1.x, also behind a proxy that ends HTTPS, but not HTTP/2 or gRPC. In Node.js, Bun and Python's asyncio, the function behind a wait needs the [SDK](#optional-sdks-for-async-calls-and-memory).
+If you know the function already, start at step 3: that needs no setting. The list of endpoints covers plain HTTP/1.x, also behind a proxy that ends HTTPS, but not HTTP/2 or gRPC. In Node.js and Python's asyncio, the function behind a wait needs the [SDK](#optional-sdks-for-async-calls-and-memory).
 
 ### You do not know yet where the time goes
 
@@ -194,7 +194,7 @@ How far back you can look depends on the Parca server. The one that the install 
 
 ## Optional: SDKs for async calls and memory
 
-Start without an SDK. Add one only when an app's waits show on the Apps page but no function is named: typically Node.js, Bun and Python's asyncio, where a function starts a database call and returns before the reply comes. It also times gRPC calls in Node.js and Python, names the functions behind the CPU time of Bun's JavaScript, which the collector counts only for the app as a whole, and adds memory per function (Bun: the heap total only).
+Start without an SDK. Add one only when an app's waits show on the Apps page but no function is named: typically Node.js and Python's asyncio, where a function starts a database call and returns before the reply comes. It also times gRPC calls in Node.js and Python, and adds memory per function (Bun: the heap total only). **Bun apps need none:** the collector names their functions from outside ([how, and what is missing](docs/overview.md#how-bun-is-profiled)).
 
 An SDK is one file or package loaded when the app starts; your code does not change. It is off unless `PRIOBY_SDK_ENABLED=1`, and it sends straight to the same Parca server. The Node.js and Bun SDK is on npm; the others are not on their registries yet: take them from the repository.
 
@@ -255,7 +255,7 @@ It exits 0 when nothing got slower, 1 when a function did, and 2 when it could n
 | `prioby` is not `healthy` | `docker compose logs prioby`: a line starting with `FAIL` names what the host is missing (old kernel, no BTF, a missing capability, the [setting that Debian needs](docs/install.md#before-you-start)) |
 | An app is listed but its waits are empty | Send it some traffic: waits appear only once it makes network calls or disk flushes, about 10 s later |
 | Calls to one service are missing | HTTP/2 (gRPC), WebSocket and message queues are not timed from outside. **Health** lists such connections, with the program, the port and the reason |
-| Waits are under library functions, not yours | The app makes the call from a background thread or async code (Node.js, async Rust, Java's Netty). Add the SDK for Node.js, Bun, Python, Ruby or Java |
+| Waits are under library functions, not yours | The app makes the call from a background thread or async code (Node.js, async Rust, Java's Netty). Add the SDK for Node.js, Python, Ruby or Java |
 | Functions show as a file in brackets (`[shop]`) | That C, C++ or Rust program was stripped of its symbols. Ship it with its symbol table |
 | Compare shows only one build | Your builds need a version label (see "Before vs after a deploy"), or compare two time ranges |
 

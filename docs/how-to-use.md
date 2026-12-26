@@ -138,9 +138,9 @@ Most apps do not. The collector names the function of every call whose thread wa
 | Ruby | database, network and disk named | the query or command of each call, fibers (Falcon, `async`), memory | [Ruby](sdk/ruby.md) |
 | PHP, Perl | network, disk and CPU named (tried with small scripts) | nothing | none |
 | Node.js | CPU and `fsyncSync` named; database, network and other disk flushes per app | **the function behind every database, HTTP and gRPC call**, memory | [Node.js](sdk/node.md) |
-| Bun | waits and CPU time per app only | **everything by function**: CPU, database, HTTP, file syncs (memory: heap total only) | [Bun](sdk/node.md#bun) |
+| Bun | CPU and, with `await`, database, Redis and HTTP waits by function ([needs](overview.md#how-bun-is-profiled)) | callbacks, file syncs, the heap's size | [Bun](sdk/node.md#bun) |
 
-In short: **Node.js, Bun and asyncio apps need the SDK** to see which function waits on the database or another service, and so do **gRPC clients in Python and Node.js**. What an SDK costs an app, per language: [SDK guide](sdk/README.md#cost-measured-in-the-lab).
+In short: **Node.js and asyncio apps need the SDK** to see which function waits on the database or another service, and so do **gRPC clients in Python and Node.js**. What an SDK costs an app, per language: [SDK guide](sdk/README.md#cost-measured-in-the-lab).
 
 ## 6. Add an SDK to your app
 
@@ -222,7 +222,7 @@ If you know the function that handles it, open the app and go to step 3. If not,
 
 Each round trip is a call: a query in a transaction of its own, as many Python drivers send it, is three (`BEGIN`, the query, `COMMIT`), so compare a function's total time before its time per call.
 
-The list covers plain HTTP/1.x, also behind a proxy that ends HTTPS; not HTTP/2 and gRPC servers. In Node.js, Bun and asyncio apps, the function behind a wait needs the SDK ([section 5](#5-do-you-need-an-sdk)).
+The list covers plain HTTP/1.x, also behind a proxy that ends HTTPS; not HTTP/2 and gRPC servers. In Node.js and asyncio apps, the function behind a wait needs the SDK ([section 5](#5-do-you-need-an-sdk)).
 
 ### You do not know yet where the time goes
 

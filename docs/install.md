@@ -167,7 +167,7 @@ Every install passes `-fsync -net` and `-metrics`. You turn the others on in `.e
 | `-off-cpu` | off | every wait that takes a thread off its CPU, whatever for, per stack → `prioby_offcpu`; idle threads show their whole idle time |
 | `-in` | off | incoming HTTP/1.x requests per route, status class and listening port → `prioby_in` ([numbers](numbers.md#what-a-call-is)) |
 | `-unix` | off | with `-net`: also times calls to servers on a Unix socket path (Postgres, MySQL, Redis sockets) → `prioby_net` with `proto="unix"` ([support](support.md#what-you-get-per-language)) |
-| `-ruby-cpu` | off | only beside a stock `parca-agent`, which names no Ruby frame: also samples the CPU of Ruby threads → `prioby_cpu`. Without that agent, `-cpu` has them |
+| `-ruby-cpu` | off | only beside a stock `parca-agent`, which names no function of Ruby or Bun: also samples the CPU of Ruby and Bun apps → `prioby_cpu`. Without that agent, `-cpu` has them |
 | `-calls` | off | count calls of these native functions → `prioby_calls` ([below](#count-calls-of-a-function)) |
 | `-flush` | `10s` | how often profiles are written (1s to 10m) |
 | `-slow` | `1` | slowest network calls kept per program in a container and window, each its own `prioby_slow` series ([limits](#limits)); `0` turns them off |

@@ -70,6 +70,12 @@ func hasFrame(fs []frame, fns []string) bool {
 
 // round adds a joined network call, under its waker's stack if a hand-off thread sent it.
 func (r *traceReporter) round(h half) {
+	if b := bunNames.Load(); b == nil || !b.hold(h) {
+		r.addRound(h)
+	}
+}
+
+func (r *traceReporter) addRound(h half) {
 	fs, ok := r.j.withWaker(h)
 	if h.wid != 0 {
 		if ok {
@@ -166,11 +172,16 @@ func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMe
 	}
 	ty := m.ProfileType.SampleTypes[0].Type
 	var cpu *agg
+	fs := []frame(t.Frames)
 	if ty == "samples" { // the tracer's perf-event CPU sample: no context value
 		if r.cpu == nil {
 			return nil
 		}
-		if cpu = r.cpu.agg(t); cpu == nil {
+		js := false
+		if b := bunNames.Load(); b != nil {
+			fs, js = b.name(uint32(m.PID), m.CPU, time.Unix(0, int64(m.Timestamp)), fs)
+		}
+		if cpu = r.cpu.agg(t, js); cpu == nil {
 			return nil
 		}
 	} else if len(m.ContextValues) == 0 {
@@ -180,7 +191,7 @@ func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMe
 	if k.Comm == "" { // it has exited: the tracer read its container before
 		k.Comm, k.Container = m.Comm.String(), m.ContainerID.String()
 	}
-	fs := slices.DeleteFunc([]frame(t.Frames), func(f frame) bool { // why the unwinder stopped
+	fs = slices.DeleteFunc(fs, func(f frame) bool { // why the unwinder stopped
 		v := f.Value()
 		if outOfReach(&v) {
 			r.touch.ask(uint32(m.PID))
@@ -366,7 +377,7 @@ func run() int {
 	doGC := flag.Bool("gc", false, "time Go GC stop-the-world pauses per process, kernel 6.6+, Go 1.21+ (profile prioby_gc)")
 	doFileio := flag.Bool("fileio", false, "time reads and writes of regular files per stack (profile prioby_fileio, label op)")
 	cpuRate := flag.String("cpu", "auto", "CPU samples per second on each CPU, of every process (profile parca_agent, the type the stock Parca agent writes); 0 = off; auto = 19, or none while a stock parca-agent runs on this host, so that no CPU time is counted twice")
-	doRubyCPU := flag.Bool("ruby-cpu", false, "beside a stock parca-agent, which names no Ruby frame: also sample the CPU of Ruby threads, as prioby_cpu (without that agent, -cpu has them)")
+	doRubyCPU := flag.Bool("ruby-cpu", false, "beside a stock parca-agent, which names no function of Ruby or Bun: also sample the CPU of Ruby and Bun apps, as prioby_cpu (without that agent, -cpu has them)")
 	doRunq := flag.Bool("runq", false, "time CPU run-queue delay, waits to run after a wakeup or a preemption (the kernel's schedstat run_delay), per stack (profile prioby_runq)")
 	doOffCPU := flag.Bool("off-cpu", false, "time every wait that took a thread off its CPU, whatever for, per stack: idle threads show their whole idle time (profile prioby_offcpu)")
 	flag.BoolVar(&unixRounds, "unix", false, "with -net, also time calls on Unix stream sockets: databases and other servers reached over a socket path (label proto=unix, no dport)")
@@ -526,6 +537,9 @@ func run() int {
 		if g := early.Load(); g != nil && first {
 			g.started(uint32(pid))
 		}
+		if b := bunNames.Load(); b != nil && first {
+			b.started(uint32(pid))
+		}
 		go trc.ForceProcessPID(pid) // it waits while the profiler is busy with others
 	}, func(pids []string) {
 		select {
@@ -661,6 +675,11 @@ func run() int {
 			cc.scan()
 		}
 	}
+	if b := bunNames.Load(); b != nil && r.np != nil && r.np.maps.Buns != nil {
+		if err := b.follow(r.np); err != nil {
+			logf("the network calls of Bun have no JavaScript functions: %v", err)
+		}
+	}
 	if attached == 0 && gp == nil && cc == nil {
 		logf("no probe could load (see above): running with nothing to write") // a restart would fail the same way
 	}
@@ -691,6 +710,11 @@ func run() int {
 			for _, e := range r.j.settle(now, final, r.np.sweep) { // lost its stack, not its time
 				r.unwoundNot(e)
 			}
+			if b := bunNames.Load(); b != nil {
+				for _, h := range b.answered(now, final) {
+					r.addRound(h)
+				}
+			}
 		}
 		if in != nil {
 			for _, e := range r.inj.settle(now, final, in.sweep) {
@@ -708,6 +732,9 @@ func run() int {
 		}
 		if cc != nil {
 			ss = append(ss, cc.flush(last, now.Sub(last))...)
+		}
+		if b := bunNames.Load(); b != nil {
+			b.forget()
 		}
 		procs.forget() // after the flush: the processes that exited in this window kept their labels
 		ss, held = addLabels(ctx, append(held, ss...), *node, mc, final)

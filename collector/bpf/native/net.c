@@ -629,13 +629,65 @@ static void others(void)
   expect("a call on a Unix socket", "unix 0+4");
 }
 
+// goes_on: the entries of the Bun app's thread since the last time: whose reply (a, b, ...: in the order that they came up here; 0:
+// another thread's), "?" when another reply was open too, "read" for a reply that waits for its function.
+static void goes_on(const char *what, const char *want)
+{
+  static __u64 ids[8];
+  char got[128] = "";
+  for (int i = 0; i < outputs; i++) {
+    struct bun_entry *e = (void *)(output + 16 * i);
+    int n = 0;
+    while (n < 7 && ids[n] && ids[n] != e->id)
+      n++;
+    if (e->id)
+      ids[n] = e->id;
+    int l = strlen(got);
+    snprintf(got + l, sizeof(got) - l, " %s%c%s", e->kind & ENTRY_REPLY ? "read " : "", e->id ? 'a' + n : '0', e->kind & ENTRY_UNSURE ? "?" : "");
+  }
+  if (strcmp(outputs ? got + 1 : got, want))
+    printf("%s\n   got: %s\n  want: %s\n", what, got + 1, want), failed = 1;
+  outputs = 0, seen[0] = 0;
+}
+
+static void bun(void)
+{
+  __u64 generator[1] = {0x2bULL << 40 | 77}, object[1] = {0x11ULL << 40 | 78}, reader[1] = {0x2cULL << 40 | 79}, exec[4] = {0, 5, 6}, block[2] = {0, (__u64)exec};
+  __u64 async[5] = {(__u64)block, 1, 5, 0, (__u64)generator}, other[5] = {(__u64)block, 1, 5, 0, (__u64)object}, gen[5] = {(__u64)block, 1, 5, 0, (__u64)reader};
+  struct bun at7 = {.owner = 8, .source = 8, .generator = 0x2b};
+  __u32 pid = 7;
+#define ENTER(f) (stack_pointer = (__u64)f, bun_enter(0))
+#define CALL(sk) (self.nvcsw++, says(sk, GET_USER))
+  struct sock *a = client(5432), *b = client(5432), *c = client(5432);
+  outputs = 0;
+  at(0), CALL(a), at(1), reads(a, 7), ENTER(async);
+  goes_on("not known as a Bun app", "");
+  bpf_map_update_elem(&buns, &pid, &at7, 0);
+  at(10), CALL(a), at(11), reads(a, 7), ENTER(other), ENTER(async);
+  goes_on("a reply, then a function that is not async, then one that is", "a");
+  at(15), CALL(a), at(16), reads(a, 7), ENTER(gen), ENTER(async);
+  goes_on("a reply, then an async generator and the function that reads from it", "b b");
+  at(20), CALL(a), at(21), reads(a, 7), self.nvcsw++, ENTER(async);
+  goes_on("the thread has slept since the reply", "");
+  at(30), CALL(a), CALL(b), at(31), reads(a, 7), reads(b, 7), ENTER(async), ENTER(async);
+  goes_on("two replies read before it goes on", "read c d? d?");
+  __u64 me = thread;
+  at(40), CALL(c), at(41), thread = me + 1, reads(c, 7), thread = me, self.nvcsw++, ENTER(async);
+  goes_on("a reply that another thread reads", "read e 0");
+  struct round r = {.id = ID_NOSTACK | 1, .pid = 7};
+  self.nvcsw++, bun_got(&r), ENTER(async), ENTER(async), self.nvcsw++, ENTER(async);
+  goes_on("one of its own that is not followed: only what comes after a sleep can be another thread's", "0");
+  at(50), self.nvcsw++, bun_got(&r), says(a, GET_USER), at(51), reads(a, 7), ENTER(async);
+  goes_on("one that is not followed, then one that is", "f?");
+}
+
 int main(void)
 {
   MAP(cfg), MAP(lost), MAP(listeners), MAP(shapes), MAP(head), MAP(stmts), MAP(stmt_key), MAP(progs), MAP(ext_probe_value), MAP(rounds), MAP(next), MAP(counter), MAP(untimed), MAP(parca),
-    MAP(handoff), MAP(wakes), MAP(conns), MAP(rsk);
+    MAP(handoff), MAP(wakes), MAP(conns), MAP(rsk), MAP(buns), MAP(bun_threads), MAP(bun_posted), MAP(bun_hits), MAP(no_program);
   thread = 7ULL << 32 | 7;
   for (__u32 i = 0, v = 33; i < 3; i++) // as the collector sets it (sample.go newPeriod)
     bpf_map_update_elem(&cfg, &i, &v, 0);
-  ends(), no_calls(), shared(), shapes_of(), walks_of(), others();
+  ends(), no_calls(), shared(), shapes_of(), walks_of(), others(), bun();
   return failed;
 }

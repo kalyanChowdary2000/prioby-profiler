@@ -84,7 +84,7 @@ Measured on 2026-12-24 with one small app per language, 45 s of load, against th
 | Python, asyncio | about 80% of the calls named | about 80% of the calls named | named | named | [Python](sdk/python.md): every call of the async libraries, gRPC, memory |
 | Ruby | named | named | named | named | [Ruby](sdk/ruby.md): the query or command, fibers (Falcon, `async`), memory |
 | Node.js | per app | per app | `fsyncSync` named, others per app | named | [Node.js](sdk/node.md): the function behind each database, HTTP and gRPC call, memory |
-| Bun | per app | per app | per app | per app | [Bun](sdk/node.md#bun): all of it by function; memory: the heap total only |
+| Bun | named: Bun 1.3.6 or newer, kernel 6.6 or newer | named, as the database | per app | named: Bun 1.2.23 or newer ([how](overview.md#how-bun-is-profiled)) | [Bun](sdk/node.md#bun): callbacks, every call of a `Promise.all`, disk flushes; memory: the heap total only |
 
 **Not timed from outside, in any language:** HTTP/2, WebSocket, message queues, and connections on which calls overlap, as those that Lettuce, ioredis, Cassandra and Kafka clients share ([what to do](numbers.md#what-is-not-timed)).
 

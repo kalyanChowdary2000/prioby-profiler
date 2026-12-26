@@ -435,7 +435,7 @@ func TestUprobesKeepTheirStack(t *testing.T) {
 			}
 		}
 	}
-	if n != 3 {
-		t.Errorf("%d uprobe programs, want go_call, call_enter and touch", n)
+	if n != 4 {
+		t.Errorf("%d uprobe programs, want go_call, call_enter, bun_enter and touch", n)
 	}
 }

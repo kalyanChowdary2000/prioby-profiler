@@ -134,7 +134,8 @@ func (p *netProbe) load(to any) error {
 	m := &p.maps
 	return errors.Join(fit(spec), spec.LoadAndAssign(to, &ebpf.CollectionOptions{MapReplacements: map[string]*ebpf.Map{
 		"rounds": m.Rounds, "events": m.Events, "counter": m.Counter, "wakes": m.Wakes, "handoff": m.Handoff, "cfg": m.Cfg, "progs": m.Progs,
-		"ext_probe_value": m.ExtProbeValue, "shapes": m.Shapes, "head": m.Head, "next": m.Next, "stmts": m.Stmts, "stmt_key": m.StmtKey, "untimed": m.Untimed, "lost": m.Lost}}))
+		"ext_probe_value": m.ExtProbeValue, "shapes": m.Shapes, "head": m.Head, "next": m.Next, "stmts": m.Stmts, "stmt_key": m.StmtKey, "untimed": m.Untimed, "lost": m.Lost,
+		"buns": m.Buns, "bun_threads": m.BunThreads, "bun_posted": m.BunPosted, "bun_entries": m.BunEntries, "bun_hits": m.BunHits}}))
 }
 
 // followHandoffs attaches, once, the probe that finds who woke a hand-off thread, when comm is the first one seen to send: it runs

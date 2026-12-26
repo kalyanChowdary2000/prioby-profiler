@@ -21,11 +21,13 @@ case $mode in
   kernel)
     cd "$(dirname "$0")/.."
     docker build -q --target build -t prioby:kerneltest -f collector/Dockerfile .
+    bun=$(docker create oven/bun:1.4.4) # for TestKernelBun
+    docker cp -q "$bun:/usr/local/bin/bun" "${TMPDIR:-/tmp}/prioby-bun" && docker rm "$bun" >/dev/null
     # -c: "go test" alone builds a binary without a symbol table, where -calls finds nothing. -v /tmp: the test files on
     # the host's disk, not only on the container's overlayfs. Not as a user with more rights than an install has: what
     # only that user may do would pass here and fail there.
     # shellcheck disable=SC2086 # $caps is a word list
-    exec docker run --rm $caps --pid host --cgroupns host -v /sys/kernel/debug:/sys/kernel/debug -v /sys/fs/cgroup:/sys/fs/cgroup:ro -v /tmp prioby:kerneltest \
+    exec docker run --rm $caps --pid host --cgroupns host -v /sys/kernel/debug:/sys/kernel/debug -v /sys/fs/cgroup:/sys/fs/cgroup:ro -v /tmp -v "${TMPDIR:-/tmp}/prioby-bun:/usr/local/bin/bun:ro" prioby:kerneltest \
       sh -c "go test -c -o /tmp/kernel.test . && /tmp/kernel.test -test.v -test.run ${2:-Kernel}" ;;
   *) echo "unknown mode: $mode (default, all, caps-all, kernel)"; exit 2 ;;
 esac

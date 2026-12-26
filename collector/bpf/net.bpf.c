@@ -23,6 +23,8 @@
 #include <bpf/bpf_core_read.h>
 #include <bpf/bpf_endian.h>
 #include "pid.h"
+#include "ownstack.h"
+#include "bun.h"
 #include "sample.h"
 #include "sock.h"
 #include "shape.h"
@@ -246,6 +248,126 @@ static __always_inline void emit(const struct round *r, __u64 end, __u16 how)
   bpf_ringbuf_submit(e, 0);
 }
 
+// Who waited for a reply in Bun. Its clients send from an event loop, with nobody's function on the stack; but when the reply is there,
+// the thread soon enters JavaScript to go on with the function that waited for it. All of it enters at one instruction of the program
+// (bun.go finds it), where bun_enter tells which function comes. The replies whose stacks are taken are followed, the others not.
+#define BUN_ENTRIES 16 // so many functions after a reply are told: a client's own come first
+struct bun_thread {
+  __u64 id; // of the last reply it has read
+  __u64 slept; // how often it had slept then: when it sleeps again, all that waited for the reply have run
+  __u32 left;
+  __u32 more; // it has read others since
+  __u32 other; // it has read one that is not followed: what it runs until it sleeps goes on with that one, or is called by what does
+  __u32 ran; // it has run JavaScript since
+};
+struct {
+  __uint(type, BPF_MAP_TYPE_LRU_HASH);
+  __uint(max_entries, 4096);
+  __type(key, __u32); // thread
+  __type(value, struct bun_thread);
+} bun_threads SEC(".maps");
+struct {
+  __uint(type, BPF_MAP_TYPE_LRU_HASH);
+  __uint(max_entries, 1024);
+  __type(key, __u32); // pid
+  __type(value, __u32); // entries left to tell, for replies that another thread has read (fetch)
+} bun_posted SEC(".maps");
+
+#define ENTRY_REPLY 1 // no entry: reply id was read, by another thread or while one was open
+#define ENTRY_UNSURE 2 // more than one reply was open
+struct bun_entry {
+  __u64 id; // the reply that the thread has read; 0: another thread did
+  __u64 generator, head; // of the async function that goes on, and the first word of it
+  __u64 exec, provider, range;
+  __u32 pid, kind; // ENTRY_
+  __u64 at;
+};
+struct {
+  __uint(type, BPF_MAP_TYPE_RINGBUF);
+  __uint(max_entries, 1 << 20);
+} bun_entries SEC(".maps");
+struct {
+  __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+  __uint(max_entries, 1);
+  __type(key, __u32);
+  __type(value, __u64);
+} bun_hits SEC(".maps");
+
+static __always_inline void bun_got(const struct round *r)
+{
+  __u32 pid = r->pid;
+  if (r->kind || !bpf_map_lookup_elem(&buns, &pid))
+    return;
+  __u32 tid            = bpf_get_current_pid_tgid();
+  struct bun_thread *t = bpf_map_lookup_elem(&bun_threads, &tid);
+  __u64 slept          = BPF_CORE_READ((struct task_struct *)bpf_get_current_task(), nvcsw);
+  // It can read several replies before it goes on: the functions come in the same order. Then the first one keeps its place.
+  bool before = t && t->left == BUN_ENTRIES && t->slept == slept && t->id != r->id;
+  if (before)
+    t->more = ENTRY_UNSURE;
+  if (t && (t->slept != slept || t->ran))
+    t->other = t->ran = 0;
+  if (r->id & ID_NOSTACK) {
+    if (t)
+      t->other = 1;
+    if (t && !before) {
+      t->left  = 0;
+      t->slept = slept;
+    }
+    return;
+  }
+  if (t && !before) { // it runs JavaScript
+    t->id    = r->id;
+    t->slept = slept;
+    t->left  = BUN_ENTRIES;
+    t->more  = t->other ? ENTRY_UNSURE : 0;
+    return;
+  }
+  __u32 n = BUN_ENTRIES, *left = bpf_map_lookup_elem(&bun_posted, &pid);
+  if (!left)
+    bpf_map_update_elem(&bun_posted, &pid, &n, BPF_ANY);
+  else if (*left < 8 * BUN_ENTRIES)
+    *left += n;
+  struct bun_entry e = {.id = r->id, .pid = pid, .kind = ENTRY_REPLY, .at = bpf_ktime_get_ns()};
+  bpf_ringbuf_output(&bun_entries, &e, sizeof(e), BPF_RB_NO_WAKEUP);
+}
+
+SEC("uprobe.multi")
+int bun_enter(struct pt_regs *ctx)
+{
+  OWN_STACK(ctx, bpf_get_attach_cookie(ctx));
+  __u32 zero = 0, tid = bpf_get_current_pid_tgid();
+  __u64 *hits = bpf_map_lookup_elem(&bun_hits, &zero);
+  if (hits)
+    ++*hits;
+  struct bun_thread *t = bpf_map_lookup_elem(&bun_threads, &tid);
+  if (!t) {
+    struct bun_thread n = {};
+    bpf_map_update_elem(&bun_threads, &tid, &n, BPF_ANY);
+    return 0;
+  }
+  __u32 pid = cur_pid();
+  if ((t->left || t->other) && t->slept != BPF_CORE_READ((struct task_struct *)bpf_get_current_task(), nvcsw))
+    t->left = t->other = 0;
+  t->ran = 1;
+  if (!t->left && t->other)
+    return 0;
+  __u32 *left = t->left ? &t->left : bpf_map_lookup_elem(&bun_posted, &pid);
+  struct bun *o = left && *left ? bpf_map_lookup_elem(&buns, &pid) : 0;
+  if (!o)
+    return 0;
+  struct bun_entry e = {.id = t->left ? t->id : 0, .pid = pid, .kind = t->left ? t->more : 0, .at = bpf_ktime_get_ns()};
+  __u64 f[5]; // the frame that is made: CodeBlock, function object, number of arguments with this, this, the first of the others
+  if (bpf_probe_read_user(f, sizeof(f), (void *)PT_REGS_SP(ctx)) || (__u32)f[2] < 5 || bpf_probe_read_user(&e.head, 8, (void *)f[4]) ||
+      (o->generator && (__u8)((e.head >> 40) - o->generator) > 1) || bpf_probe_read_user(&e.exec, 8, (void *)(f[0] + o->owner)) ||
+      bpf_probe_read_user(&e.provider, 16, (void *)(e.exec + o->source)))
+    return 0;
+  e.generator = f[4];
+  --*left;
+  bpf_ringbuf_output(&bun_entries, &e, sizeof(e), BPF_RB_NO_WAKEUP);
+  return 0;
+}
+
 // got: the app read more of the reply; seq: the bytes it has read in all. Bytes after a pause belong to the reply only once
 // there are more than SMALL of them, and a reply that goes on after SUBSCRIPTION such pauses ended at its first one.
 static __always_inline void got(struct round *r, __u32 seq)
@@ -285,6 +407,7 @@ static __always_inline void got(struct round *r, __u32 seq)
   r->seq     = seq;
   r->replied = 1;
   r->unheard = 0;
+  bun_got(r);
 }
 
 // ending: what the app read last, after a pause, has the size of a TLS close alert: 24 bytes in TLS 1.3; 31 or 23 in 1.2, with AES-GCM

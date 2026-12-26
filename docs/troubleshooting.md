@@ -62,8 +62,11 @@ Everything else keeps running. The same lines are on the page under **Health**, 
 
 ## My function is not named
 
-- **A Bun app, and none of its functions are there** (the page says so when the process is called `bun`; an executable made with `bun build --compile` has a name of its own): only the SDK inside the app can name them. [Add it](sdk/node.md#bun). If the app has it, its log says `prioby: sdk … on, sending to …`: that has to be the Parca server your page reads. An app that crashes, is killed or calls `process.exit()` within its first 2 seconds sends nothing, unless it shuts down cleanly on `SIGTERM`.
-- **The wait is under runtime or library functions, not yours**: the call was sent from a background routine (Node.js without the SDK, async Rust, Java's Netty and Lettuce; Go HTTP clients on kernels before 6.6). The wait is timed per app and port, but not tied to the function. The SDKs for Node.js, Bun, Python, Ruby and Java name async calls ([support](support.md#what-you-get-per-language)).
+- **A Bun app, and none of its functions are there.** `docker compose logs prioby` says `Bun, its JavaScript functions have names` once it has them: give the app some traffic, since the collector learns from functions it sees at work.
+  - **No such line:** the app runs Bun before 1.2.23, or a Parca agent takes the CPU samples: set `PRIOBY_RUBY_CPU=true` ([existing Parca](existing-parca.md#2-settings-of-the-collector)).
+  - **CPU has functions, waits have none:** that needs Bun 1.3.6 or newer and kernel 6.6 or newer, and a function that waits with `await` ([what is not named](overview.md#how-bun-is-profiled)).
+  - **You run the SDK under Bun:** its log says `prioby: sdk … on, sending to …`; that has to be the Parca server your page reads. An app that crashes, is killed or calls `process.exit()` within its first 2 seconds sends nothing, unless it shuts down cleanly on `SIGTERM`.
+- **The wait is under runtime or library functions, not yours**: the call was sent from a background routine (Node.js without the SDK, async Rust, Java's Netty and Lettuce; Go HTTP clients on kernels before 6.6). The wait is timed per app and port, but not tied to the function. The SDKs for Node.js, Python, Ruby and Java name async calls ([support](support.md#what-you-get-per-language)).
 - **Frames show as a file in brackets (`[shop]`, `[libfoo.so]`)** in Rust, C or C++: that file has neither a symbol table nor debug info. Do not strip it. The collector reads both from the program itself; it needs no server or upload for that.
 - **A program that has just started** has no names until the collector has read it, about 20 milliseconds after its start; on a host that starts more than 50 programs a second, possibly not before its first stack. Native code gets its names a few seconds later. A process that a running program forks is read at its first stack. PostgreSQL forks one for each connection: when your app connects for every query, most of PostgreSQL's CPU time has no function. A connection pool in the app helps both. A Python script that is over within 0.2 seconds often shows `[cpython]` instead of its functions.
 - **Java, .NET or Python frames are missing or unnamed**: check that `CAP_CHECKPOINT_RESTORE` is there (`-check`). Every 60 s the log shows `frames (type=total/unnamed …)`: a runtime whose frames are all unnamed (`total` equals `unnamed`), other than `native`, is not being read; open an issue with that line. On a Mac, in a virtual machine whose kernel is older than 6.6 (Docker Desktop's is newer), running Java apps can lose their functions after some hours, and so can Python and Perl apps in Alpine images: restart the app, or update the kernel.
@@ -81,7 +84,7 @@ Everything else keeps running. The same lines are on the page under **Health**, 
   It looks every 10 seconds: stop the agent, and it takes the samples itself. To keep the agent, give it the labels that join its data to Prioby's ([existing Parca](existing-parca.md)).
 - **`warn  agent's node label: …`** (`-check`): your agent and the collector name this host differently, so its CPU and its waits do not meet. Give both the same name (`NODE_NAME`).
 - **`CPU_HZ=0`** in `.env` turns the CPU samples off.
-- **Bun**: JavaScript functions are named only with the [SDK](sdk/node.md#bun).
+- **Bun**: the names of JavaScript functions come with the collector's own CPU samples. Beside your own Parca agent set `PRIOBY_RUBY_CPU=true`: then it samples Ruby and Bun apps as well.
 
 ## A service hangs or crashes after a new version was copied over it
 

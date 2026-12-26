@@ -231,7 +231,7 @@ function joiner() {
 const WALL = "parca_agent:wallclock:nanoseconds:samples:count:delta" // a stock agent's off-CPU (and on-CPU) samples
 const OFF = ["prioby_offcpu:offcpu_wait:nanoseconds:calls:count:delta", "prioby_offcpu:calls:count:calls:count:delta"] // the collector's (-off-cpu): each wait, timed
 // The runtimes whose own functions nobody can name from outside (docs/support.md), by the name of the process; Bun's have names once
-// its SDK sends them.
+// the collector has learned them, or its SDK sends them.
 const BLIND = { bun: "Bun", bunx: "Bun", deno: "Deno", pypy: "PyPy", pypy3: "PyPy", "pypy3.10": "PyPy", "pypy3.11": "PyPy" }
 const NET = WAITS[0], FSYNC = WAITS[1], NETSEL = `{${NET[3].slice(1)}}` // the rounds that got a reply
 

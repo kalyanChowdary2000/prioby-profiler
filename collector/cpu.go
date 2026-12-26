@@ -95,6 +95,11 @@ func (c *cpuSampler) countUnread(ctx context.Context, known *ebpf.Map) func(own 
 			return own
 		}
 		context.AfterFunc(ctx, func() { _, _ = rd.Close(), o.Close() })
+		if b, err := newBunNamer(o.Buns, o.BunSamples); err != nil {
+			logf("the JavaScript functions of Bun have no names: %v", err)
+		} else {
+			bunNames.Store(b)
+		}
 		go func() { // it waits for each one: the process may end within a millisecond
 			var rec ringbuf.Record
 			for rd.ReadInto(&rec) == nil {
@@ -151,10 +156,14 @@ func (c *cpuSampler) state() string {
 	return "prioby"
 }
 
-// agg is where a sample goes; nil: nowhere. While the agent runs, only the threads that run Ruby, or C code that Ruby called.
-func (c *cpuSampler) agg(t *libpf.Trace) *agg {
+// agg is where a sample goes; nil: nowhere. While the agent runs, only the threads that run Ruby, or C code that Ruby called, and Bun's
+// JavaScript (bun).
+func (c *cpuSampler) agg(t *libpf.Trace, bun bool) *agg {
 	if !c.agent.Load() {
 		return c.all
+	}
+	if bun {
+		return c.ruby
 	}
 	if c.ruby != nil {
 		for _, h := range t.Frames {

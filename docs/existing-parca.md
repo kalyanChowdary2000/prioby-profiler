@@ -51,7 +51,7 @@ Lines for `.env`, each only if it applies:
 |---|---|
 | `NODE_NAME=<the agent's --node>` | the agent has a `--node` of its own. Both must write the same `node` label, or one host shows as two half-empty ones. `docker compose run --rm prioby -check -server http://<parca>` compares them |
 | `OFF_CPU=<its --off-cpu-threshold>` | the agent records off-CPU time with another share than 0.1: the page scales its samples with it |
-| `PRIOBY_RUBY_CPU=true` | you have Ruby apps: this agent names no Ruby function, so the collector samples their CPU as well |
+| `PRIOBY_RUBY_CPU=true` | you have Ruby or Bun apps: this agent names none of their functions, so the collector samples their CPU as well |
 
 ### Kubernetes
 

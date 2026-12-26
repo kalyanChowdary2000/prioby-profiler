@@ -111,4 +111,8 @@ static long bpf_probe_read_user(void *d, __u32 n, const void *s) { return s ? me
 static long bpf_probe_read_kernel_str(void *d, __u32 n, const void *s) { return snprintf(d, n, "%s", (const char *)s), strlen(d) + 1; }
 static void *bpf_ringbuf_reserve(void *m, __u64 n, __u64 f) { return record; }
 static void bpf_ringbuf_submit(void *p, __u64 f) { on_event(p); }
+static __u64 output[8 * 16]; // the last records that went straight to a ring
+static int outputs;
+static long bpf_ringbuf_output(void *m, const void *p, __u64 n, __u64 f) { return memcpy(output + 16 * (outputs++ & 7), p, n), 0; }
+static __u64 bpf_get_attach_cookie(void *ctx) { return 0; }
 #define bpf_tail_call(ctx, map, i) (unwound++)

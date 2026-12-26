@@ -10,6 +10,7 @@ import (
 // half is one side of a call: the stack that started it, from the tracer, or the rest, from the
 // ring buffer or a sweep. Either side can arrive first.
 type half struct {
+	id     uint64
 	key    seriesKey
 	frames []frame
 	hasStk bool
@@ -131,7 +132,7 @@ func (j *joiner) add(id uint64, now time.Time, set func(*half)) (half, bool) {
 	defer j.mu.Unlock()
 	h := j.pending[id]
 	if h == nil {
-		h = &half{at: now}
+		h = &half{id: id, at: now}
 		j.pending[id] = h
 	}
 	set(h)

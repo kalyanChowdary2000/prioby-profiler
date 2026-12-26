@@ -152,7 +152,7 @@ func TestCPUSamples(t *testing.T) {
 	c := newCPUSampler(cpuHz, true, false, attach) // the agent goes, comes back
 	starts = 0
 	for _, agent := range []bool{true, false, true, false} {
-		if err := c.check(agent); err != nil || (c.agg(&gol) == nil) != agent {
+		if err := c.check(agent); err != nil || (c.agg(&gol, false) == nil) != agent {
 			t.Fatalf("agent %v: %v", agent, err)
 		}
 	}

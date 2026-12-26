@@ -90,7 +90,33 @@ Raw data and the scripts that scored it: [lab/tool-matrix/results/](../lab/tool-
 
 ## How Bun is profiled
 
-Bun's program does not say how to read its call stack, and no profiler that works from outside names its JavaScript functions. Prioby's collector does not either: it counts and times a Bun app's waits and its CPU time, but per app only. The Node SDK file also runs under Bun and adds, from inside the app, the CPU per JavaScript function (from JavaScriptCore's own sampler) and the function behind each database, Redis and HTTP call and file sync. Memory is the heap total only. How to turn it on, what it costs and its limits: [Bun](sdk/node.md#bun).
+From outside, with nothing in the app: no package, no preload, no setting, no restart. It is on when the collector is.
+
+Bun's program does not say how to read its call stack, and it compiles your functions while it runs, so an ordinary profiler shows a Bun app as one block. Prioby's collector reads the rest from the running program itself:
+
+- **CPU.** At each CPU sample it also follows the JavaScript part of the stack and looks up in the app's memory which function each step is. The line numbers are those of your source file, also of TypeScript, which Bun strips before it runs it. The names show after the first seconds of work: the collector has to see two functions of the program run before it can read the rest.
+- **Waits.** Bun sends every query and request from its own event loop, where none of your functions is on the stack. But when the reply is there, Bun goes on with the `async` function that waited for it. All of Bun's JavaScript is entered at one place; the collector watches it for the moment after a reply and notes which function comes.
+
+| | Needs |
+| --- | --- |
+| CPU per function | Bun 1.2.23 or newer; the collector takes the CPU samples itself (the default; beside [a Parca agent of your own](existing-parca.md) with `PRIOBY_RUBY_CPU=true`) |
+| Database, Redis and HTTP waits per function | Bun 1.3.6 or newer; Linux 6.6 or newer |
+
+How right it is, checked on arm64 with apps that count and time themselves:
+
+- **CPU:** 92 to 98% of the samples had exactly the right stack, on Bun 1.2.23 to 1.5.0, Debian and Alpine images. Most of the others show under the function's caller. In a second test the CPU time of two functions was within 1% of the app's own clock.
+- **Waits:** an app with eleven functions, each with its own query or request (`pg`, `postgres`, drizzle, `Bun.sql`, ioredis, `Bun.redis`, `fetch`, `node:http`; 750 to 1,300 requests a second, about 7 calls in each). The page showed 98 to 100% of the calls of every function, and 88 to 92% for the two Redis clients: their commands sometimes overlap on one connection, and then count as one. With the app at its limit, on Bun 1.3.14, it was 78 to 99%.
+- **x86-64:** the CPU part was tested in an emulator only: 87 to 89% of the samples.
+
+What it does not name:
+
+- **Callbacks.** Only an `async` function that waits gets the wait. A call whose reply goes to a plain callback stays under Bun's own code, and so does the `BEGIN` that `Bun.sql` sends for a transaction.
+- **`Promise.all`:** the wait of each call shows under the function that made the call if that is `async` and awaits it. Promises that are handed to `Promise.all` directly (`Promise.all([fetch(a), fetch(b)])`) show under the function around it.
+- **`return other()`** without `await`: the function has ended, so its caller gets the wait.
+- **Disk flushes and memory:** per app only, without the SDK.
+- **A busy app** goes on with JavaScript many thousand times a second. To keep the cost low, the collector then watches the waits only part of the time, and gives the calls in between to the function that the same query or request belonged to.
+
+The [SDK](sdk/node.md#bun) still works under Bun, and names callbacks, each call of a `Promise.all`, disk flushes and the heap's size. While it sends data, the page takes the CPU per function from it.
 
 ## Support
 
@@ -101,7 +127,7 @@ Bun's program does not say how to read its call stack, and no profiler that work
 
 ## Opt-in SDKs
 
-For async calls and memory an app can load a Prioby SDK with one line: Node.js and Bun, Python, Ruby, Java, .NET. It is off unless `PRIOBY_SDK_ENABLED=1`. How to add one, and what it costs: [SDKs](sdk/README.md).
+For async calls and memory an app can load a Prioby SDK with one line: Node.js (also Bun), Python, Ruby, Java, .NET. It is off unless `PRIOBY_SDK_ENABLED=1`. How to add one, and what it costs: [SDKs](sdk/README.md).
 
 ## Ours and reused
 
