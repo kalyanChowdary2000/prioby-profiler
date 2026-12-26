@@ -34,11 +34,18 @@ compose_flags() { # compose.yml's exact collector command line, given to the ima
     xargs -0 sh -c 'docker run --rm prioby:check "$@" -version' sh
 }
 manifests() { # the Kubernetes manifests and the Helm chart's output, against the Kubernetes schemas (fetched from GitHub)
-  docker run --rm -v "$PWD/deploy:/d:ro" ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary /d/kubernetes &&
-    docker run --rm -v "$PWD/deploy/helm:/h:ro" alpine/helm:3.19.0 lint /h/prioby &&
-    t=$(mktemp) && docker run --rm -v "$PWD/deploy/helm:/h:ro" alpine/helm:3.19.0 template prioby /h/prioby -n parca > "$t" &&
-    docker run --rm -i ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary - < "$t"
-  r=$?; rm -f "$t"; return $r
+  docker run --rm -v "$PWD/deploy/helm:/h:ro" alpine/helm:3.19.0 lint /h/prioby || return 1
+  t=$(mktemp) && docker run --rm -v "$PWD/deploy/helm:/h:ro" --entrypoint sh alpine/helm:3.19.0 -c '
+    helm template prioby /h/prioby -n parca && # and with every optional secret
+    helm template prioby /h/prioby -n parca --set tokenSecret=s,caSecret=s,ui.loginSecret=s' > "$t" || { rm -f "$t"; return 1; }
+  for try in 1 2 3; do # kubeconform waits without limit for a download that stalls: a minute for each try
+    r=0
+    docker run --rm --init -v "$PWD/deploy/kubernetes:/d:ro" -v "$t:/chart.yaml:ro" --entrypoint timeout \
+      ghcr.io/yannh/kubeconform:v0.7.0-alpine 60 /kubeconform -strict -summary /d /chart.yaml || r=$?
+    [ $r = 143 ] || break
+    echo "the schemas did not arrive within a minute (try $try of 3)"
+  done
+  rm -f "$t"; return $r
 }
 
 collector() { # go generate (bpf2go) and go test run inside the build stage

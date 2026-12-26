@@ -1,7 +1,9 @@
 # The Prioby page on Kubernetes (namespace parca, next to prioby.yaml). It reads the Parca server and every
 # collector's /status. Install and open: docs/kubernetes.md.
 #   kubectl apply -f deploy/kubernetes/ui.yaml
-#   kubectl -n parca port-forward svc/prioby-ui 7171   # then http://localhost:7171
+#   kubectl -n parca rollout status deploy/prioby-ui
+#   kubectl -n parca port-forward svc/prioby-ui 7171
+# The second command waits until the page runs; with the third it is http://localhost:7171.
 # Without the secret prioby-ui (below) the page has no login, like Parca's: keep it on a private network.
 #
 # Headless: its DNS name resolves to every collector pod, so the page finds each node's /status.
@@ -12,6 +14,7 @@ metadata:
   namespace: parca
 spec:
   clusterIP: None
+  publishNotReadyAddresses: true # a collector that does not answer shows on the page as such, instead of not at all
   selector: { app.kubernetes.io/name: prioby }
   ports: [{ name: metrics, port: 9464 }]
 ---
@@ -53,7 +56,7 @@ spec:
             capabilities: { drop: [ALL] }
           resources:
             requests: { cpu: 10m, memory: 64Mi }
-            limits: { memory: 256Mi }
+            limits: { memory: 512Mi }
           readinessProbe:
             httpGet: { path: /healthz, port: http }
 ---

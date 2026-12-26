@@ -17,7 +17,7 @@ tests:
           - exp_labels: { severity: warning, job: prioby, instance: "down:9464" }
             exp_annotations:
               summary: "Prioby collector down:9464 is not answering on its metrics port"
-              description: "No waits are recorded on that host. docker logs prioby / kubectl -n parca logs ds/prioby; prioby -check lists what the host lacks."
+              description: "No waits are recorded on that host. docker compose logs prioby (docker run: docker logs prioby) / kubectl -n parca logs ds/prioby; prioby -check lists what the host lacks."
       - alertname: PriobyParcaUnreachable
         eval_time: 10m
         exp_alerts:

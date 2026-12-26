@@ -20,17 +20,20 @@
 #                   true: more kinds of waits (-lock, -fileio, ...: docs/install.md); they cost more  default false
 #   PRIOBY_CALLS    native functions to count, comma-separated  default none (docs/install.md, -calls)
 #   PRIOBY_SLOW     slowest network calls kept per program and window (-slow)   default 1
+#   OFF_CPU, PRIOBY_RUBY_CPU  only beside a parca-agent of your own  default 0.1, false (docs/existing-parca.md)
 #   UI_BIND         host address the page listens on            default 127.0.0.1 (this machine only)
 #   UI_PORT         host port of the page                       default 7171
 #   UI_USER, UI_PASSWORD  a login for the page (basic auth)     default none: no login
 #   UI_USERS        more logins for the page: user:password pairs, comma-separated  default none
 #   UI_TOKEN        a bearer token for the page's API and /metrics  default none
+#   SOURCE_URL, SOURCE_STRIP, TRACE_URL  links from the page to your code and your tracing tool  default none (docs/ui.md#settings)
 #   PARCA_BIND      host address the Parca server started here listens on  default 127.0.0.1 (this machine only; the
 #                   server has no login, so open it only to a private network)
 #   PARCA_PORT      host port of that server                    default 7070
 #   PARCA_MEMORY    bytes that server keeps profiles in; when full, it drops all of them at once
 #                   default 536870912 (512 MiB, Parca's default; docs/install.md#parcas-memory-and-retention)
-# Needs Linux >= 5.10 with BTF (/sys/kernel/btf/vmlinux). From a copy of the repository add -f deploy/compose.yml to every
+# Needs Linux >= 5.10 with BTF (/sys/kernel/btf/vmlinux); on Debian, and on Ubuntu with a kernel from before February 2026,
+# also kernel.perf_event_paranoid=2 on the host (docs/install.md#before-you-start). From a copy of the repository add -f deploy/compose.yml to every
 # command (the .env file is then deploy/.env). Build from source: compose.build.yml.
 name: prioby
 
@@ -62,8 +65,8 @@ services:
     pid: host # sees every process of the host
     cgroup: host # container IDs come from /proc/<pid>/cgroup
     uts: host # the host's name, for the node label
-    # Not privileged: the six capabilities of SECURITY.md plus DAC_READ_SEARCH (read other users' binaries), and none of
-    # Docker's others. CHECKPOINT_RESTORE: without it Java, .NET and Python frames stay unnamed.
+    # Not privileged: the seven capabilities of SECURITY.md, and none of Docker's others. CHECKPOINT_RESTORE: without it
+    # Java, .NET and Python frames stay unnamed.
     cap_drop: [ALL]
     cap_add: [BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE, DAC_READ_SEARCH]
     # apparmor: where Docker has AppArmor (Ubuntu, Debian), its default profile hides the programs that run outside
@@ -83,6 +86,7 @@ services:
       start_period: 30s
       start_interval: 5s
       timeout: 30s
+    stop_grace_period: 15s # what is not written yet is written then: a second, or about 10 when Parca is slow
     restart: unless-stopped
 
   # The Prioby page: apps and their waits per function, flame graphs, charts, compare two builds, SDK data, host status.
@@ -98,6 +102,9 @@ services:
       UI_PASSWORD: ${UI_PASSWORD:-}
       UI_USERS: ${UI_USERS:-} # more logins, one per person: user:password,user2:password2
       UI_TOKEN: ${UI_TOKEN:-} # Authorization: Bearer <token>, for scripts and Prometheus (/metrics)
+      SOURCE_URL: ${SOURCE_URL:-} # links to a source line and to the traces around a slow call
+      SOURCE_STRIP: ${SOURCE_STRIP:-}
+      TRACE_URL: ${TRACE_URL:-}
     volumes: ["${PARCA_CA:-/dev/null}:/ca.crt:ro"]
     ports: ["${UI_BIND:-127.0.0.1}:${UI_PORT:-7171}:7171"] # keep it on this machine or a private network unless it has a login
     cap_drop: [ALL]
@@ -111,7 +118,8 @@ services:
     profiles: [parca]
     image: ghcr.io/parca-dev/parca:v0.30.1
     # Retention is memory: Parca v0.30.1 keeps profiles in --storage-active-memory and, when that is full, drops them all
-    # at once (no retention by age). To keep history: compose.parca-secure.yml (storage on a volume).
+    # at once (no retention by age). To keep history: compose.parca-secure.yml (storage on a volume; read what it costs first:
+    # docs/install.md#parcas-memory-and-retention).
     # Its configuration is the image's own; to have Parca scrape Go apps' pprof too: docs/install.md, "Go's own profiles".
     command: [/parca, --http-address=:7070, "--storage-active-memory=${PARCA_MEMORY:-536870912}"]
     ports: ["${PARCA_BIND:-127.0.0.1}:${PARCA_PORT:-7070}:7070"]

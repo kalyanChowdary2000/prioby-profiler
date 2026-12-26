@@ -1,7 +1,8 @@
-# The collector on a host without Docker or Kubernetes (docs/systemd.md). Install:
-#   sudo install -m 0755 prioby-linux-$(dpkg --print-architecture) /usr/local/bin/prioby   # from the release assets
+# The collector on a host without Docker or Kubernetes (docs/systemd.md). Install, with the program from the release assets
+# and settings that only root can read, because they may hold a token:
+#   sudo install -m 0755 prioby-linux-$(dpkg --print-architecture) /usr/local/bin/prioby
 #   sudo install -m 0644 prioby.service /etc/systemd/system/prioby.service
-#   sudo install -m 0600 /dev/null /etc/default/prioby   # root's only: it may hold a token
+#   sudo install -m 0600 /dev/null /etc/default/prioby
 #   echo 'PARCA_URL=http://parca.internal:7070' | sudo tee /etc/default/prioby
 #   sudo systemctl daemon-reload && sudo systemctl enable --now prioby
 [Unit]
@@ -17,8 +18,7 @@ EnvironmentFile=-/etc/default/prioby
 ExecStart=/usr/local/bin/prioby -server ${PARCA_URL} -fsync -net -metrics 127.0.0.1:9464 $PRIOBY_FLAGS
 Restart=on-failure
 RestartSec=10s
-# Root, but only the six capabilities of the container install (SECURITY.md), plus reading other users' files
-# (Docker gives a container that by default): apps' binaries and libraries are read to name their frames.
+# Root, but only the seven capabilities of SECURITY.md: apps' binaries and libraries are read to name their frames.
 CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_PTRACE CAP_SYS_RESOURCE CAP_SYSLOG CAP_CHECKPOINT_RESTORE CAP_DAC_READ_SEARCH
 NoNewPrivileges=yes
 ProtectSystem=strict

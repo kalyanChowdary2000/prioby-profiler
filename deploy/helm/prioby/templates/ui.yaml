@@ -7,6 +7,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
 spec:
   clusterIP: None
+  publishNotReadyAddresses: true # a collector that does not answer shows on the page as such, instead of not at all
   selector: { app.kubernetes.io/name: prioby }
   ports: [{ name: metrics, port: 9464 }]
 ---
@@ -36,6 +37,9 @@ spec:
             {{- with .Values.tokenSecret }}
             - { name: PRIOBY_TOKEN, valueFrom: { secretKeyRef: { name: {{ . }}, key: token } } }
             {{- end }}
+            {{- if .Values.caSecret }}
+            - { name: NODE_EXTRA_CA_CERTS, value: /ca/ca.crt }
+            {{- end }}
             {{- with .Values.ui.loginSecret }}
             - { name: UI_USER, valueFrom: { secretKeyRef: { name: {{ . }}, key: user, optional: true } } }
             - { name: UI_PASSWORD, valueFrom: { secretKeyRef: { name: {{ . }}, key: password, optional: true } } }
@@ -50,8 +54,14 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
           resources: {{ toJson .Values.ui.resources }}
+          {{- if .Values.caSecret }}
+          volumeMounts: [{ name: ca, mountPath: /ca, readOnly: true }]
+          {{- end }}
           readinessProbe:
             httpGet: { path: /healthz, port: http }
+      {{- with .Values.caSecret }}
+      volumes: [{ name: ca, secret: { secretName: {{ . }}, items: [{ key: ca.crt, path: ca.crt }] } }]
+      {{- end }}
 ---
 apiVersion: v1
 kind: Service

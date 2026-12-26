@@ -1,5 +1,5 @@
-# Install into the namespace of Parca's own manifests (parca), or any namespace with -n <ns> --create-namespace
-# (one whose Pod Security level is privileged: docs/kubernetes.md):
+# Install into the namespace of Parca's own manifests (parca), or any other whose Pod Security level is privileged
+# (docs/kubernetes.md#helm):
 #   helm install prioby deploy/helm/prioby -n parca
 # Values not set here keep the defaults of deploy/kubernetes/*.yaml.
 
@@ -12,17 +12,20 @@ image:
   pullPolicy: IfNotPresent
 
 # Collector flags after -server; add -lock, -fileio, -runq, -chan, -gc, -in, -off-cpu to turn those kinds on (they cost more:
-# docs/numbers.md#overhead); CPU per function is on (-cpu auto). -metrics :9464 is required: the liveness probe and the page read /status there.
+# docs/numbers.md#overhead); CPU per function is on (-cpu auto). -metrics :9464 is required: the pod's probes and the page read /status there.
 args: ["-fsync", "-net", "-metrics", ":9464"]
 
 # A secret with key "token": sent as PRIOBY_TOKEN to a proxy in front of Parca. Empty: none.
 tokenSecret: ""
 
+# A secret with key "ca.crt": the CA certificate of an https:// Parca (or its proxy), when it is not a public one. Empty: none.
+caSecret: ""
+
 # Empty: no priority class. system-node-critical keeps it on nodes under memory pressure, like other node agents,
 # but outside kube-system GKE (and any cluster that limits the critical classes with a ResourceQuota) then starts no pods.
 priorityClassName: ""
 
-# About 420 MiB after a day on a 15-CPU lab host; raise the limit for -lock, -fileio, -runq or many CPUs.
+# It uses about 130 MiB with a few busy apps, about 210 MiB where many thousands of programs start a minute; raise the limit for many CPUs.
 resources:
   requests: { cpu: 50m, memory: 512Mi }
   limits: { memory: 1Gi }
@@ -43,4 +46,4 @@ ui:
   loginSecret: ""
   resources:
     requests: { cpu: 10m, memory: 64Mi }
-    limits: { memory: 256Mi }
+    limits: { memory: 512Mi }

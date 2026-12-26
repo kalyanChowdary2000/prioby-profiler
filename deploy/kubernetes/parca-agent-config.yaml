@@ -1,12 +1,22 @@
 # Only for a cluster that already runs the stock parca-agent (docs/existing-parca.md); Prioby does not need it.
-# parca-agent v0.52.1's own ConfigMap (from its release kubernetes-manifest.yaml) plus two rules that
-# join the agent's profiles to Prioby's: container_id and version. Apply after Parca's agent manifest:
+# parca-agent v0.52.1's own ConfigMap (from its release kubernetes-manifest.yaml) plus the rules that
+# join the agent's profiles to Prioby's (container_id, version) and name an app by its workload. Apply after Parca's agent manifest:
 #   kubectl apply -f parca-agent-config.yaml
 #   kubectl -n parca rollout restart daemonset/parca-agent
 apiVersion: v1
 data:
   parca-agent.yaml: |-
     "relabel_configs":
+    # the pod's own labels first: the ones below win over a pod label of the same name (Istio's "version")
+    - "action": "labelmap"
+      "regex": "__meta_kubernetes_pod_label_(.+)"
+      "replacement": "${1}"
+    - "target_label": "workload"
+      "replacement": ""
+    - "source_labels":
+      - "__meta_kubernetes_node_name"
+      "regex": "(.+)"
+      "target_label": "node"
     - "source_labels":
       - "__meta_process_executable_compiler"
       "target_label": "compiler"
@@ -30,19 +40,42 @@ data:
       "target_label": "container_image"
     - "source_labels":
       - "__meta_kubernetes_node_label_topology_kubernetes_io_region"
+      "regex": "(.+)"
       "target_label": "region"
     - "source_labels":
       - "__meta_kubernetes_node_label_topology_kubernetes_io_zone"
+      "regex": "(.+)"
       "target_label": "zone"
     - "source_labels":
       - "__meta_kubernetes_pod_container_id"
       "target_label": "container_id"
     - "source_labels":
       - "__meta_kubernetes_pod_label_app_kubernetes_io_version"
+      "regex": "(.+)"
       "target_label": "version"
-    - "action": "labelmap"
-      "regex": "__meta_kubernetes_pod_label_(.+)"
-      "replacement": "${1}"
+    # the pod's Deployment, StatefulSet, DaemonSet or Job: Prioby's page names an app by it and its container
+    - "source_labels":
+      - "__meta_kubernetes_pod_controller_kind"
+      - "__meta_kubernetes_pod_controller_name"
+      "regex": "(?:StatefulSet|DaemonSet|ReplicationController|ReplicaSet);(.+)"
+      "target_label": "workload"
+    - "source_labels": # the ReplicaSet of a Deployment or an Argo Rollout ends in a hash that its pods have as a label
+      - "__meta_kubernetes_pod_controller_kind"
+      - "__meta_kubernetes_pod_controller_name"
+      - "__meta_kubernetes_pod_label_pod_template_hash"
+      - "__meta_kubernetes_pod_label_rollouts_pod_template_hash"
+      "regex": "ReplicaSet;(.+?)(?:-(?:primary|canary|baseline|stable|blue|green))?-[^-;]+;(?:[^;]+;.*|;.+)"
+      "target_label": "workload"
+    - "source_labels":
+      - "__meta_kubernetes_pod_controller_kind"
+      - "__meta_kubernetes_pod_controller_name"
+      "regex": "Job;(.+?)(?:-(?:[0-9]{8,}|[bcdfghjklmnpqrstvwxz2456789]{5}))?"
+      "target_label": "workload"
+    - "source_labels": # five of these characters that are a word: somebody named the Job so
+      - "__meta_kubernetes_pod_controller_kind"
+      - "__meta_kubernetes_pod_controller_name"
+      "regex": "Job;(.+-(?:https|http2|grpcs|smtps|html5|xhtml|mssql|pgsql|[0-9]{2}hrs))"
+      "target_label": "workload"
     - "action": "labeldrop"
       "regex": "apps_kubernetes_io_pod_index|controller_revision_hash|statefulset_kubernetes_io_pod_name|pod_template_hash"
 kind: ConfigMap

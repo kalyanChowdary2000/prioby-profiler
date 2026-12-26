@@ -18,7 +18,7 @@ body:
     id: version
     attributes:
       label: Prioby version
-      description: "`docker compose -f deploy/compose.yml exec prioby /prioby -version`, or the commit if you built it yourself"
+      description: "The Health view of the page shows it, or `prioby -version` (`docker compose exec prioby /prioby -version`, `kubectl -n parca exec ds/prioby -- /prioby -version`). The commit if you built it yourself"
     validations:
       required: true
   - type: input
@@ -36,19 +36,18 @@ body:
       description: Output of `ls /sys/kernel/btf/vmlinux`
     validations:
       required: true
-  - type: textarea
-    id: ps
+  - type: dropdown
+    id: install
     attributes:
-      label: Containers
-      description: Output of `docker compose -f deploy/compose.yml ps`
-      render: text
+      label: Installed with
+      options: [Docker Compose, docker run, Kubernetes manifests, Helm, systemd, built from source]
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: Logs
-      description: "`docker logs prioby-prioby-1 2>&1 | tail -50` and, if relevant, `docker logs prioby-parca-agent-1 2>&1 | tail -50`"
+      label: The collector's log
+      description: "Compose, in the folder of your install: `docker compose logs --tail 50 prioby`. Kubernetes: `kubectl -n parca logs ds/prioby --tail=50`. systemd: `sudo journalctl -u prioby -n 50`"
       render: text
     validations:
       required: true
@@ -56,7 +55,7 @@ body:
     id: check
     attributes:
       label: Host report
-      description: Output of `prioby -check`, if your version has it
+      description: "What `prioby -check` prints; the guide of your install has the command ([Docker](https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/docs/install.md#check-it), [Kubernetes](https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/docs/kubernetes.md#3-check-a-node), [systemd](https://github.com/kalyanChowdary2000/prioby-profiler/blob/main/docs/systemd.md#check))"
       render: text
   - type: input
     id: app

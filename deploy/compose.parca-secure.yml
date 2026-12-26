@@ -18,7 +18,8 @@ services:
   parca:
     ports: !reset []
     # Persistence: blocks in /data (the image's parca.yaml: ./data from Parca's working directory /), the WAL and
-    # index under /data/storage. No retention by age in v0.30.1: the volume grows until you delete old data.
+    # index under /data/storage. No retention by age in v0.30.1: the volume grows until you delete old data, and with it the
+    # time and the memory of every query, because each one opens every block (docs/install.md#parcas-memory-and-retention).
     command: [/parca, --http-address=:7070, "--storage-active-memory=${PARCA_MEMORY:-536870912}",
       --enable-persistence, --storage-enable-wal, --storage-path=/data/storage]
     volumes: [parca-data:/data]

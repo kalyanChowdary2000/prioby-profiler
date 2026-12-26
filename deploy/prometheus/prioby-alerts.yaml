@@ -11,7 +11,7 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "Prioby collector {{ $labels.instance }} is not answering on its metrics port"
-          description: "No waits are recorded on that host. docker logs prioby / kubectl -n parca logs ds/prioby; prioby -check lists what the host lacks."
+          description: "No waits are recorded on that host. docker compose logs prioby (docker run: docker logs prioby) / kubectl -n parca logs ds/prioby; prioby -check lists what the host lacks."
       - alert: PriobyParcaUnreachable
         expr: prioby_pending_windows > 0
         for: 5m

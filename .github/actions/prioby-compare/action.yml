@@ -7,7 +7,7 @@ inputs:
     description: Parca server URL, reachable from the runner (e.g. http://parca.internal:7070)
     required: true
   container:
-    description: "the app's container name: the whole name, or a regular expression for it (replicas: shop-.*)"
+    description: "the app's name in the page's Apps list: the container's, on Kubernetes <workload>/<container> where the two differ (orders/app); the whole name, or a regular expression for it (replicas: shop-.*)"
     required: true
   namespace:
     description: only this Kubernetes namespace (when staging and prod run the same container name); empty for all

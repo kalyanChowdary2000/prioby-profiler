@@ -72,6 +72,9 @@ spec:
             - name: PRIOBY_TOKEN
               valueFrom: { secretKeyRef: { name: {{ . }}, key: token } }
             {{- end }}
+            {{- if .Values.caSecret }}
+            - { name: SSL_CERT_FILE, value: /ca/ca.crt }
+            {{- end }}
           ports: [{ name: metrics, containerPort: 9464 }]
           securityContext:
             capabilities:
@@ -86,11 +89,20 @@ spec:
           volumeMounts:
             - { name: debugfs, mountPath: /sys/kernel/debug }
             - { name: cgroup, mountPath: /sys/fs/cgroup, readOnly: true }
+            {{- if .Values.caSecret }}
+            - { name: ca, mountPath: /ca, readOnly: true }
+            {{- end }}
           livenessProbe:
             httpGet: { path: /status, port: metrics }
             initialDelaySeconds: 30
             periodSeconds: 30
             timeoutSeconds: 5
+          readinessProbe:
+            httpGet: { path: /status, port: metrics }
+            timeoutSeconds: 5
       volumes:
         - { name: debugfs, hostPath: { path: /sys/kernel/debug } }
         - { name: cgroup, hostPath: { path: /sys/fs/cgroup } }
+        {{- with .Values.caSecret }}
+        - { name: ca, secret: { secretName: {{ . }}, items: [{ key: ca.crt, path: ca.crt }] } }
+        {{- end }}

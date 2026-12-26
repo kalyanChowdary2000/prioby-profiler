@@ -2,28 +2,30 @@
 # Loads the collector's eBPF programs on this host's kernel and checks that it writes to Parca: CI's bpf job on
 # GitHub's x86_64 and arm64 Ubuntu runners (.github/workflows/ci.yml), or any Linux Docker host.
 # Needs the image prioby:check (sh scripts/check.sh collector), Docker and curl.
-#   sh scripts/bpf-smoke.sh            # compose.yml's capabilities (all others dropped), default probes (-fsync -net)
-#   sh scripts/bpf-smoke.sh all        # --privileged, every probe (-fsync -net -lock -fileio -runq -in -chan -gc)
-#   sh scripts/bpf-smoke.sh caps-all   # compose.yml's capabilities, every probe (the LSM's default profile applies)
-#   sh scripts/bpf-smoke.sh kernel     # no Parca: collector/kernel_test.go, what the probes measure against what an app did
+#   sh scripts/bpf-smoke.sh            # compose.yml's rights (its capabilities, no AppArmor profile), default probes (-fsync -net)
+#   sh scripts/bpf-smoke.sh all        # --privileged, every probe (the flags in $all below)
+#   sh scripts/bpf-smoke.sh caps-all   # compose.yml's rights, every probe
+#   sh scripts/bpf-smoke.sh kernel     # compose.yml's rights, no Parca: collector/kernel_test.go, what the probes measure against what an app did
 # Starts its own Parca and collector (containers prioby-smoke*, network prioby-smoke), removed at the end.
 # Not next to another prioby that runs -lock, -fileio or -in: a collector with those clears prioby's kprobe events at start.
 set -eu
 mode=${1:-default}
 IMAGE=${IMAGE:-prioby:check}
 PARCA_IMAGE=ghcr.io/parca-dev/parca:v0.30.1 # the version compose.yml runs
-caps="--cap-drop ALL --cap-add BPF --cap-add PERFMON --cap-add SYS_PTRACE --cap-add SYS_RESOURCE --cap-add SYSLOG --cap-add CHECKPOINT_RESTORE --cap-add DAC_READ_SEARCH"
-all="-fsync -net -lock -fileio -runq -in -chan -gc"
+caps="--security-opt apparmor=unconfined --security-opt no-new-privileges --cap-drop ALL --cap-add BPF --cap-add PERFMON --cap-add SYS_PTRACE --cap-add SYS_RESOURCE --cap-add SYSLOG --cap-add CHECKPOINT_RESTORE --cap-add DAC_READ_SEARCH"
+all="-fsync -net -unix -lock -fileio -runq -off-cpu -in -chan -gc -ruby-cpu"
 case $mode in
   default) run=$caps flags="-fsync -net" want=2 ;;
-  all) run=--privileged flags=$all want=6 ;; # -chan and -gc attach with -net's Go probes: no line of their own
-  caps-all) run=$caps flags=$all want=6 ;;
+  all) run=--privileged flags=$all want=7 ;; # -unix, -chan and -gc attach with -net's probes, -ruby-cpu with the CPU samples: no line of their own
+  caps-all) run=$caps flags=$all want=7 ;;
   kernel)
     cd "$(dirname "$0")/.."
     docker build -q --target build -t prioby:kerneltest -f collector/Dockerfile .
     # -c: "go test" alone builds a binary without a symbol table, where -calls finds nothing. -v /tmp: the test files on
-    # the host's disk, not only on the container's overlayfs.
-    exec docker run --rm --privileged --pid host -v /sys/kernel/debug:/sys/kernel/debug -v /tmp prioby:kerneltest \
+    # the host's disk, not only on the container's overlayfs. Not as a user with more rights than an install has: what
+    # only that user may do would pass here and fail there.
+    # shellcheck disable=SC2086 # $caps is a word list
+    exec docker run --rm $caps --pid host --cgroupns host -v /sys/kernel/debug:/sys/kernel/debug -v /sys/fs/cgroup:/sys/fs/cgroup:ro -v /tmp prioby:kerneltest \
       sh -c "go test -c -o /tmp/kernel.test . && /tmp/kernel.test -test.v -test.run ${2:-Kernel}" ;;
   *) echo "unknown mode: $mode (default, all, caps-all, kernel)"; exit 2 ;;
 esac

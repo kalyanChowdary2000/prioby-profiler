@@ -75,15 +75,13 @@ jobs:
           persist-credentials: false
       - run: uname -a && cat /etc/os-release | head -2 && ls -l /sys/kernel/btf/vmlinux
       - run: sh scripts/check.sh collector
-      - name: default probes, compose.yml's capabilities
+      - name: default probes, compose.yml's rights
         run: sh scripts/bpf-smoke.sh
       - name: every probe, privileged
         run: sh scripts/bpf-smoke.sh all
-      - name: what the probes measure against what an app did (collector/kernel_test.go)
+      - name: what the probes measure against what an app did (collector/kernel_test.go), compose.yml's rights
         run: sh scripts/bpf-smoke.sh kernel
-      # Informational: whether the LSM's default container profile lets -lock, -fileio and -in write kprobe_events.
-      - name: every probe, compose.yml's capabilities
-        continue-on-error: true
+      - name: every probe, compose.yml's rights
         run: sh scripts/bpf-smoke.sh caps-all
       - name: systemd unit (deploy/systemd/prioby.service), the binary from the image
         run: |
