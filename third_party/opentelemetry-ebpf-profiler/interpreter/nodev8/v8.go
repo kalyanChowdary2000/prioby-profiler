@@ -160,9 +160,13 @@ import (
 	"io"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
+	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 	"unsafe"
 
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
@@ -175,12 +179,14 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfunsafe"
 	"go.opentelemetry.io/ebpf-profiler/lpm"
 	"go.opentelemetry.io/ebpf-profiler/metrics"
+	sdtypes "go.opentelemetry.io/ebpf-profiler/nativeunwind/stackdeltatypes"
 	npsr "go.opentelemetry.io/ebpf-profiler/nopanicslicereader"
 	"go.opentelemetry.io/ebpf-profiler/process"
 	"go.opentelemetry.io/ebpf-profiler/remotememory"
 	"go.opentelemetry.io/ebpf-profiler/reporter"
 	"go.opentelemetry.io/ebpf-profiler/successfailurecounter"
 	"go.opentelemetry.io/ebpf-profiler/support"
+	"go.opentelemetry.io/ebpf-profiler/tls"
 	"go.opentelemetry.io/ebpf-profiler/util"
 )
 
@@ -213,16 +219,28 @@ const (
 	// decomposition to guard against cyclic strings causing stack exhaustion.
 	maxStringDepth = 16
 
+	// maxSourceDepth is that of a text that V8 has compiled: it is one piece by then, with an empty half at most.
+	maxSourceDepth = 4
+
+	// maxSourcePerMinute caps how much source text of one process is read in a minute. The files of an app are some
+	// megabytes; a program that makes up large ones for ever would keep the thread that names all stacks busy.
+	maxSourcePerMinute = 64 * 1024 * 1024
+
+	// maxLineEnds caps the line ends that are kept for one process, 4 bytes each.
+	maxLineEnds = 2 * 1024 * 1024
+
+	// externalStringTag is V8's kExternalStringTag: Node.js keeps its own sources and files over 1 MB in such strings.
+	externalStringTag = 2
+
+	// slicedStringTag is V8's kSlicedStringTag: text.slice(1) is a part of the text, not a copy.
+	slicedStringTag = 3
+
 	// lruSourceFileCacheSize is the LRU size for caching source files for an interpreter.
 	// This should reflect the number of hot source files that are seen often in a trace.
 	lruSourceFileCacheSize = 128
 
 	// lruMapTypeCacheSize is the LRU size for caching the Map.InstanceType field.
 	lruMapTypeCacheSize = 32
-
-	// lruFileToDebugIDCacheSize is the LRU size for caching file name to debug ID mappings.
-	// Node.js applications (including dependencies) can typically have a large number of JS files.
-	lruFileToDebugIDCacheSize = 1024 // 128 * 1024 took 8 MiB for every Node.js process
 
 	// The native pointer size in bytes for 64-bit architectures
 	pointerSize = 8
@@ -522,9 +540,13 @@ type v8Data struct {
 	// leaptiering is true if V8 was built with V8_ENABLE_LEAPTIERING.
 	leaptiering bool
 
-	// jsDispatchTableOffset is the offset of js_dispatch_table_ in IsolateGroup.
-	// Only valid if leaptiering = true.
+	// jsDispatchTableOffset is the offset of js_dispatch_table_ in IsolateGroup,
+	// or in Isolate if currentIsolate is set. Only valid if leaptiering = true.
 	jsDispatchTableOffset uint32
+
+	// currentIsolate is the thread's pointer to its Isolate, which has a
+	// JSDispatchTable of its own since V8 14.6 (Node.js 26).
+	currentIsolate *tls.Var
 
 	// defaultIsolateGroupAddr is the address of the
 	// IsolateGroup::default_isolate_group_ pointer variable. eBPF reads the
@@ -549,11 +571,11 @@ type v8Instance struct {
 	addrToSource *freelru.LRU[libpf.Address, *v8Source]
 	addrToType   *freelru.LRU[libpf.Address, uint16]
 
-	// fileToDebugID maps JavaScript file paths to their debug IDs (extracted from //# debugId= comment)
-	fileToDebugID *freelru.LRU[libpf.String, libpf.FileID]
-
-	// pid is the process ID, used to access files via /proc/PID/root/ for containerized processes
-	pid libpf.PID
+	// lineEnds is the number of line ends read since the caches were last emptied
+	lineEnds int
+	// sourceRead is how much source text was read since sourceSince
+	sourceRead  int64
+	sourceSince time.Time
 
 	// mappings is indexed by the RawMapping to its generation
 	mappings map[process.RawMapping]*uint32
@@ -895,36 +917,27 @@ func (i *v8Instance) extractString(ptr libpf.Address, tag uint16, cb func(string
 	}
 
 	switch tag & vms.Fixed.StringRepresentationMask {
-	case vms.Fixed.SeqStringTag:
+	case vms.Fixed.SeqStringTag, externalStringTag, slicedStringTag:
 		length := i.rm.Uint32(ptr + libpf.Address(vms.String.Length))
 		if int64(length) > limit {
 			return 0, fmt.Errorf("string too long (%d)", length)
 		}
-		switch tag & vms.Fixed.StringEncodingMask {
-		case vms.Fixed.OneByteStringTag:
-			bufSz := min(uint32(16*1024), length)
-			buf := make([]byte, bufSz)
-			for offs := uint32(0); offs < length; offs += bufSz {
-				if length-offs < bufSz {
-					buf = buf[0 : length-offs]
-				}
-				err = i.rm.Read(ptr+
-					libpf.Address(vms.SeqOneByteString.Chars)+
-					libpf.Address(offs),
-					buf)
-				if err != nil {
-					return 0, err
-				}
-				if err = cb(pfunsafe.ToString(buf)); err != nil {
-					return 0, err
-				}
-			}
-		case vms.Fixed.TwoByteStringTag:
-			return 0, errors.New("two byte string not supported")
-		default:
-			return 0, fmt.Errorf("unsupported encoding: %#x", tag)
+		chars, unit, err := i.charsOf(ptr, tag, depth)
+		if err != nil {
+			return 0, err
 		}
-		return int64(length), nil
+		buf := make([]byte, unit*min(16*1024, length))
+		for offs := uint32(0); offs < length; offs += uint32(len(buf)) / unit {
+			buf = buf[:min(uint32(len(buf)), unit*(length-offs))]
+			if err = i.rm.Read(chars+libpf.Address(unit*offs), buf); err != nil {
+				return 0, err
+			}
+			if err = cb(toUTF8(buf, unit)); err != nil {
+				return 0, err
+			}
+		}
+		// An empty piece counts too, or halves of halves of nothing are 2^depth reads.
+		return max(1, int64(length)), nil
 	case vms.Fixed.ConsStringTag:
 		n, err := i.extractString(i.rm.Ptr(ptr+libpf.Address(vms.ConsString.First)),
 			0, cb, limit, depth-1)
@@ -945,9 +958,47 @@ func (i *v8Instance) extractString(ptr libpf.Address, tag uint16, cb func(string
 	}
 }
 
-func (i *v8Instance) extractStringPtr(ptr libpf.Address, cb func(string) error) error {
-	_, err := i.extractString(i.rm.Ptr(ptr), 0, cb, maxSourceStringBytes, maxStringDepth)
-	return err
+// charsOf returns the address of the characters of a string that is in one piece, and the size of one, 1 or 2 bytes.
+func (i *v8Instance) charsOf(ptr libpf.Address, tag uint16, depth int) (libpf.Address, uint32, error) {
+	vms := &i.d.vmStructs
+	unit, chars := uint32(1), ptr+libpf.Address(vms.SeqOneByteString.Chars)
+	if tag&vms.Fixed.StringEncodingMask == vms.Fixed.TwoByteStringTag {
+		unit, chars = 2, ptr+libpf.Address(vms.SeqTwoByteString.Chars)
+	}
+	next := ptr + libpf.Address(vms.String.Length) + 4 // the field after the length
+	switch kind := tag & vms.Fixed.StringRepresentationMask; {
+	case kind == vms.Fixed.SeqStringTag:
+		return chars, unit, nil
+	case kind == externalStringTag: // outside V8's heap: the address follows the resource
+		return i.rm.Ptr(next + pointerSize), unit, nil
+	case (kind == slicedStringTag || kind == vms.Fixed.ThinStringTag) && depth > 0:
+		// A slice begins at an offset in another string, which can have been replaced by a copy (thin) since.
+		of, ofTag, err := i.readObjectPtr(next)
+		if err != nil {
+			return 0, 0, err
+		}
+		if chars, unit, err = i.charsOf(of, ofTag, depth-1); err == nil && kind == slicedStringTag {
+			chars += libpf.Address(unit) * libpf.Address(decodeSMI(i.rm.Uint64(next+pointerSize)))
+		}
+		return chars, unit, err
+	}
+	return 0, 0, fmt.Errorf("string of tag %#x is not in one piece", tag)
+}
+
+// toUTF8 converts V8's characters, Latin-1 or UTF-16 (unit: 1 or 2 bytes each). ASCII is not copied.
+func toUTF8(chars []byte, unit uint32) string {
+	if unit == 1 && !slices.ContainsFunc(chars, func(c byte) bool { return c >= utf8.RuneSelf }) {
+		return pfunsafe.ToString(chars)
+	}
+	text := make([]uint16, uint32(len(chars))/unit)
+	for k := range text {
+		if unit == 1 {
+			text[k] = uint16(chars[k])
+		} else {
+			text[k] = npsr.Uint16(chars, uint(2*k))
+		}
+	}
+	return string(utf16.Decode(text))
 }
 
 // getString extracts and caches a small string object from given address.
@@ -994,7 +1045,7 @@ func (i *v8Instance) analyzeScopeInfo(ptr libpf.Address) (name libpf.String,
 		data = ptr + libpf.Address(vms.FixedArray.Data)
 	}
 
-	// The maximum number of 'slots' inspected. Based on assumptions on what
+	// The maximum number of 'slots' inspected before and after the context locals. Based on assumptions on what
 	// data can be in the array before function name and line numbers. The exact
 	// number varies V8 version to version. Counting the actual slot number
 	// would require tracking lot of V8 bitfields that have changed a lot, see:
@@ -1003,7 +1054,8 @@ func (i *v8Instance) analyzeScopeInfo(ptr libpf.Address) (name libpf.String,
 	const numSlots = 16
 	const slotSize = pointerSize
 	slotData := make([]byte, numSlots*slotSize)
-	if err := i.rm.Read(data, slotData); err != nil {
+	// A short ScopeInfo can be the last object before memory that is not mapped: the slots after it stay zero.
+	if n, _ := i.rm.ReadAt(slotData, int64(data)); n == 0 {
 		return libpf.NullString, 0, 0
 	}
 
@@ -1024,19 +1076,37 @@ func (i *v8Instance) analyzeScopeInfo(ptr libpf.Address) (name libpf.String,
 		positionInfoStartIdx := 3
 		positionInfoEndIdx := 4
 
-		startPos = int(npsr.Uint64(slotData, uint(positionInfoStartIdx*slotSize)))
-		endPos = int(npsr.Uint64(slotData, uint(positionInfoEndIdx*slotSize)))
+		startPos = int(decodeSMI(npsr.Uint64(slotData, uint(positionInfoStartIdx*slotSize))))
+		endPos = int(decodeSMI(npsr.Uint64(slotData, uint(positionInfoEndIdx*slotSize))))
 	}
-	// Skip reserved slots and the context locals
+	// Skip reserved slots and the context locals: a name and an info each. A recent module has its number of variables
+	// before them, and 75 or more (since V8 10.0) have their names in one table.
+	slotAt := func(ndx int) uint64 { return npsr.Uint64(slotData, uint(ndx*slotSize)) }
 	ndx := int(vms.ScopeInfoIndex.FirstVars)
-	ndx += 2 * int(decodeSMI(npsr.Uint64(slotData,
-		uint(vms.ScopeInfoIndex.NContextLocals)*slotSize)))
+	if locals := int(decodeSMI(slotAt(int(vms.ScopeInfoIndex.NContextLocals)))); locals > 0 {
+		if isSMI(slotAt(ndx)) {
+			ndx++
+		}
+		if _, tag, _ := i.getObjectAddrAndType(libpf.Address(slotAt(ndx))); tag >= vms.Fixed.FirstNonstringType {
+			ndx += 1 + locals
+		} else {
+			ndx += 2 * locals
+		}
+	}
+	clear(slotData)
+	_, _ = i.rm.ReadAt(slotData, int64(data)+int64(ndx)*slotSize)
 
 	name = libpf.NullString
 	prev := uint64(HeapObjectTag)
-	for ; ndx < numSlots; ndx++ {
-		cur := npsr.Uint64(slotData, uint(ndx*slotSize))
+	for ndx = range numSlots {
+		cur := slotAt(ndx)
 		if name == libpf.NullString && isHeapObject(libpf.Address(cur)) {
+			// A function without a name has the scope outside it here, a module the list of its imports, or this is the
+			// next object, which begins with its map: a string from here on is not this function's name.
+			if _, tag, _ := i.getObjectAddrAndType(libpf.Address(cur)); tag == vms.Type.ScopeInfo ||
+				tag == vms.Type.FixedArray || tag == vms.Type.Map {
+				break
+			}
 			// Just try getting the string ignoring errors and
 			// assume that first valid string is the function name
 			name, _ = i.getString(libpf.Address(cur), 0)
@@ -1050,9 +1120,10 @@ func (i *v8Instance) analyzeScopeInfo(ptr libpf.Address) (name libpf.String,
 			// Assume that two numbers (first one lower than the second)
 			// is the start/end position pair. This also follows after
 			// function name, so break when found.
-			startPos = int(decodeSMI(prev))
-			endPos = int(decodeSMI(cur))
-			if startPos < endPos {
+			// Before them can be 0 and -1: no name, and no slot for it.
+			startPos = int(int32(decodeSMI(prev)))
+			endPos = int(int32(decodeSMI(cur)))
+			if 0 <= startPos && startPos <= endPos {
 				return name, startPos, endPos
 			}
 		}
@@ -1128,27 +1199,39 @@ func (i *v8Instance) getSource(addr libpf.Address) *v8Source {
 	}
 	if src.lineTable == nil {
 		// Try reading the full source to calculate line ends
+		if now := time.Now(); now.Sub(i.sourceSince) >= time.Minute {
+			i.sourceSince, i.sourceRead = now, 0
+		}
 		ends := make([]uint32, 0, 100)
-		prev := byte(0)
-		fragStart := 0
-		err = i.extractStringPtr(addr+libpf.Address(vms.Script.Source),
+		prev := rune(0)
+		pos := 0 // V8 counts in units of UTF-16
+		_, err = i.extractString(i.rm.Ptr(addr+libpf.Address(vms.Script.Source)), 0,
 			func(fragment string) error {
-				for i := 0; i < len(fragment); i++ {
-					ch := fragment[i]
+				if i.sourceRead += int64(len(fragment)); len(ends) > maxLineEnds {
+					return errors.New("too many lines")
+				}
+				for _, ch := range fragment {
 					if ch == '\r' || (ch == '\n' && prev != '\r') {
-						ends = append(ends, uint32(fragStart+i))
+						ends = append(ends, uint32(pos))
 					}
 					prev = ch
+					pos += utf16.RuneLen(ch)
 				}
-				fragStart += len(fragment)
 				return nil
-			})
+			}, min(maxSourceStringBytes, maxSourcePerMinute-i.sourceRead), maxSourceDepth)
 		log.Debugf("Reading Source: %d lines: %v", len(ends), err)
-		if err == nil && len(ends) > 0 {
-			src.lineTable = ends
+		if err == nil {
+			src.lineTable = append(ends, uint32(pos)) // the last line may have no line end
 		}
 	}
 
+	if i.lineEnds += len(src.lineTable); i.lineEnds > maxLineEnds {
+		// The functions keep their source, and the code its functions: all are read again when they are needed.
+		i.addrToSource.Purge()
+		i.addrToSFI.Purge()
+		i.addrToCode.Purge()
+		i.lineEnds = len(src.lineTable)
+	}
 	i.addrToSource.Add(addr, src)
 	return src
 }
@@ -1179,7 +1262,7 @@ func (i *v8Instance) getSFI(taggedPtr libpf.Address) (*v8SFI, error) {
 	case nosType == vms.Type.ScopeInfo:
 		sfi.funcName, sfi.funcStartPos, sfi.funcEndPos = i.analyzeScopeInfo(nosAddr)
 	case nosType < vms.Fixed.FirstNonstringType:
-		sfi.funcName, err = i.getString(nosAddr, nosType)
+		sfi.funcName, err = i.getString(nosAddr|HeapObjectTag, 0) // the type of a name in UTF-16 is 0, "not known" there
 	}
 	if err != nil {
 		sfi.funcName = libpf.Intern(fmt.Sprintf("<%s>", err))
@@ -1461,11 +1544,16 @@ func (pos sourcePosition) scriptOffset() int32 {
 
 // decodePosition walks the given position table to find the value matching 'delta'.
 // This maps a byte/native code 'delta' to a source code position (byte offset).
-func decodePosition(table []byte, delta uint64) sourcePosition {
+func (d *v8Data) decodePosition(table []byte, delta uint64) sourcePosition {
 	// Logically the position table consists of lines with number pairs:
 	// (code position, source position) and is sorted monotonically by the
-	// code position. The actual stored zigzag value for both entries the
-	// delta from previous entry.
+	// code position. Both are stored as the delta from the previous entry, the
+	// source position's as a zigzag value. Below the code position's are flags:
+	// is_statement and, since V8 13.7, is_breakable.
+	flags := 1
+	if d.version >= v8Ver(13, 7, 0) {
+		flags = 2
+	}
 
 	r := bytes.NewReader(table)
 	//nolint:lll
@@ -1475,18 +1563,14 @@ func decodePosition(table []byte, delta uint64) sourcePosition {
 	codePos := int64(-1)
 	sourcePos := int64(0)
 	for {
-		codeDelta, err := decodeVLQ(r)
+		codeDelta, err := decodeUVLQ(r)
 		if err != nil {
 			if err == io.EOF {
 				return sourcePosition(sourcePos)
 			}
 			return 1
 		}
-		if codeDelta >= 0 {
-			codePos += codeDelta
-		} else {
-			codePos -= codeDelta + 1
-		}
+		codePos += int64(codeDelta >> flags)
 
 		// Stop when we find a code position greater than the one we are looking for
 		if codePos > int64(delta) {
@@ -1543,31 +1627,16 @@ func (i *v8Instance) appendFrame(frames *libpf.Frames, sfi *v8SFI, lineNo libpf.
 		funcOffset = uint32(lineNo - sfi.funcStartLine)
 	}
 
-	fileName := sfi.source.fileName
-	fileID := i.extractDebugID(fileName)
-
-	frame := libpf.Frame{
+	// prioby: no debug ID from the end of the file (parca reads one for source maps): nothing here uses it, and
+	// the file's name is the app's own text, which can also name a pipe
+	frames.Append(&libpf.Frame{
 		Type:           libpf.V8Frame,
 		FunctionName:   sfi.funcName,
-		SourceFile:     fileName,
+		SourceFile:     sfi.source.fileName,
 		SourceLine:     lineNo,
 		SourceColumn:   column,
 		FunctionOffset: funcOffset,
-		FileID:         fileID,
-	}
-
-	// If a debug ID was found, create a mapping so the build ID gets reported
-	if fileID != (libpf.FileID{}) {
-		frame.Mapping = libpf.NewFrameMapping(libpf.FrameMappingData{
-			File: libpf.NewFrameMappingFile(libpf.FrameMappingFileData{
-				FileID:     fileID,
-				FileName:   fileName,
-				GnuBuildID: fileID.ToUUIDString(),
-			}),
-		})
-	}
-
-	frames.Append(&frame)
+	})
 }
 
 var externalFunctionTag = libpf.Intern("<external-file>")
@@ -1590,7 +1659,7 @@ func (i *v8Instance) generateNativeFrame(sourcePos sourcePosition, sfi *v8SFI,
 
 // appendBytecodeFrame symbolizes and records to a trace a Bytecode based frame.
 func (i *v8Instance) appendBytecodeFrame(sfi *v8SFI, delta uint64, frames *libpf.Frames) {
-	sourcePos := decodePosition(sfi.bytecodePositionTable, delta)
+	sourcePos := i.d.decodePosition(sfi.bytecodePositionTable, delta)
 	lineNo, column := sfi.scriptOffsetToLine(sourcePos)
 	i.appendFrame(frames, sfi, lineNo, column)
 }
@@ -1739,7 +1808,7 @@ func (i *v8Instance) symbolizeCode(code *v8Code, delta uint64, returnAddress boo
 	// fully skip inlining handling as it may expand this frame to multiple ones.
 	sourcePos, deltaSeen := code.codeDeltaToPosition[uint32(delta)]
 	if !deltaSeen {
-		sourcePos = decodePosition(code.codePositionTable, delta)
+		sourcePos = i.d.decodePosition(code.codePositionTable, delta)
 		code.codeDeltaToPosition[uint32(delta)] = sourcePos
 	}
 
@@ -1880,6 +1949,16 @@ func (d *v8Data) Attach(ebpf interpreter.EbpfHandler, pid libpf.PID, bias libpf.
 		data.Leaptiering = 1
 		data.Default_isolate_group_addr = uint64(d.defaultIsolateGroupAddr + bias)
 		data.Js_dispatch_table_offset = d.jsDispatchTableOffset
+		if d.currentIsolate != nil {
+			var err error
+			data.Isolate, _, err = d.currentIsolate.Locate(rm, bias)
+			if err != nil || !data.Isolate.Valid {
+				// shortcut: a libnode.so whose variable is found through the libc's DTV has names without lines, until
+				// a distribution ships one with V8's symbols (Ruby's UpdateLibcInfo shows how to read it then)
+				log.Debugf("V8: the thread's isolate is not in static TLS: %v", err)
+				data.Leaptiering = 0
+			}
+		}
 	}
 	if err := ebpf.UpdateProcData(libpf.V8, pid, unsafe.Pointer(&data)); err != nil {
 		return nil, err
@@ -1910,24 +1989,17 @@ func (d *v8Data) Attach(ebpf interpreter.EbpfHandler, pid libpf.PID, bias libpf.
 	if err != nil {
 		return nil, err
 	}
-	fileToDebugID, err := freelru.New[libpf.String, libpf.FileID](lruFileToDebugIDCacheSize,
-		libpf.StringHashCRC32)
-	if err != nil {
-		return nil, err
-	}
 
 	return &v8Instance{
-		d:             d,
-		rm:            rm,
-		mappings:      make(map[process.RawMapping]*uint32),
-		prefixes:      make(map[lpm.Prefix]*uint32),
-		addrToString:  addrToString,
-		addrToCode:    addrToCode,
-		addrToSFI:     addrToSFI,
-		addrToSource:  addrToSource,
-		addrToType:    addrToType,
-		fileToDebugID: fileToDebugID,
-		pid:           pid,
+		d:            d,
+		rm:           rm,
+		mappings:     make(map[process.RawMapping]*uint32),
+		prefixes:     make(map[lpm.Prefix]*uint32),
+		addrToString: addrToString,
+		addrToCode:   addrToCode,
+		addrToSFI:    addrToSFI,
+		addrToSource: addrToSource,
+		addrToType:   addrToType,
 	}, nil
 }
 
@@ -2266,15 +2338,32 @@ func (d *v8Data) readIntrospectionData(ef *pfelf.File) error {
 	return nil
 }
 
+// minSnapshotSize is less than V8's snapshot code takes, and more than any other gap between stack deltas.
+const minSnapshotSize = 512 * 1024
+
+// soleLargeGap returns the one gap between blocks that is large enough for the snapshot code.
+// prioby: a stripped Node.js, such as Alpine's own package, has no symbol that tells where it is.
+func soleLargeGap(blocks []*sdtypes.BasicBlock) (gap util.Range) {
+	for i := 1; i < len(blocks); i++ {
+		if start, end := blocks[i-1].End, blocks[i].Start; end > start+minSnapshotSize {
+			if gap.End != 0 {
+				return util.Range{}
+			}
+			gap = util.Range{Start: start, End: end}
+		}
+	}
+	return gap
+}
+
 func locateSnapshotArea(info *interpreter.LoaderInfo, syms relevantSymbols) util.Range {
+	intervals := info.Intervals()
 	sym := syms.DefaultSnapshotBlob
 	if sym == nil {
-		return util.Range{}
+		return soleLargeGap(intervals.Blocks)
 	}
 
 	// If there is a big stack delta soon after v8::internal::Snapshot::DefaultSnapshotBlob()
 	// assume it is the V8 snapshot data.
-	intervals := info.Intervals()
 	addr := uint64(sym.Address)
 	ndx := intervals.FindIndex(addr) + 1
 	if ndx == 0 {
@@ -2284,7 +2373,7 @@ func locateSnapshotArea(info *interpreter.LoaderInfo, syms relevantSymbols) util
 	for prevEnd := addr; ndx < len(intervals.Blocks) && prevEnd-addr < 1024; ndx++ {
 		// Check that there is a large gap.
 		bb := intervals.Blocks[ndx]
-		if bb.Start-prevEnd > 512*1024 {
+		if bb.Start-prevEnd > minSnapshotSize {
 			log.Debugf("located snapshot area: %#x - %#x", prevEnd, bb.Start)
 			return util.Range{
 				Start: prevEnd,
@@ -2302,10 +2391,12 @@ type relevantSymbols struct {
 
 	JSDispatchTableAddress *libpf.Symbol `sym:"_ZN2v88internal17ExternalReference25js_dispatch_table_addressEv"`
 	DefaultIsolateGroup    *libpf.Symbol `sym:"_ZN2v88internal12IsolateGroup22default_isolate_group_E"`
+	// Since V8 14.6, instead of these two: the table is in the thread's isolate.
+	JSDispatchTableOfIsolate *libpf.Symbol `sym:"_ZN2v88internal17ExternalReference25js_dispatch_table_addressEPNS0_7IsolateE"`
+	CurrentIsolate           *libpf.Symbol `sym:"_ZN2v88internal18g_current_isolate_E"`
 
-	// parca: used for Node.js custom labels (see loadNodeClData).
-	NodeVersion    *libpf.Symbol `sym:"_ZZ21napi_get_node_versionE7version"`
-	CurrentIsolate *libpf.Symbol `sym:"_ZN2v88internal18g_current_isolate_E"`
+	// parca: used for Node.js custom labels, with CurrentIsolate (see loadNodeClData).
+	NodeVersion *libpf.Symbol `sym:"_ZZ21napi_get_node_versionE7version"`
 }
 
 // scan gets the symbols needed for Node unwinding
@@ -2471,15 +2562,9 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 	d := &v8Data{
 		version:       version,
 		snapshotRange: locateSnapshotArea(info, syms),
-		leaptiering:   syms.JSDispatchTableAddress != nil,
 	}
-	if d.leaptiering {
-		offset, err := findJsDispatchTableOffset(ef, syms)
-		if err != nil {
-			log.Warnf("leaptiering on, but failed to find js_dispatch_table_ offset: %v. Proceeding as though leaptiering were off; line numbers will likely be wrong.", err)
-			d.leaptiering = false
-		}
-		d.jsDispatchTableOffset = uint32(offset)
+	if err := d.findJsDispatchTable(ef, syms); err != nil && version >= v8Ver(13, 6, 0) {
+		log.Warnf("%v of Node.js in %s has no table of its functions' machine code that we can read (%v): lines are those of the functions' declarations, and one that V8 has built into another has no time of its own", d, info.FileName(), err)
 	}
 	if syms.DefaultIsolateGroup != nil {
 		d.defaultIsolateGroupAddr = libpf.Address(syms.DefaultIsolateGroup.Address)
@@ -2508,7 +2593,7 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 	}
 
 	if err = d.loadNodeClData(ef, syms); err != nil {
-		log.Warnf("Failed to load extra data for Node.js custom labels handling: %v", err)
+		log.Debugf("Failed to load extra data for Node.js custom labels handling: %v", err)
 	}
 
 	// load introspection data

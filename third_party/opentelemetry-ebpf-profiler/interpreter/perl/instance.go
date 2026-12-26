@@ -52,6 +52,8 @@ type perlInstance struct {
 
 	// procInfoInserted tracks whether we've already inserted process info into BPF maps.
 	procInfoInserted bool
+
+	tsdInfo libc.TSDInfo // prioby: for ThreadSlot
 }
 
 // perlCOP contains information about Perl Control OPS structure
@@ -128,6 +130,7 @@ func (i *perlInstance) UpdateLibcInfo(ebpf interpreter.EbpfHandler, pid libpf.PI
 	}
 
 	i.procInfoInserted = true
+	i.tsdInfo = libcInfo.TSDInfo
 	return nil
 }
 
@@ -222,8 +225,9 @@ func (i *perlInstance) getHEK(addr libpf.Address) (libpf.String, error) {
 	// attempt to avoid second system call to read the target string.
 	// 128 is chosen arbitrarily as "hopefully good enough"; this value can
 	// be increased if it turns out to be necessary.
+	// A short key can be the last thing before memory that is not mapped: the bytes after it stay zero.
 	const hekInitialRead = 128
-	if err := i.rm.Read(addr, buf[:hekInitialRead]); err != nil {
+	if n, err := i.rm.ReadAt(buf[:hekInitialRead], int64(addr)); n == 0 {
 		return libpf.NullString, err
 	}
 	hekLen := npsr.Uint32(buf[:], vms.hek.hek_len)
@@ -236,7 +240,7 @@ func (i *perlInstance) getHEK(addr libpf.Address) (libpf.String, error) {
 		if hekSize > hekLenLimit {
 			return libpf.NullString, fmt.Errorf("hek too large (%d)", hekLen)
 		}
-		if err := i.rm.Read(addr+hekInitialRead, buf[hekInitialRead:]); err != nil {
+		if err := i.rm.Read(addr+hekInitialRead, buf[hekInitialRead:hekSize]); err != nil {
 			return libpf.NullString, err
 		}
 	}
@@ -318,17 +322,21 @@ func (i *perlInstance) getGV(gvAddr libpf.Address, nameOnly bool) (libpf.String,
 	}
 
 	vms := &i.d.vmStructs
+	namehek, stash := vms.xpvgv.xivu_namehek, vms.xpvgv.xgv_stash
+	if gvAddr&1 != 0 { // prioby: a CV with a name and no GV (see resolve_cv_egv), such as a script's own subs
+		namehek, stash = vms.xpvcv.xcv_gv, vms.xpvcv.xcv_stash
+	}
 
 	// Follow the GV's "body" pointer to get the function name
-	xpvgvAddr := i.rm.Ptr(gvAddr + libpf.Address(vms.sv.sv_any))
-	hekAddr := i.rm.Ptr(xpvgvAddr + libpf.Address(vms.xpvgv.xivu_namehek))
+	xpvgvAddr := i.rm.Ptr(gvAddr&^1 + libpf.Address(vms.sv.sv_any))
+	hekAddr := i.rm.Ptr(xpvgvAddr + libpf.Address(namehek))
 	value, err := i.getHEK(hekAddr)
 	if err != nil {
 		return libpf.NullString, err
 	}
 
 	if !nameOnly && value != libpf.NullString {
-		stashAddr := i.rm.Ptr(xpvgvAddr + libpf.Address(vms.xpvgv.xgv_stash))
+		stashAddr := i.rm.Ptr(xpvgvAddr + libpf.Address(stash))
 		packageName, err := i.getHVName(stashAddr)
 		if err != nil {
 			return libpf.NullString, err

@@ -22,6 +22,8 @@ const (
 	luaPushCClosureSym      libpf.SymbolName = "lua_pushcclosure"
 	luaopenJitSym           libpf.SymbolName = "luaopen_jit"
 	luaCloseSym             libpf.SymbolName = "lua_close"
+
+	maxSymSize = 1 << 20 // of one function
 )
 
 func scanSymbols(ef *pfelf.File) map[libpf.SymbolName]libpf.Symbol {
@@ -394,6 +396,9 @@ func (o *offsetData) findTraceInfoFromLuaOpen() (*libpf.Symbol, error) {
 }
 
 func (o *offsetData) readSym(sym libpf.Symbol) ([]byte, error) {
+	if sym.Size > maxSymSize {
+		return nil, fmt.Errorf("symbol %s has %d bytes", sym.Name, sym.Size)
+	}
 	b := make([]byte, sym.Size)
 	n, err := o.f.ReadAt(b, int64(sym.Address))
 	if err != nil {
@@ -410,6 +415,9 @@ func (o *offsetData) readSymByName(name libpf.SymbolName) ([]byte, int64, error)
 	sym, ok := o.foundSymbols[name]
 	if !ok {
 		return nil, 0, libpf.ErrSymbolNotFound
+	}
+	if sym.Size > maxSymSize {
+		return nil, 0, fmt.Errorf("symbol %s has %d bytes", name, sym.Size)
 	}
 	b := make([]byte, sym.Size)
 	_, err := o.f.ReadAt(b, int64(sym.Address))

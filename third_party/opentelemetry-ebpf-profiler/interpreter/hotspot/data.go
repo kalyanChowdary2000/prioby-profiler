@@ -728,7 +728,7 @@ func newHotspotData(filename string, ef *pfelf.File) (interpreter.Data, error) {
 		d.jvmciStructPtrs.base = ptr
 		d.jvmciStructPtrs.skipBaseDref = true
 	} else {
-		log.Warnf("%s: unable to read JVMCI VM structs: %v", filename, err)
+		log.Debugf("%s: unable to read JVMCI VM structs: %v", filename, err) // prioby: a warning upstream, for each JVM
 	}
 
 	return d, nil

@@ -234,5 +234,8 @@ typedef enum ErrorCode {
   ERR_GO_ASMCGOCALL_UNWIND_FAILURE = 9001,
 
   // Go: failed to read g and runtime.m prefix
-  ERR_GO_RUNTIME_LOAD_FAILURE = 9002
+  ERR_GO_RUNTIME_LOAD_FAILURE = 9002,
+
+  // Perl: Unable to read the thread's interpreter from TSD
+  ERR_PERL_READ_STATE_ADDR = 10000
 } ErrorCode;

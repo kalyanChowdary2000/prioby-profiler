@@ -431,5 +431,10 @@
     "id": 9002,
     "name": "go_runtime_load_failure",
     "description": "Go: failed to read g and runtime.m prefix"
+  },
+  {
+    "id": 10000,
+    "name": "perl_read_state_addr",
+    "description": "Perl: Unable to read the thread's interpreter from TSD"
   }
 ]

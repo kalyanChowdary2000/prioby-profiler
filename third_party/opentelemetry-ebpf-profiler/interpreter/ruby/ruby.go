@@ -4,12 +4,14 @@
 package ruby // import "go.opentelemetry.io/ebpf-profiler/interpreter/ruby"
 
 import (
+	"debug/elf"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"math/bits"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +22,9 @@ import (
 
 	"github.com/elastic/go-freelru"
 
+	"golang.org/x/arch/x86/x86asm"
+
+	"go.opentelemetry.io/ebpf-profiler/asm/amd"
 	"go.opentelemetry.io/ebpf-profiler/interpreter"
 	"go.opentelemetry.io/ebpf-profiler/libc"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
@@ -306,12 +311,14 @@ func (r *rubyData) Attach(ebpf interpreter.EbpfHandler, pid libpf.PID, bias libp
 ) (interpreter.Instance, error) {
 	var tlsEC support.TLSVarInfo
 	var pendingEC *tls.VarLocation
+	noEC := false
 	// Leaving these unset falls back to the ractor and global branches, which
 	// still yield frames, unlike a failed attach.
 	if r.tlsEC != nil {
 		var err error
 		if tlsEC, pendingEC, err = r.tlsEC.Locate(rm, bias); err != nil {
 			log.Debugf("Ruby PID %d: ruby_current_ec not located: %v", pid, err)
+			noEC = true
 		}
 	}
 
@@ -362,6 +369,8 @@ func (r *rubyData) Attach(ebpf interpreter.EbpfHandler, pid libpf.PID, bias libp
 		rm:                rm,
 		procInfo:          &cdata,
 		pendingEC:         pendingEC,
+		noEC:              noEC,
+		bias:              bias,
 		globalSymbolsAddr: r.globalSymbolsAddr + bias,
 		addrToString:      addrToString,
 		prefixes:          make(map[lpm.Prefix]uint32),
@@ -405,6 +414,11 @@ type rubyInstance struct {
 	// pendingEC is the location of ruby_current_ec while it is waiting for the
 	// DTV layout, nil once described or when there is nothing to wait for.
 	pendingEC *tls.VarLocation
+
+	// prioby: ruby_current_ec was not located: the dynamic loader had not reached libruby yet. Looked for again (locateEC).
+	noEC     bool
+	bias     libpf.Address
+	libcInfo libc.LibcInfo
 
 	// Ruby symbolization metrics
 	successCount atomic.Uint64
@@ -461,6 +475,7 @@ func (r *rubyInstance) UsesAnonymousMappings() bool {
 // layout the C library defines.
 func (r *rubyInstance) UpdateLibcInfo(ebpf interpreter.EbpfHandler, pid libpf.PID,
 	libcInfo libc.LibcInfo) error {
+	r.libcInfo = libcInfo
 	if r.pendingEC == nil {
 		return nil
 	}
@@ -631,6 +646,9 @@ func immBlockRankGet(v uint64, i uint32) uint32 {
 	return uint32(tmp) & 0x7f
 }
 
+// maxInsnInfo is more line table entries than one method has.
+const maxInsnInfo = 1 << 20
+
 // getObsoleteRubyLineNo implements a binary search algorithm to get the line number for a position.
 //
 // Implementation according to Ruby:
@@ -640,6 +658,9 @@ func (r *rubyInstance) getObsoleteRubyLineNo(iseqBody libpf.Address,
 ) (uint32, error) {
 	vms := &r.r.vmStructs
 	sizeOfEntry := uint32(vms.iseq_insn_info_entry.size_of_iseq_insn_info_entry)
+	if size > maxInsnInfo {
+		return 0, fmt.Errorf("line table of %d entries", size)
+	}
 
 	ptr := r.rm.Ptr(iseqBody + libpf.Address(vms.iseq_constant_body.insn_info_body))
 	syncPoolData := r.memPool.Get().(*[]byte)
@@ -1319,9 +1340,29 @@ func findJITRegion(mappings []process.RawMapping) (uint64, uint64, bool) {
 	return 0, 0, false
 }
 
+// locateEC: prioby: without ruby_current_ec a wait of one thread shows the methods of the thread that ran last.
+func (r *rubyInstance) locateEC(ebpf interpreter.EbpfHandler, pid libpf.PID) error {
+	if !r.noEC {
+		return nil
+	}
+	info, pending, err := r.r.tlsEC.Locate(r.rm, r.bias)
+	if err != nil {
+		log.Debugf("Ruby PID %d: ruby_current_ec not located: %v", pid, err)
+		return nil
+	}
+	r.noEC, r.pendingEC, r.procInfo.Tls_ec = false, pending, info
+	if pending != nil {
+		return r.UpdateLibcInfo(ebpf, pid, r.libcInfo)
+	}
+	return ebpf.UpdateProcData(libpf.Ruby, pid, unsafe.Pointer(r.procInfo))
+}
+
 func (r *rubyInstance) SynchronizeMappings(ebpf interpreter.EbpfHandler,
 	_ reporter.ExecutableReporter, pr process.Process, mappings []process.RawMapping) error {
 	pid := pr.PID()
+	if err := r.locateEC(ebpf, pid); err != nil {
+		return err
+	}
 	r.mappingGeneration++
 
 	log.Debugf("Synchronizing ruby mappings")
@@ -1440,6 +1481,49 @@ func determineRubyVersion(ef *pfelf.File) (uint32, error) {
 	return rubyVersion(uint32(major), uint32(minor), uint32(release)), nil
 }
 
+// gcObjspaceOffset returns where rb_vm_t has its pointer to the objspace: rb_during_gc, whose code this is, returns
+// GET_VM()->gc.objspace->flags.during_gc. It is the first load at a large offset from a pointer; the ones before it, from
+// an address in the library, get that pointer. 0: not found.
+func gcObjspaceOffset(machine elf.Machine, code []byte) uint16 {
+	plausible := func(offset int64) bool { return offset >= 512 && offset < 4096 }
+	switch machine {
+	case elf.EM_AARCH64:
+		page := uint32(32) // the register with an address in the library
+		for ; len(code) >= 4; code = code[4:] {
+			w := binary.LittleEndian.Uint32(code)
+			to, from := w&31, w>>5&31
+			switch {
+			case w&0x9f000000 == 0x90000000: // adrp to, ...
+				page = to
+			case w&0xffc00000 == 0xf9400000: // ldr to, [from, #offset]
+				if offset := int64(w>>10&0xfff) * 8; from != page && plausible(offset) {
+					return uint16(offset)
+				}
+				if to == page {
+					page = 32
+				}
+			}
+		}
+	case elf.EM_X86_64:
+		for len(code) > 0 {
+			if ok, size := amd.DecodeSkippable(code); ok {
+				code = code[size:]
+				continue
+			}
+			inst, err := x86asm.Decode(code, 64)
+			if err != nil {
+				return 0
+			}
+			if from, ok := inst.Args[1].(x86asm.Mem); ok && inst.Op == x86asm.MOV && inst.MemBytes == 8 &&
+				from.Base != x86asm.RIP && plausible(from.Disp) {
+				return uint16(from.Disp)
+			}
+			code = code[inst.Len:]
+		}
+	}
+	return 0
+}
+
 func GetLoader(cfg Config) interpreter.Loader {
 	return interpreter.NewLoader(
 		func(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpreter.Data, error) {
@@ -1463,6 +1547,9 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo,
 		return nil, err
 	}
 
+	if needed, _ := ef.DynString(elf.DT_NEEDED); isBinRuby && slices.ContainsFunc(needed, func(lib string) bool { return strings.HasPrefix(lib, "libruby") }) {
+		return nil, nil // prioby: the interpreter is in that library. Upstream warns that it cannot load this file.
+	}
 	version, err := determineRubyVersion(ef)
 	if err != nil {
 		return nil, err
@@ -1651,60 +1738,22 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo,
 
 	vms.thread_struct.vm = 32
 
-	// objspace address varies a lot by ruby version since it is deep in the vm struct.
-	// Here only specific versions are supported for ruby 3.1.0+, as versions older
-	// than this fail to compile with modern toolchains making it difficult to
-	// verify their offsets.
-	rid.hasObjspace = false
+	// prioby: read from the library, no longer a table by version: 3.1.7 and 3.2.11 differ from 3.1.0 and 3.2.0, and a
+	// build for musl (Alpine) from one for glibc on arm64, whose locks are larger. With a wrong offset the read fails, and
+	// every Ruby frame is lost with it. Without the offset only "(garbage collection)" is missing.
+	if version >= rubyVersion(3, 1, 0) {
+		if _, code, err := ef.SymbolData("rb_during_gc", 128); err == nil {
+			vms.vm_struct.gc_objspace = gcObjspaceOffset(ef.Machine, code)
+		}
+		rid.hasObjspace = vms.vm_struct.gc_objspace != 0
+	}
 	switch {
-	case version < rubyVersion(3, 1, 0):
-	case version < rubyVersion(3, 2, 0):
-		rid.hasObjspace = true
-		if runtime.GOARCH == "amd64" {
-			vms.vm_struct.gc_objspace = 1104
-		} else {
-			vms.vm_struct.gc_objspace = 1128
-		}
-		vms.objspace.flags = 16
-	case version < rubyVersion(3, 3, 0):
-		rid.hasObjspace = true
-		if runtime.GOARCH == "amd64" {
-			vms.vm_struct.gc_objspace = 1128
-		} else {
-			vms.vm_struct.gc_objspace = 1152
-		}
-		vms.objspace.flags = 16
 	case version < rubyVersion(3, 4, 0):
-		rid.hasObjspace = true
-		if runtime.GOARCH == "amd64" {
-			vms.vm_struct.gc_objspace = 1304
-		} else {
-			vms.vm_struct.gc_objspace = 1328 // prioby: was 1320; measured 1328 on Ruby 3.3.0-3.3.14 arm64 (docs/NOTES.md "Ruby track")
-		}
 		vms.objspace.flags = 16
-	case version >= rubyVersion(4, 0, 0) && version < rubyVersion(4, 1, 0):
-		rid.hasObjspace = true
-		if runtime.GOARCH == "amd64" {
-			vms.vm_struct.gc_objspace = 1248
-		} else {
-			vms.vm_struct.gc_objspace = 1272
-		}
-		if version >= rubyVersion(4, 0, 6) {
-			// Ruby 4.0.6 inserted rb_vm_t.master_box before root_box,
-			// shifting the gc.objspace field by one pointer.
-			// https://github.com/ruby/ruby/blob/v4.0.6/vm_core.h
-			// https://github.com/ruby/ruby/commit/99aac00fa13c03f71d3a4d89686e447f2950df68
-			vms.vm_struct.gc_objspace += 8
-		}
-		vms.objspace.flags = 28
-	default:
-		rid.hasObjspace = true
+	case version < rubyVersion(4, 0, 0):
 		vms.objspace.flags = 20
-		if runtime.GOARCH == "amd64" {
-			vms.vm_struct.gc_objspace = 1296
-		} else {
-			vms.vm_struct.gc_objspace = 1320
-		}
+	default:
+		vms.objspace.flags = 28
 	}
 
 	vms.objspace.size_of_flags = 4

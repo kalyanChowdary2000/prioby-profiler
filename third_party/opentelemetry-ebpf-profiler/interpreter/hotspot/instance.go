@@ -197,8 +197,9 @@ func (d *hotspotInstance) getSymbol(addr libpf.Address) libpf.String {
 	// Read the symbol length and readahead bytes in attempt to avoid second
 	// system call to read the target string. 128 is chosen arbitrarily as "hopefully
 	// good enough"; this value can be increased if it turns out to be necessary.
+	// A short symbol can be the last thing before memory that is not mapped: the bytes after it stay zero.
 	var buf [128]byte
-	if d.rm.Read(addr, buf[:]) != nil {
+	if n, _ := d.rm.ReadAt(buf[:], int64(addr)); n == 0 {
 		return libpf.NullString
 	}
 	symLen := npsr.Uint16(buf[:], vms.Symbol.Length)

@@ -109,11 +109,12 @@ func (rm RemoteMemory) Uint64(addr libpf.Address) uint64 {
 	return v
 }
 
-// String reads a zero terminated string from remote memory
+// String reads a zero terminated string from remote memory. The string can be the last thing before memory that is
+// not mapped, so a read that comes back short is not an error.
 func (rm RemoteMemory) String(addr libpf.Address) string {
 	buf := make([]byte, 1024)
-	n, err := rm.ReadAt(buf, int64(addr))
-	if n == 0 || (err != nil && err != io.EOF) {
+	n, _ := rm.ReadAt(buf, int64(addr))
+	if n == 0 {
 		return ""
 	}
 	buf = buf[:n]
@@ -127,8 +128,8 @@ func (rm RemoteMemory) String(addr libpf.Address) string {
 
 	bigBuf := make([]byte, 4096)
 	copy(bigBuf, buf)
-	n, err = rm.ReadAt(bigBuf[len(buf):], int64(addr)+int64(len(buf)))
-	if n == 0 || (err != nil && err != io.EOF) {
+	n, _ = rm.ReadAt(bigBuf[len(buf):], int64(addr)+int64(len(buf)))
+	if n == 0 {
 		return ""
 	}
 	bigBuf = bigBuf[:len(buf)+n]

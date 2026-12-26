@@ -21,6 +21,7 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 	"go.opentelemetry.io/ebpf-profiler/remotememory"
 	"go.opentelemetry.io/ebpf-profiler/support"
+	"go.opentelemetry.io/ebpf-profiler/tls"
 )
 
 const (
@@ -52,8 +53,12 @@ type phpData struct {
 	version uint32
 
 	// egAddr is the `executor_globals` symbol value which is needed by the eBPF
-	// program to build php backtraces.
+	// program to build php backtraces; `executor_globals_offset` if tsrmCache is set.
 	egAddr libpf.Address
+
+	// prioby: ZTS (thread-safe) builds, such as Docker's official images of PHP 8.6, have the globals
+	// once per thread. tsrmCache is a thread's own pointer to its block of them, nil in other builds.
+	tsrmCache *tls.Var
 
 	// rtAddr is the `return address` for the JIT code (in Hybrid mode).
 	// This is described in more detail in the PHP unwinding doc,
@@ -111,7 +116,7 @@ func (d *phpData) Attach(ebpf interpreter.EbpfHandler, pid libpf.PID, bias libpf
 	}
 
 	vms := &d.vmStructs
-	data := support.PHPProcInfo{
+	data := &support.PHPProcInfo{
 		Current_execute_data: uint64(d.egAddr+bias) +
 			uint64(vms.zend_executor_globals.current_execute_data),
 		Jit_return_address:                  uint64(d.rtAddr + bias),
@@ -122,14 +127,22 @@ func (d *phpData) Attach(ebpf interpreter.EbpfHandler, pid libpf.PID, bias libpf
 		Zend_function_type:                  vms.zend_function.common_type,
 		Zend_op_lineno:                      vms.zend_op.lineno,
 	}
-	if err := ebpf.UpdateProcData(libpf.PHP, pid, unsafe.Pointer(&data)); err != nil {
-		return nil, err
-	}
-
 	instance := &phpInstance{
 		d:              d,
 		rm:             rm,
+		bias:           bias,
 		addrToFunction: addrToFunction,
+	}
+	if d.tsrmCache != nil {
+		data.Current_execute_data = uint64(d.egAddr + bias)
+		data.Zts_current_execute_data = uint16(vms.zend_executor_globals.current_execute_data)
+		instance.ztsData = data
+		err = instance.locateGlobals(ebpf, pid)
+	} else {
+		err = ebpf.UpdateProcData(libpf.PHP, pid, unsafe.Pointer(data))
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	// If we failed to find the return address we need to increment
@@ -274,9 +287,9 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 		return nil, err
 	}
 
-	// Only tested on PHP7.3-PHP8.5. Other similar versions probably only require
+	// Only tested on PHP7.3-PHP8.6. Other similar versions probably only require
 	// tweaking the offsets.
-	minVer, maxVer := phpVersion(7, 3, 0), phpVersion(8, 6, 0)
+	minVer, maxVer := phpVersion(7, 3, 0), phpVersion(8, 7, 0)
 	if version < minVer || version >= maxVer {
 		return nil, fmt.Errorf("PHP version %d.%d.%d (need >= %d.%d and < %d.%d)",
 			(version>>16)&0xff, (version>>8)&0xff, version&0xff,
@@ -284,7 +297,15 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 			(maxVer>>16)&0xff, (maxVer>>8)&0xff)
 	}
 
+	var tsrmCache *tls.Var
 	egAddr, err := ef.LookupSymbolAddress("executor_globals")
+	if err != nil {
+		if egAddr, err = ef.LookupSymbolAddress("executor_globals_offset"); err == nil {
+			var v tls.Var
+			v, err = tls.ResolveAccessor(ef, "zend_is_executing") // `return EG(current_execute_data) != 0`
+			tsrmCache = &v
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("PHP %x: executor_globals not found: %v", version, err)
 	}
@@ -319,9 +340,10 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 		}
 	}
 	pid := &phpData{
-		version: version,
-		egAddr:  libpf.Address(egAddr),
-		rtAddr:  libpf.Address(rtAddr),
+		version:   version,
+		egAddr:    libpf.Address(egAddr),
+		tsrmCache: tsrmCache,
+		rtAddr:    libpf.Address(rtAddr),
 	}
 
 	// PHP does not provide introspection data, hard code the struct field

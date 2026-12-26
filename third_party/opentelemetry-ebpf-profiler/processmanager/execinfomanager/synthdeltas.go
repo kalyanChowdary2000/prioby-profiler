@@ -44,7 +44,7 @@ func createVDSOSyntheticRecordArm64(ef *pfelf.File) *sdtypes.IntervalData {
 	intervals := &sdtypes.IntervalData{}
 	firstAddress := ^uint64(0)
 	_ = ef.VisitDynamicSymbols(func(sym libpf.Symbol) bool {
-		if sym.Address == 0 || sym.Size == 0 {
+		if sym.Address == 0 || sym.Size == 0 || sym.Size > 1<<20 {
 			return true
 		}
 		firstAddress = min(firstAddress, uint64(sym.Address))

@@ -17,6 +17,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync"
 	"unsafe"
 
 	"go.opentelemetry.io/ebpf-profiler/libpf"
@@ -44,7 +45,27 @@ const (
 	textOffset = 22 * 8
 	// section name for the module data for Go 1.26+
 	moduleDataSectionName = ".go.module"
+
+	// Indexes of the inline tables in a function's pcdata and funcdata
+	// https://github.com/golang/go/blob/release-branch.go1.20/src/internal/abi/symtab.go
+	pcdataInlTreeIndex = 2
+	funcdataInlTree    = 3
+	// maxInlineDepth ends the walk through a broken inline tree.
+	maxInlineDepth = 100
+
+	// More functions than any program has, more bytes than a pcval table of one function takes, and more lines than one
+	// lookup reads: each step through a broken inline tree could read a long table again.
+	maxFuncs       = 1 << 22
+	maxPcvalBytes  = 1 << 20
+	maxLookupLines = maxPcvalBytes / 2
+
+	// A longer name is cut. More file or function names of a kind that is unwound in a way of its own than any program
+	// has: a program has some hundred files of assembly.
+	maxNameBytes    = 4096
+	maxSpecialNames = 1 << 16
 )
+
+var errTooManyNames = errors.New("too many names of assembly files or runtime functions")
 
 // errNoPclntab is returned if the file has no .gopclntab data and
 // is therefore not a (or not a fully-intact) Go binary.
@@ -127,6 +148,16 @@ type pclntabFunc struct {
 	nfuncData, npcData           int32
 }
 
+// inlinedCall is an entry of a function's inline tree in Go 1.20+: a call that the compiler inlined.
+// https://github.com/golang/go/blob/release-branch.go1.21/src/runtime/symtabinl.go
+type inlinedCall struct {
+	funcID    uint8
+	pad       [3]uint8
+	nameOff   int32 // name of the inlined function, as in pclntabFunc
+	parentPc  int32 // an instruction at the place that calls it, as offset from the function's start
+	startLine int32
+}
+
 // pcval describes a Program Counter (pc) and a value (val) associated with it,
 // as well as the slice containing the full pcval data. The meaning of the value
 // depends on which table is being processed. It can signify the Stack Delta in
@@ -188,7 +219,7 @@ func newPcval(data []byte, pc uint, quantum uint8) (pcval, bool) {
 func (p *pcval) getInt() (uint32, bool) {
 	var v, shift uint32
 	for {
-		if len(p.ptr) == 0 {
+		if len(p.ptr) == 0 || shift > 28 { // 32 bits are at most five bytes
 			return 0, false
 		}
 		b := p.ptr[0]
@@ -204,7 +235,12 @@ func (p *pcval) getInt() (uint32, bool) {
 
 // step executes one line of the pcval table. Returns true on success.
 func (p *pcval) step() bool {
-	if len(p.ptr) == 0 || p.ptr[0] == 0 {
+	return p.next(false)
+}
+
+// next is step; the first line of a table can start with a zero, which ends it later: its value is then -1.
+func (p *pcval) next(first bool) bool {
+	if len(p.ptr) == 0 || p.ptr[0] == 0 && !first {
 		return false
 	}
 	p.pcStart = p.pcEnd
@@ -241,11 +277,15 @@ func getString(data []byte, offset int) string {
 	if offset < 0 || offset > len(data) {
 		return ""
 	}
-	zeroIdx := bytes.IndexByte(data[offset:], 0)
-	if zeroIdx < 0 {
+	data = data[offset:min(offset+maxNameBytes, len(data))]
+	zeroIdx := bytes.IndexByte(data, 0)
+	if zeroIdx < 0 && len(data) < maxNameBytes {
 		return ""
 	}
-	return pfunsafe.ToString(data[offset : offset+zeroIdx])
+	if zeroIdx >= 0 {
+		data = data[:zeroIdx]
+	}
+	return pfunsafe.ToString(data)
 }
 
 // searchGoPclntab uses heuristic to find the gopclntab from RO data.
@@ -387,19 +427,22 @@ type Gopclntab struct {
 	// and GC stress minimal the returned strings (symbol and file names) refer
 	// to this data directly (via unsafe.String).
 	functab, funcnametab, filetab, pctab, cutab []byte
+
+	// What the funcdata offsets count from (moduledata.gofunc), nil if not found: the inline trees are here.
+	// Looked for at the first use: most programs are never named, and the search can read some MB of the file.
+	funcdata func() []byte
 }
 
 // LookupSymbol searches for a given symbol in .gopclntab.
 func (g *Gopclntab) LookupSymbol(symbol libpf.SymbolName) (*libpf.Symbol, error) {
-	symString := string(symbol)
+	want := append([]byte(symbol), 0)
 	for i := 0; i < g.numFuncs; i++ {
 		_, funcOff := g.getFuncMapEntry(i)
 		pc, fun := g.getFunc(funcOff)
 		if fun == nil {
 			continue
 		}
-		name := getString(g.funcnametab, int(fun.nameOff))
-		if name == symString {
+		if at := int(fun.nameOff); at >= 0 && at < len(g.funcnametab) && bytes.HasPrefix(g.funcnametab[at:], want) {
 			nextPc, _ := g.getFuncMapEntry(i + 1)
 			size := uint64(nextPc - pc)
 
@@ -497,7 +540,8 @@ func NewGopclntab(ef *pfelf.File) (*Gopclntab, error) {
 		g.cuOffset >= g.filetabOffset ||
 		g.filetabOffset >= g.pctabOffset ||
 		g.pctabOffset >= g.pclnOffset ||
-		g.pclnOffset >= dataLen ||
+		g.pclnOffset >= min(dataLen, maxBytesGoPclntab) ||
+		g.numFuncs < 0 || g.numFuncs > maxFuncs ||
 		(int64(g.numFuncs)+1)*int64(g.funcMapSize) > int64(len(data))-int64(g.pclnOffset) {
 		return nil, fmt.Errorf("corrupt header (%x < %x < %x < %x < %x)",
 			g.funcnameOffset, g.cuOffset, g.filetabOffset, g.pctabOffset, g.pclnOffset)
@@ -508,6 +552,7 @@ func NewGopclntab(ef *pfelf.File) (*Gopclntab, error) {
 	g.filetab = data[g.filetabOffset:g.pctabOffset]
 	g.pctab = data[g.pctabOffset:g.pclnOffset]
 	g.functab = data[g.pclnOffset:]
+	g.funcdata = sync.OnceValue(func() []byte { return g.findFuncdata(ef) })
 	g.dataRef = ef.Take()
 	g.setDontNeed = ef.SetDontNeed
 
@@ -557,6 +602,11 @@ func (g *Gopclntab) getFunc(funcOff uintptr) (uintptr, *pclntabFunc) {
 	return pc, (*pclntabFunc)(unsafe.Pointer(&g.functab[funcOff]))
 }
 
+// pcvalAt returns the bytes a pcval table at offset offs, which is in the pctab, can have.
+func (g *Gopclntab) pcvalAt(offs int32) []byte {
+	return g.pctab[offs:min(int(offs)+maxPcvalBytes, len(g.pctab))]
+}
+
 // getPcval returns the pcval table at given offset with 'startPc' as the pc
 // start value. The offset comes from the function descriptor, which is
 // untrusted data from the profiled executable, so it is bounds checked here.
@@ -579,7 +629,7 @@ func (g *Gopclntab) getPcval(offs int32, startPc uint) (pcval, error) {
 		return pcval{}, fmt.Errorf("pcval offset %d out of bounds (pctab size %d)",
 			offs, len(g.pctab))
 	}
-	p, ok := newPcval(g.pctab[int(offs):], startPc, g.quantum)
+	p, ok := newPcval(g.pcvalAt(offs), startPc, g.quantum)
 	if !ok {
 		return pcval{}, fmt.Errorf("pcval table at offset %d has no valid first entry", offs)
 	}
@@ -591,21 +641,163 @@ func (g *Gopclntab) getPcval(offs int32, startPc uint) (pcval, error) {
 }
 
 // mapPcval steps the given pcval table until matching PC is found and returns the value.
-func (g *Gopclntab) mapPcval(offs int32, startPc, pc uint) (int32, bool) {
+// lines: how many more lines the lookup may read.
+func (g *Gopclntab) mapPcval(offs int32, startPc, pc uint, lines *int) (int32, bool) {
 	p, err := g.getPcval(offs, startPc)
 	if err != nil {
 		return 0, false
 	}
 	for pc >= p.pcEnd {
-		if ok := p.step(); !ok {
+		if *lines--; *lines < 0 || !p.step() {
 			return 0, false
 		}
 	}
 	return p.val, true
 }
 
-// Symbolize returns the file, line and function information for given PC
-func (g *Gopclntab) Symbolize(pc uintptr) (sourceFile string, line uint, funcName string) {
+// findFuncdata returns the data that the funcdata offsets count from. Its address is a field of the runtime's
+// moduledata, which starts with the addresses of the pclntab and of the function names. Which field it is depends on
+// the Go version, so the one whose data reads as inline trees is taken. It returns nil before Go 1.20, whose trees
+// look different, and if there is none, e.g. in a PIE whose linker wrote the addresses to its relocations only.
+func (g *Gopclntab) findFuncdata(ef *pfelf.File) []byte {
+	section := ef.Section(moduleDataSectionName)
+	if section == nil {
+		section = ef.Section(".noptrdata") // before Go 1.26
+	}
+	if g.version < go1_20 || section == nil {
+		return nil
+	}
+	var start uint64
+	for i := range ef.Progs {
+		p, off := &ef.Progs[i], uint64(g.headerOffset)
+		if p.Type == elf.PT_LOAD && off >= p.Off && off < p.Off+p.Filesz {
+			start = p.Vaddr + off - p.Off
+		}
+	}
+	head := binary.LittleEndian.AppendUint64(nil, start)
+	head = binary.LittleEndian.AppendUint64(head, start+uint64(g.funcnameOffset))
+	data, err := section.Data(maxBytesGoPclntab)
+	at := bytes.Index(data, head)
+	if err != nil || at < 0 {
+		return nil
+	}
+	for field := at + 30*8; field < at+60*8 && field+8 <= len(data); field += 8 {
+		addr := binary.LittleEndian.Uint64(data[field:])
+		p := ef.ProgByVirtualAddress(addr)
+		if p == nil || addr-p.Vaddr >= p.Filesz {
+			continue
+		}
+		size := p.Filesz - (addr - p.Vaddr)
+		if fd, err := ef.VirtualMemory(int64(addr), int(size), maxBytesGoPclntab); err == nil && g.readsAsInlineTrees(fd) {
+			return fd
+		}
+	}
+	return nil
+}
+
+// readsAsInlineTrees tells whether data holds the inline trees of the first functions that have one.
+func (g *Gopclntab) readsAsInlineTrees(data []byte) bool {
+	found, steps := 0, 0
+	for i := 0; i < g.numFuncs && found < 20; i++ {
+		startPc, funcOff := g.getFuncMapEntry(i)
+		endPc, _ := g.getFuncMapEntry(i + 1)
+		_, fun := g.getFunc(funcOff)
+		if fun == nil {
+			return false
+		}
+		index, tree := g.inlineTables(funcOff, fun)
+		if index <= 0 || int(index) >= len(g.pctab) || tree < 0 {
+			continue
+		}
+		last := int32(-1)
+		p := pcval{ptr: g.pcvalAt(index), val: -1, quantum: g.quantum}
+		for ok := p.next(true); ok; ok = p.step() {
+			last = max(last, p.val)
+			if steps++; steps > maxPcvalBytes { // a compiler's 20 trees take some hundred
+				return false
+			}
+		}
+		for ; last >= 0; last-- {
+			c := getInlinedCall(data, tree, last)
+			if c == nil || c.pad != [3]uint8{} || c.startLine <= 0 || c.nameOff < 0 || int(c.nameOff) >= len(g.funcnametab) ||
+				c.nameOff > 0 && g.funcnametab[c.nameOff-1] != 0 || c.parentPc < 0 || uintptr(c.parentPc) >= endPc-startPc {
+				return false
+			}
+			if last == 0 {
+				found++
+			}
+		}
+	}
+	return found > 0
+}
+
+// getInlinedCall returns entry i of the inline tree at offset tree of data; nil if it is not in there.
+func getInlinedCall(data []byte, tree int, i int32) *inlinedCall {
+	at := tree + int(i)*int(unsafe.Sizeof(inlinedCall{}))
+	if tree < 0 || at+int(unsafe.Sizeof(inlinedCall{})) > len(data) {
+		return nil
+	}
+	return (*inlinedCall)(unsafe.Pointer(&data[at]))
+}
+
+// inlineTables returns where a function's inline tables are: the pcval table that maps its addresses to entries of
+// its inline tree (0: nothing is inlined in it), and that tree in the funcdata (-1: none, or older than Go 1.20).
+func (g *Gopclntab) inlineTables(funcOff uintptr, fun *pclntabFunc) (index int32, tree int) {
+	at := int(funcOff) + int(g.funSize)
+	if g.version >= go1_20 {
+		at += 4 // startLine
+	}
+	// funcID, flag, padding, nfuncdata: a byte each. The offsets of the pcdata follow, then those of the funcdata.
+	at += 4
+	npcdata := int(fun.nfuncData) // the two last fields are named wrong: they are npcdata and cuOffset
+	if at > len(g.functab) || npcdata <= pcdataInlTreeIndex || npcdata > len(g.functab) {
+		return 0, -1
+	}
+	index, tree = int32(getInt32(g.functab, at+4*pcdataInlTreeIndex)), -1
+	if nfuncdata := g.functab[at-1]; g.version >= go1_20 && nfuncdata > funcdataInlTree {
+		tree = getInt32(g.functab, at+4*npcdata+4*funcdataInlTree)
+	}
+	return index, tree
+}
+
+// inlineIndex returns which entry of the function's inline tree runs at pc (-1: the function's own code), and the
+// last address up to pc that is the function's own code. The table at offs is inlineTables' first. lines: as in mapPcval.
+func (g *Gopclntab) inlineIndex(offs int32, startPc, pc uint, lines *int) (index int32, own uint) {
+	if offs <= 0 || int(offs) >= len(g.pctab) {
+		return -1, pc
+	}
+	own = startPc
+	p := pcval{ptr: g.pcvalAt(offs), pcEnd: startPc, val: -1, quantum: g.quantum}
+	for ok := p.next(true); ok && *lines > 0; ok = p.step() {
+		*lines--
+		if p.val < 0 && p.pcEnd > startPc {
+			own = min(p.pcEnd-1, pc)
+		}
+		if pc < p.pcEnd {
+			return p.val, own
+		}
+	}
+	return -1, pc
+}
+
+// fileLine returns the source file and line of the code at pc. For inlined code it is a place in the inlined function.
+func (g *Gopclntab) fileLine(fun *pclntabFunc, funcPc, pc uint, lines *int) (sourceFile string, line uint) {
+	if fun.pcfileOff != 0 {
+		if fileIndex, ok := g.mapPcval(fun.pcfileOff, funcPc, pc, lines); ok {
+			sourceFile = getString(g.filetab, getInt32(g.cutab, 4*int(fileIndex+fun.npcData)))
+		}
+	}
+	if fun.pclnOff != 0 {
+		lineNo, _ := g.mapPcval(fun.pclnOff, funcPc, pc, lines)
+		line = uint(lineNo)
+	}
+	return sourceFile, line
+}
+
+// Frames calls emit for each function that runs at pc, leaf first: those that the compiler inlined there, then the
+// function whose code it is. File and line are the place in that function: where it runs, or calls the one before it.
+// Without the inline trees (see findFuncdata) it is only the last, with its last own line up to pc.
+func (g *Gopclntab) Frames(pc uintptr, emit func(sourceFile string, line uint, funcName string)) {
 	// Binary search for the matching go function maps entry. The search
 	// lambda makes 'sort.Search' return the first entry that is larger
 	// than the pc. Thus -1 is needed to get index for the first entry
@@ -617,25 +809,39 @@ func (g *Gopclntab) Symbolize(pc uintptr) (sourceFile string, line uint, funcNam
 		return funcPc > pc
 	}) - 1
 	if index >= g.numFuncs || index < 0 {
-		return "", 0, ""
+		return
 	}
 
 	mapPc, funcOff := g.getFuncMapEntry(index)
 	funcPc, fun := g.getFunc(funcOff)
 	if fun == nil || mapPc != funcPc {
-		return "", 0, ""
+		return
 	}
 
-	funcName = getString(g.funcnametab, int(fun.nameOff))
-	if fun.pcfileOff != 0 {
-		if fileIndex, ok := g.mapPcval(fun.pcfileOff, uint(funcPc), uint(pc)); ok {
-			sourceFile = getString(g.filetab, getInt32(g.cutab, 4*int(fileIndex+fun.npcData)))
+	inlIndex, tree := g.inlineTables(funcOff, fun)
+	at, lines := uint(pc), maxLookupLines
+	for range maxInlineDepth {
+		i, own := g.inlineIndex(inlIndex, uint(funcPc), at, &lines)
+		if i < 0 {
+			break
 		}
+		c := getInlinedCall(g.funcdata(), tree, i)
+		if c == nil {
+			at = own
+			break
+		}
+		sourceFile, line := g.fileLine(fun, uint(funcPc), at, &lines)
+		emit(sourceFile, line, getString(g.funcnametab, int(c.nameOff)))
+		at = uint(funcPc) + uint(c.parentPc)
 	}
-	if fun.pclnOff != 0 {
-		lineNo, _ := g.mapPcval(fun.pclnOff, uint(funcPc), uint(pc))
-		line = uint(lineNo)
-	}
+	sourceFile, line := g.fileLine(fun, uint(funcPc), at, &lines)
+	emit(sourceFile, line, getString(g.funcnametab, int(fun.nameOff)))
+}
+
+// Symbolize returns the file, line and function information for given PC: the function whose code it is, not one
+// that is inlined there (see Frames).
+func (g *Gopclntab) Symbolize(pc uintptr) (sourceFile string, line uint, funcName string) {
+	g.Frames(pc, func(f string, l uint, n string) { sourceFile, line, funcName = f, l, n })
 	return sourceFile, line, funcName
 }
 
@@ -746,9 +952,10 @@ func getFunctionUnwindInfo(sourceFile string, arch elf.Machine, useFP bool) *sdt
 	return nil
 }
 
-// parseX86pclntabFunc extracts interval information from x86_64 based pclntabFunc.
-func parseX86pclntabFunc(bb *sdtypes.BasicBlock, p pcval, s strategy) error {
+// parseX86pclntabFunc extracts interval information from x86_64 based pclntabFunc, and returns how many lines it has.
+func parseX86pclntabFunc(bb *sdtypes.BasicBlock, p pcval, s strategy) (lines int) {
 	for ok := true; ok; ok = p.step() {
+		lines++
 		info := sdtypes.UnwindInfo{
 			BaseReg: support.UnwindRegSp,
 			Param:   p.val + 8,
@@ -759,12 +966,13 @@ func parseX86pclntabFunc(bb *sdtypes.BasicBlock, p pcval, s strategy) error {
 		}
 		bb.Deltas.Add(uint32(p.pcStart), info)
 	}
-	return nil
+	return lines
 }
 
-// parseArm64pclntabFunc extracts interval information from ARM64 based pclntabFunc.
-func parseArm64pclntabFunc(bb *sdtypes.BasicBlock, p pcval, s strategy) error {
+// parseArm64pclntabFunc extracts interval information from ARM64 based pclntabFunc, and returns how many lines it has.
+func parseArm64pclntabFunc(bb *sdtypes.BasicBlock, p pcval, s strategy) (lines int) {
 	for ok := true; ok; ok = p.step() {
+		lines++
 		var info sdtypes.UnwindInfo
 		if p.val == 0 {
 			// Return instruction, function prologue or leaf function body: unwind via LR.
@@ -785,44 +993,27 @@ func parseArm64pclntabFunc(bb *sdtypes.BasicBlock, p pcval, s strategy) error {
 		bb.Deltas.Add(uint32(p.pcStart), info)
 	}
 
-	return nil
+	return lines
 }
 
-func resolveCUStrategies(r io.ReaderAt, g *Gopclntab,
+// resolveFileStrategies returns the strategies of the source files that need one, by the offsets of their names (what the
+// cutab holds for a file).
+func resolveFileStrategies(r io.ReaderAt, g *Gopclntab,
 	getSourceFileStrategy func(sourceFile string) strategy) (map[int]strategy, error) {
 	rdr := pfbufio.GetReader()
 	defer pfbufio.PutReader(rdr)
 
-	// Walk all filenames and record the ones needing a strategy
 	offsetStrategy := make(map[int]strategy)
 	rdr.Init(r, g.headerOffset+int64(g.filetabOffset), int64(g.pctabOffset-g.filetabOffset))
 	err := rdr.WalkStrings(int(g.numFiles), func(offs int64, filename string) error {
 		if s := getSourceFileStrategy(filename); s != strategyUnknown {
-			offsetStrategy[int(offs)] = s
+			if offsetStrategy[int(offs)] = s; len(offsetStrategy) > maxSpecialNames {
+				return errTooManyNames
+			}
 		}
 		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-
-	// Walk cutab indexes and map them to strategy
-	cuStrategy := make(map[int]strategy)
-	rdr.Init(r, g.headerOffset+int64(g.cuOffset), int64(g.filetabOffset-g.cuOffset))
-	var offset uint32
-	for idx := 0; ; idx++ {
-		if _, err = rdr.Read(pfunsafe.FromPointer(&offset)); err != nil {
-			if err != io.EOF {
-				return nil, err
-			}
-			break
-		}
-		if s, ok := offsetStrategy[int(offset)]; ok {
-			cuStrategy[idx] = s
-		}
-	}
-
-	return cuStrategy, nil
+	return offsetStrategy, err
 }
 
 func resolveFunctionUnwindInfo(r io.ReaderAt, g *Gopclntab, arch elf.Machine, useFP bool) (map[int32]*sdtypes.UnwindInfo, error) {
@@ -833,7 +1024,9 @@ func resolveFunctionUnwindInfo(r io.ReaderAt, g *Gopclntab, arch elf.Machine, us
 	rdr.Init(r, g.headerOffset+int64(g.funcnameOffset), int64(g.cuOffset-g.funcnameOffset))
 	err := rdr.WalkAllStrings(func(offs int64, funcName string) error {
 		if info := getFunctionUnwindInfo(funcName, arch, useFP); info != nil {
-			functionInfo[int32(offs)] = info
+			if functionInfo[int32(offs)] = info; len(functionInfo) > maxSpecialNames {
+				return errTooManyNames
+			}
 		}
 		return nil
 	})
@@ -856,8 +1049,8 @@ func (ee *elfExtractor) parseGoPclntab() error {
 	arch := ee.file.Machine
 	defaultStrategy := strategyFramePointer
 	useFP := true
-	var parsePclntab func(bb *sdtypes.BasicBlock, p pcval, s strategy) error
-	var cuStrategy map[int]strategy
+	var parsePclntab func(bb *sdtypes.BasicBlock, p pcval, s strategy) int
+	var fileStrategies map[int]strategy
 
 	switch arch {
 	case elf.EM_X86_64:
@@ -869,9 +1062,9 @@ func (ee *elfExtractor) parseGoPclntab() error {
 		// would fill up our precious kernel delta maps fast, the strategy is to
 		// create deltastack maps for non-Go source files only, and otherwise
 		// cover the vast majority with "use frame pointer" stack delta.
-		cuStrategy, err = resolveCUStrategies(ee.file.Underlying(), g, getSourceFileStrategyX86)
+		fileStrategies, err = resolveFileStrategies(ee.file.Underlying(), g, getSourceFileStrategyX86)
 		if err != nil {
-			return fmt.Errorf("cutab: %v", err)
+			return fmt.Errorf("filetab: %v", err)
 		}
 	case elf.EM_AARCH64:
 		parsePclntab = parseArm64pclntabFunc
@@ -902,6 +1095,7 @@ func (ee *elfExtractor) parseGoPclntab() error {
 	}
 
 	// Iterate the golang PC to function lookup table (sorted by PC)
+	lines := 0
 	for i := 0; i < g.numFuncs; i++ {
 		mapPc, funcOff := g.getFuncMapEntry(i)
 		funcPc, fun := g.getFunc(funcOff)
@@ -932,7 +1126,7 @@ func (ee *elfExtractor) parseGoPclntab() error {
 				return fmt.Errorf("func %d pcfileOff: %w", i, err)
 			}
 			cuIndex := int(p.val) + int(fun.npcData)
-			if s, ok := cuStrategy[cuIndex]; ok {
+			if s, ok := fileStrategies[getInt32(g.cutab, 4*cuIndex)]; ok {
 				fileStrategy = s
 			}
 		}
@@ -954,10 +1148,11 @@ func (ee *elfExtractor) parseGoPclntab() error {
 		if err != nil {
 			return fmt.Errorf("func %d pcspOff: %w", i, err)
 		}
-		if err := parsePclntab(&bb, p, fileStrategy); err != nil {
-			return err
-		}
+		lines += parsePclntab(&bb, p, fileStrategy)
 		ee.intervals.Add(bb)
+		if lines > maxDeltas { // all functions can name one long table, whose lines may change nothing
+			return errTooManyDeltas
+		}
 	}
 
 	// Filter out .gopclntab info from other sources

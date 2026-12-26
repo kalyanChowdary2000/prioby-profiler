@@ -199,5 +199,9 @@ func extractFile(elfFile *pfelf.File, elfRef *pfelf.Reference) (*sdtypes.Interva
 	if filter.ehFrames {
 		intervals.Sort()
 	}
+	if err := ee.followMusl(); err != nil {
+		return nil, fmt.Errorf("failure to follow the code of musl: %v", err)
+	}
+	ee.addPLT()
 	return intervals, nil
 }

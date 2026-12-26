@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
@@ -324,7 +325,15 @@ func executeSystemAnalysisBpfCode(progSpec *cebpf.ProgramSpec, maps map[string]*
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to configure tracepoint: %v", err)
 	}
-	err = systemAnalysis.Lookup(unsafe.Pointer(&key0), unsafe.Pointer(&data))
+	// The program answers when this process enters bpf(), as each lookup does. The first ones can go by unseen
+	// (now and then on emulated machines with Linux 5.10, 5.15 and 6.1).
+	for i := range 10 {
+		time.Sleep(time.Duration(i*i) * time.Millisecond)
+		err = systemAnalysis.Lookup(unsafe.Pointer(&key0), unsafe.Pointer(&data))
+		if err != nil || data.Pid == 0 {
+			break
+		}
+	}
 	_ = progLink.Close()
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to get analysis data: %v", err)
@@ -519,6 +528,7 @@ func determineSysConfig(coll *cebpf.CollectionSpec, maps map[string]*cebpf.Map,
 	pidNamespaceMode PIDNamespaceTranslationMode, vars *SysConfigVars,
 ) error {
 	needTPBase := !interpretersConfig.Perl.IsDisabled() ||
+		!interpretersConfig.PHP.IsDisabled() ||
 		!interpretersConfig.Python.IsDisabled() ||
 		!interpretersConfig.Ruby.IsDisabled() ||
 		!interpretersConfig.Go.IsLabelsDisabled() ||
@@ -859,7 +869,7 @@ func setOriginIDs(coll *cebpf.CollectionSpec, cfg *Config, origins *originRegist
 			Period: &samples.Period{
 				Type:  "cpu",
 				Unit:  "nanoseconds",
-				Value: 1e9 / int64(cfg.SamplesPerSecond),
+				Value: int64(SamplePeriod(cfg.SamplesPerSecond)),
 			},
 		}},
 		AppendValues: samples.AppendFirstContextValue,

@@ -38,6 +38,12 @@ const (
 	deferredFileIDSize = 8192
 	// TTL of entries in the deferredFileIDs LRU cache.
 	deferredFileIDTimeout = 90 * time.Second
+	// maxPages is the most code one file can have, 2 GB: a compiler's jumps do not reach further. The table of the
+	// pages is one for the whole host.
+	maxPages = 2 << 30 >> support.StackDeltaPageBits
+	// maxTables is the room for the tables of all files together, of 8 bytes each: 256 MiB. 245 programs and libraries of a
+	// Kubernetes node take 13.
+	maxTables = 1 << 25
 )
 
 // ErrDeferredFileID indicates that handling of stack deltas for a file ID failed
@@ -167,26 +173,29 @@ func (mgr *ExecutableInfoManager) AddOrIncRef(fileID host.FileID,
 	// so we release the lock before doing this.
 	mgr.state.WUnlock(&state)
 
-	intervalData, err := mgr.sdp.GetIntervalDataForFile(elfRef)
+	var intervalData *sdtypes.IntervalData
+	err := pfelf.Guard(func() (err error) {
+		if intervalData, err = mgr.sdp.GetIntervalDataForFile(elfRef); err != nil {
+			return err
+		}
+		ef, err := elfRef.GetELF()
+		if err != nil {
+			return err
+		}
+		if len(intervalData.Blocks) == 0 {
+			intervalData = synthesizeIntervalData(ef)
+		}
+		// Also gather Libc info if applicable.
+		if libc.IsPotentialLibcDSO(elfRef.FileName()) {
+			libcInfo, _ = libc.ExtractLibcInfo(ef)
+		}
+		return nil
+	})
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			mgr.deferredFileIDs.Add(fileID, libpf.Void{})
 		}
 		return ExecutableInfo{}, fmt.Errorf("failed to extract interval data: %w", err)
-	}
-	if len(intervalData.Blocks) == 0 {
-		ef, errx := elfRef.GetELF()
-		if errx != nil {
-			return ExecutableInfo{}, errx
-		}
-		intervalData = synthesizeIntervalData(ef)
-	}
-
-	// Also gather Libc info if applicable.
-	if libc.IsPotentialLibcDSO(elfRef.FileName()) {
-		if ef, errx := elfRef.GetELF(); errx == nil {
-			libcInfo, _ = libc.ExtractLibcInfo(ef)
-		}
 	}
 
 	// Re-take the lock and check whether another thread beat us to
@@ -260,6 +269,7 @@ func (mgr *ExecutableInfoManager) CleanupUnused(age time.Duration) error {
 	defer mgr.state.WUnlock(&state)
 
 	cutoff := time.Now().Add(-age)
+	var errs error
 
 	for fileID, unusedSince := range state.unusedExecutables {
 		if unusedSince.After(cutoff) {
@@ -275,8 +285,9 @@ func (mgr *ExecutableInfoManager) CleanupUnused(age time.Duration) error {
 			return fmt.Errorf("FileID %v has rc=%d when zero is expected", fileID, info.rc)
 		}
 
+		// prioby: and go on. A second try would count its tables as given back twice, and the files after it stayed loaded.
 		if err := state.unloadDeltas(fileID, &info.mapRef); err != nil {
-			return fmt.Errorf("failed remove fileID 0x%x from BPF maps: %w", fileID, err)
+			errs = errors.Join(errs, fmt.Errorf("failed remove fileID 0x%x from BPF maps: %w", fileID, err))
 		}
 
 		if info.Data != nil {
@@ -287,7 +298,7 @@ func (mgr *ExecutableInfoManager) CleanupUnused(age time.Duration) error {
 		delete(state.unusedExecutables, fileID)
 	}
 
-	return nil
+	return errs
 }
 
 // NumInterpreterLoaders returns the number of interpreter loaders that are enabled.
@@ -336,6 +347,9 @@ type executableInfoManagerState struct {
 
 	// numStackDeltaMapPages tracks the current size of the corresponding eBPF map.
 	numStackDeltaMapPages uint64
+
+	// tables is the number of entries of all exe_id_to_%d_stack_deltas.
+	tables uint64
 }
 
 // detectAndLoadInterpData attempts to detect the given executable as an interpreter. If detection
@@ -348,7 +362,11 @@ func (state *executableInfoManagerState) detectAndLoadInterpData(
 
 	// Ask all interpreter loaders whether they want to handle this executable.
 	for _, loader := range state.interpreterLoaders {
-		data, err := loader.Load(state.ebpf, loaderInfo)
+		var data interpreter.Data
+		err := pfelf.Guard(func() (err error) {
+			data, err = loader.Load(state.ebpf, loaderInfo)
+			return err
+		})
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				// Very common if the process exited when we tried to analyze it.
@@ -403,6 +421,9 @@ func (state *executableInfoManagerState) loadDeltas(
 	firstPageAddr := firstBlock.Start &^ support.StackDeltaPageMask
 	lastPage := lastBlock.End >> support.StackDeltaPageBits
 	numPages := lastPage - firstPage + 1
+	if numPages > maxPages {
+		return mapRef{}, fmt.Errorf("the code spans %#x-%#x", firstBlock.Start, lastBlock.End)
+	}
 	numDeltasPerPage := make([]uint16, numPages)
 
 	// Index the unwind-info.
@@ -419,7 +440,11 @@ func (state *executableInfoManagerState) loadDeltas(
 				AddressLow: uint16(addr),
 				UnwindInfo: unwindInfoIndex,
 			})
-			numDeltasPerPage[(addr>>support.StackDeltaPageBits)-firstPage]++
+			page := addr>>support.StackDeltaPageBits - firstPage
+			if page >= numPages {
+				return fmt.Errorf("address %#x is out of order", addr)
+			}
+			numDeltasPerPage[page]++
 		}
 		return nil
 	}
@@ -462,6 +487,10 @@ func (state *executableInfoManagerState) loadDeltas(
 		}
 	}
 
+	if state.tables >= maxTables {
+		return mapRef{}, errors.New("the unwinding tables of all programs together are full")
+	}
+
 	// Update data to eBPF
 	mapID, err := state.ebpf.UpdateExeIDToStackDeltas(fileID, ebpfDeltas)
 	if err != nil {
@@ -477,6 +506,7 @@ func (state *executableInfoManagerState) loadDeltas(
 			fmt.Errorf("failed UpdateStackDeltaPages for FileID %x: %v", fileID, err)
 	}
 	state.numStackDeltaMapPages += numPages
+	state.tables += 1 << mapID
 
 	return mapRef{
 		MapID:     mapID,
@@ -551,6 +581,7 @@ func (state *executableInfoManagerState) unloadDeltas(
 	}
 
 	state.numStackDeltaMapPages -= uint64(ref.NumPages)
+	state.tables -= 1 << ref.MapID
 
 	// Now remove the actual stack delta data after all references are removed.
 	return errors.Join(err, state.ebpf.DeleteExeIDToStackDeltas(fileID, ref.MapID))

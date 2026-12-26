@@ -117,11 +117,10 @@ static EBPF_INLINE void *resolve_cv_egv(const PerlProcInfo *perlinfo, const void
   }
 
   if ((xcv_flags & CVf_NAMED) == CVf_NAMED) {
-    // NAMED CVs are created when a function gets undefined, but someone is
-    // still holding reference to them. Perl VM should ensure that these are
-    // not seen in the Context Stack.
-    DEBUG_PRINT("Unexpected NAMED CV, flags 0x%x/0x%x", cv_flags, xcv_flags);
-    return 0;
+    // prioby: since Perl 5.22 a sub can have a name (HEK) without a GV; those that a script
+    // defines in 'main' do. The HA gets the CV itself, marked with the lowest bit.
+    DEBUG_PRINT("NAMED CV, flags 0x%x/0x%x", cv_flags, xcv_flags);
+    return (void *)((u64)cv | 1);
   }
 
   // At this point we have CV with GV (symbol). This is expected of all seen CVs
@@ -404,6 +403,9 @@ static EBPF_INLINE int unwind_perl(struct pt_regs *ctx)
       if (tsd_read(&perlinfo->tsdInfo, tsd_base, tsd_key, &interpreter)) {
       err_tsd:
         increment_metric(metricID_UnwindPerlTSD);
+        // The collector is told: it can have the process read the page itself (collector/touch.go).
+        record->state.unwind_error = ERR_PERL_READ_STATE_ADDR;
+        unwinder                   = PROG_UNWIND_STOP;
         goto exit;
       }
 

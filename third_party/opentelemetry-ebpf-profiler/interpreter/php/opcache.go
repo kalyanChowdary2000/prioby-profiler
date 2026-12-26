@@ -369,6 +369,9 @@ func opcacheLoader(_ interpreter.EbpfHandler, info *interpreter.LoaderInfo) (
 
 	// Extract location from where to read dasm buffer
 	dasmBufPtr, dasmSizePtr, err := getOpcacheJITInfo(ef)
+	if errors.Is(err, libpf.ErrSymbolNotFound) {
+		return nil, nil // prioby: built without the JIT
+	}
 	if err != nil {
 		return nil, err
 	}

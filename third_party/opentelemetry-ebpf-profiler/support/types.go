@@ -240,13 +240,16 @@ type HotspotProcInfo struct {
 type PHPProcInfo struct {
 	Current_execute_data                uint64
 	Jit_return_address                  uint64
+	Zts_offset                          uint64
+	Tls                                 TLSVarInfo
+	Zts_current_execute_data            uint16
 	Zend_execute_data_function          uint8
 	Zend_execute_data_opline            uint8
 	Zend_execute_data_prev_execute_data uint8
 	Zend_execute_data_this_type_info    uint8
 	Zend_function_type                  uint8
 	Zend_op_lineno                      uint8
-	Pad_cgo_0                           [2]byte
+	Pad_cgo_0                           [4]byte
 }
 type PerlProcInfo struct {
 	StateAddr                uint64
@@ -325,6 +328,7 @@ type V8ProcInfo struct {
 	Cped_offset                  uint32
 	Wrapped_object_offset        uint32
 	Js_dispatch_table_offset     uint32
+	Isolate                      TLSVarInfo
 	Type_JSFunction_first        uint16
 	Type_JSFunction_last         uint16
 	Type_Code                    uint16
@@ -344,7 +348,7 @@ type V8ProcInfo struct {
 	Codekind_mask                uint8
 	Codekind_baseline            uint8
 	Leaptiering                  uint8
-	Pad_cgo_0                    [5]byte
+	Pad_cgo_0                    [1]byte
 }
 type NativeCustomLabelsProcInfo struct {
 	Current_set_tls_offset       uint64
@@ -364,7 +368,7 @@ const (
 	Sizeof_TraceWithData = 0x370 + 0x6320
 	Sizeof_GolangLabel   = 0x50
 
-	sizeof_PHPProcInfo           = 0x18
+	sizeof_PHPProcInfo           = 0x30
 	sizeof_RubyProcInfo          = 0x40
 	sizeof_ThreadContextProcInfo = 0xc
 	sizeof_GoRuntimeOffsets      = 0x30

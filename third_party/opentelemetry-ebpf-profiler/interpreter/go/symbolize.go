@@ -44,22 +44,29 @@ func (g *goInstance) Symbolize(ef libpf.EbpfFrame, frames *libpf.Frames,
 	defer sfCounter.DefaultToFailure()
 
 	address := ef.Data()
-	sourceFile, lineNo, fn := g.d.pclntab.Symbolize(uintptr(address))
-	if fn == "" {
-		return fmt.Errorf("failed to symbolize 0x%x", address)
-	}
-	// See comment about return address handling in ProcessManager.convertFrame
+	// See comment about return address handling in ProcessManager.convertFrame.
+	// Before the lookup: the next instruction can be another line, or no longer in the inlined function that calls.
 	if ef.Flags().ReturnAddress() {
 		address--
 	}
-	frames.Append(&libpf.Frame{
-		Type:            libpf.GoFrame,
-		AddressOrLineno: libpf.AddressOrLineno(address),
-		Mapping:         mapping,
-		FunctionName:    libpf.Intern(fn),
-		SourceFile:      libpf.Intern(sourceFile),
-		SourceLine:      libpf.SourceLineno(lineNo),
+	named := false
+	g.d.pclntab.Frames(uintptr(address), func(sourceFile string, lineNo uint, fn string) {
+		if fn == "" {
+			return
+		}
+		named = true
+		frames.Append(&libpf.Frame{
+			Type:            libpf.GoFrame,
+			AddressOrLineno: libpf.AddressOrLineno(address),
+			Mapping:         mapping,
+			FunctionName:    libpf.Intern(fn),
+			SourceFile:      libpf.Intern(sourceFile),
+			SourceLine:      libpf.SourceLineno(lineNo),
+		})
 	})
+	if !named {
+		return fmt.Errorf("failed to symbolize 0x%x", address)
+	}
 	sfCounter.ReportSuccess()
 	return nil
 }

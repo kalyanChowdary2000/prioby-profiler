@@ -40,7 +40,12 @@ type globalVar uint64
 
 func (gv *globalVar) UnmarshalJSON(b []byte) error {
 	var fields []string
-	if err := json.Unmarshal(b, &fields); err != nil {
+	var into any = &fields
+	if b[0] == '"' { // dotnet11 gives the value without its type
+		fields = []string{"", "uint64"}
+		into = &fields[0]
+	}
+	if err := json.Unmarshal(b, into); err != nil {
 		return err
 	}
 	if len(fields) < 2 {
@@ -156,10 +161,6 @@ type dotnetCdac struct {
 		MethodDescAlignment              globalVar
 	}
 
-	Contracts struct {
-		ExecutionManager uint
-	}
-
 	// The additional data not present in CDAC that we track or synthesize.
 
 	// https://github.com/dotnet/runtime/blob/v7.0.15/src/coreclr/debug/ee/dactable.cpp#L81
@@ -241,7 +242,6 @@ func (d *dotnetData) newVMData(rm remotememory.RemoteMemory, bias libpf.Address)
 	vms := &cdac.Types
 
 	// Addresses
-	cdac.Contracts.ExecutionManager = 1
 	cdac.dacTable.ExecutionManagerCodeRangeList = 0x0
 	vms.RealCodeHeader.DebugInfo = 0x0
 	vms.StubManager.SizeOf = 0x10
@@ -301,7 +301,7 @@ func (d *dotnetData) newVMData(rm remotememory.RemoteMemory, bias libpf.Address)
 			vms.Module.SimpleName = 0x108
 		}
 		fallthrough
-	case 10:
+	case 10, 11:
 		vms.CodeRangeMapRangeList.RangeListType = 0x120
 		vms.PatchpointInfo.SizeOf = 32
 		vms.PatchpointInfo.NumberOfLocals = 8
@@ -337,6 +337,8 @@ func (d *dotnetData) newVMData(rm remotememory.RemoteMemory, bias libpf.Address)
 		vms.VirtualCallStubManager.Next = 0x268
 	case 10:
 		cdac.dacTable.StubLinkStubManager = 0xa
+	case 11:
+		cdac.dacTable.StubLinkStubManager = 0xc
 	}
 
 	if d.cdacDescAddr != libpf.SymbolValueInvalid {

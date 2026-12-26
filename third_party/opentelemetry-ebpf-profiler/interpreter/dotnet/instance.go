@@ -262,7 +262,7 @@ func (i *dotnetInstance) addRange(ebpf interpreter.EbpfHandler, pid libpf.PID,
 	}
 
 	unwinder := uint8(support.ProgUnwindDotnet)
-	if i.d.Get().Contracts.ExecutionManager >= 2 {
+	if i.d.version >= dotnetVer(10, 0, 0) {
 		unwinder = support.ProgUnwindDotnet10
 	}
 
@@ -624,7 +624,7 @@ func (i *dotnetInstance) readMethod(methodDescPtr libpf.Address, debugInfoPtr li
 		index:          index,
 		module:         module,
 	}
-	if debugInfoPtr != 0 {
+	if debugInfoPtr != 0 && i.d.version < dotnetVer(11, 0, 0) { // dotnet11 writes it in another format
 		if err := method.readDebugInfo(newCachingReader(i.rm, int64(debugInfoPtr),
 			1024), cdac); err != nil {
 			log.Debugf("debug info reading failed: %v", err)

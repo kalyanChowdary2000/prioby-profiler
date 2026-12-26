@@ -15,6 +15,7 @@ import (
 	"path"
 	"slices"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -343,7 +344,8 @@ type peInfo struct {
 	// stringsCache memoizes resolved #Strings heap entries to avoid repeated
 	// remote-memory reads for hot type/method names. Shared across processes
 	// since peInfo is shared via globalPeCache.
-	stringsCache *freelru.SyncedLRU[uint32, libpf.String]
+	// Made at the first use: most assemblies of an app have no frame in any stack, and one takes 52 KiB.
+	stringsCache func() *freelru.SyncedLRU[uint32, libpf.String]
 }
 
 // peParser contains the needed data when reading and parsing the dotnet data from a PE file.
@@ -746,7 +748,8 @@ func (pi *peInfo) lookupString(rm remotememory.RemoteMemory, stringsHeapAddr uin
 	if offs == 0 || offs >= pi.stringsHeapSize {
 		return libpf.NullString
 	}
-	if s, ok := pi.stringsCache.Get(offs); ok {
+	cache := pi.stringsCache()
+	if s, ok := cache.Get(offs); ok {
 		globalPeCache.stringsCacheHit.Add(1)
 		return s
 	}
@@ -755,7 +758,7 @@ func (pi *peInfo) lookupString(rm remotememory.RemoteMemory, stringsHeapAddr uin
 	if s == libpf.NullString {
 		return s
 	}
-	pi.stringsCache.Add(offs, s)
+	cache.Add(offs, s)
 	return s
 }
 
@@ -932,6 +935,9 @@ func (pp *peParser) getIndexSize(tagBits int, indexes []uint) int {
 	return 2
 }
 
+// maxTypesOrMethods is more than one assembly has. Both are kept in memory.
+const maxTypesOrMethods = 1 << 20
+
 func (pp *peParser) parseTables() error {
 	// Parse the ECMA-335 II.24.2.6 #~ stream
 
@@ -961,14 +967,15 @@ func (pp *peParser) parseTables() error {
 	if pp.tableRows[tableModule] != 1 {
 		return fmt.Errorf("number of Modules (%d) is unexpected", pp.tableRows[0])
 	}
-
-	stringsCache, err := freelru.NewSynced[uint32, libpf.String](
-		peInfoStringsCacheSize, hash.Uint32)
-	if err != nil {
-		return fmt.Errorf("unable to create #Strings LRU: %w", err)
+	if t, m := pp.tableRows[tableTypeDef], pp.tableRows[tableMethodDef]; max(t, m) > maxTypesOrMethods {
+		return fmt.Errorf("unreasonable number of types (%d) or methods (%d)", t, m)
 	}
-	pp.info.stringsCache = stringsCache
-	pp.info.stringsCache.SetLifetime(peInfoStringsCacheTTL)
+
+	pp.info.stringsCache = sync.OnceValue(func() *freelru.SyncedLRU[uint32, libpf.String] {
+		c, _ := freelru.NewSynced[uint32, libpf.String](peInfoStringsCacheSize, hash.Uint32) // fails only for a size of 0
+		c.SetLifetime(peInfoStringsCacheTTL)
+		return c
+	})
 
 	// Precalculate the column sizes we need to know
 	pp.indexSizes[indexString] = getHeapSize(tablesHeader.HeapSizes&0x1 != 0)

@@ -23,6 +23,7 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/interpreter/interpreterconfig"
 	"go.opentelemetry.io/ebpf-profiler/kallsyms"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
+	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfunsafe"
 	"go.opentelemetry.io/ebpf-profiler/lpm"
 	"go.opentelemetry.io/ebpf-profiler/metrics"
@@ -233,8 +234,10 @@ func (pm *ProcessManager) symbolizeFrame(pid libpf.PID, data []uint64, frames *l
 		return errPIDGone
 	}
 
+	n := len(*frames)
 	for _, instance := range pm.interpreters[pid] {
-		if err := instance.Symbolize(data, frames, mapping); err != nil {
+		if err := pfelf.Guard(func() error { return instance.Symbolize(data, frames, mapping) }); err != nil {
+			*frames = (*frames)[:n]
 			if errors.Is(err, interpreter.ErrMismatchInterpreterType) {
 				// The interpreter type of instance did not match the type of frame.
 				// So continue with the next interpreter instance for this PID.

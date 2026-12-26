@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 	"math/rand/v2"
 	"os"
 	"path"
@@ -157,6 +158,10 @@ type Tracer struct {
 
 	// perfEntrypoints holds a list of frequency based perf events that are opened on the system.
 	perfEntrypoints xsync.RWMutex[[]*perf.Event]
+
+	// BeforeSample: prioby: gets the program that runs at each CPU sample and returns the one to run instead, which is to
+	// tail-call it. nil: none. To be set before AttachTracer.
+	BeforeSample func(own *cebpf.Program) *cebpf.Program
 
 	lifecycleCtx    context.Context
 	lifecycleCancel context.CancelFunc
@@ -359,6 +364,10 @@ func NewTracer(ctx context.Context, cfg *Config) (*Tracer, error) {
 		kmod, cfg, origins, &sysConfigVars)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load eBPF code: %v", err)
+	}
+
+	if cfg.InterpretersConfig.CUDA.IsDisabled() {
+		coll = &cebpf.CollectionSpec{} // 9 MiB of heap; only the CUDA probes are loaded from it later
 	}
 
 	// The eBPF handler is created before the Tracer, but interpreter loaders only
@@ -703,6 +712,18 @@ func probeNoPrealloc() bool {
 	return true
 }
 
+// hostMapSize is X of the 2^X entries of a map with one per process or per executable file: 1024 per CPU,
+// between 2^13 and 2^16.
+func hostMapSize(cpus int) int {
+	return min(max(10+bits.Len(uint(cpus-1)), 13), 16)
+}
+
+// traceRingSize is the size of the ring of stacks in bytes: a second of the longest ones, but at most 64 MiB (all of it is
+// locked memory). It is read every TracePollInterval, a small part of a second, and most stacks are a tenth of the longest.
+func traceRingSize(samplesPerSecond, cpus int) uint32 {
+	return uint32(min(util.NextPowerOfTwo(uint64(max(samplesPerSecond, 19)*cpus*support.Sizeof_TraceWithData)), 64<<20))
+}
+
 // loadAllMaps loads all eBPF maps that are used in our eBPF programs.
 func loadAllMaps(coll *cebpf.CollectionSpec, cfg *Config,
 	ebpfMaps map[string]*cebpf.Map) error {
@@ -720,7 +741,6 @@ func loadAllMaps(coll *cebpf.CollectionSpec, cfg *Config,
 		// 1 million executable pages / 4GB of executable address space
 		pidPageMappingInfoSize   = 20
 		stackDeltaPageToInfoSize = 16
-		exeIDToStackDeltasSize   = 16
 	)
 
 	adaption["pid_page_to_mapping_info"] = 1 << uint32(pidPageMappingInfoSize+cfg.MapScaleFactor)
@@ -735,16 +755,20 @@ func loadAllMaps(coll *cebpf.CollectionSpec, cfg *Config,
 	if err != nil {
 		return fmt.Errorf("failed to determine online CPUs: %v", err)
 	}
-	ringbufSize := uint64(cfg.SamplesPerSecond * len(onlineCPUs) * support.Sizeof_TraceWithData)
-	adaption["trace_events"] = uint32(min(util.NextPowerOfTwo(ringbufSize), 1<<31))
+	adaption["trace_events"] = traceRingSize(cfg.SamplesPerSecond, len(onlineCPUs))
 
 	// Scale cupti_events over its 1 MiB base; graph-heavy GPU workloads overflow the default and drop events. Capped at 2 GiB.
 	cuptiEventsSize := uint64(1<<20) << uint(cfg.CUPTIEventScaleFactor)
 	adaption["cupti_events"] = uint32(min(cuptiEventsSize, 1<<31))
 
+	// Even empty, a hash map takes 16 bytes an entry, and about 64 more where it must be preallocated.
+	perHost := hostMapSize(len(onlineCPUs))
+	adaption["pid_events"] = 1 << uint32(perHost+cfg.MapScaleFactor)
+	adaption["reported_pids"] = 1 << uint32(perHost+cfg.MapScaleFactor)
 	for i := support.StackDeltaBucketSmallest; i <= support.StackDeltaBucketLargest; i++ {
+		// Large executables are few: 2^(30-i) of them, of 2^i deltas of 4 bytes each, fill 4 GiB.
 		mapName := fmt.Sprintf("exe_id_to_%d_stack_deltas", i)
-		adaption[mapName] = 1 << uint32(exeIDToStackDeltasSize+cfg.MapScaleFactor)
+		adaption[mapName] = 1 << uint32(min(perHost, 30-i)+cfg.MapScaleFactor)
 	}
 
 	noPrealloc := probeNoPrealloc()
@@ -781,6 +805,8 @@ func loadAllMaps(coll *cebpf.CollectionSpec, cfg *Config,
 			log.Debugf("Size of eBPF map %s: %v", mapName, newSize)
 			mapSpec.MaxEntries = newSize
 		}
+		// Not the tables filled by the thousand: at a container's memory limit an update that needs memory
+		// fails, even when page cache could make room.
 		if noPrealloc && strings.HasPrefix(mapName, "exe_id_to_") &&
 			strings.HasSuffix(mapName, "_stack_deltas") {
 			mapSpec.Flags |= features.BPF_F_NO_PREALLOC
@@ -1278,6 +1304,12 @@ func terminatePerfEvents(events []*perf.Event) {
 	}
 }
 
+// SamplePeriod is the time between two samples of a CPU, in nanoseconds. prioby: not 1/n s, which comes into step with work that
+// repeats at a fixed rate (a timer, a load test): it is then hit every time or never. With the golden ratio in it no such rate is.
+func SamplePeriod(samplesPerSecond int) uint64 {
+	return uint64(1e9 / (float64(samplesPerSecond) - 0.381966))
+}
+
 // AttachTracer attaches the main tracer entry point to the perf interrupt events. The tracer
 // entry point is always the native tracer. The native tracer will determine when to invoke the
 // interpreter tracers based on address range information.
@@ -1286,9 +1318,12 @@ func (t *Tracer) AttachTracer(targetCPUs []int) error {
 	if !ok {
 		return errors.New("entry program is not available")
 	}
+	if t.BeforeSample != nil {
+		tracerProg = t.BeforeSample(tracerProg)
+	}
 
 	perfAttribute := new(perf.Attr)
-	perfAttribute.SetSampleFreq(uint64(t.samplesPerSecond))
+	perfAttribute.SetSamplePeriod(SamplePeriod(t.samplesPerSecond))
 	if err := perf.CPUClock.Configure(perfAttribute); err != nil {
 		return fmt.Errorf("failed to configure software perf event: %v", err)
 	}

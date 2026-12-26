@@ -59,6 +59,7 @@ BPF_RODATA_VAR(bool, ruby_skip_native_resume, false)
 // https://github.com/ruby/ruby/blob/v3_4_5/gc/default/default.c#L459-L464
 #define GC_MODE_MASK 0x00000003 // bits 0-1 (2 bits for mode)
 #define GC_DURING_GC (1 << 5)   // bit 5
+#define GC_MODE_COMPACTING 3
 
 // Save on read ops by reading the whole control frame struct
 // as technically this reads too much memory
@@ -585,7 +586,7 @@ static EBPF_INLINE int unwind_ruby(struct pt_regs *ctx)
   if (!current_ctx_addr) {
     goto exit;
   }
-  if (rubyinfo->has_objspace) {
+  if (rubyinfo->has_objspace && !record->rubyUnwindState.stack_ptr) {
     bool is_gc = false;
     u8 gc_mode = 0;
 
@@ -594,10 +595,12 @@ static EBPF_INLINE int unwind_ruby(struct pt_regs *ctx)
       goto exit;
 
     if (is_gc) {
-      // GC is active - skip profiling
-      unwinder = PROG_UNWIND_STOP;
-      error    = push_ruby(&record->state, &record->trace, RUBY_FRAME_TYPE_GC, gc_mode, 0, 0);
-      goto exit;
+      // prioby: the methods follow, the innermost is the one that allocated. Upstream stops here.
+      error = push_ruby(&record->state, &record->trace, RUBY_FRAME_TYPE_GC, gc_mode, 0, 0);
+      if (error || gc_mode == GC_MODE_COMPACTING) { // what describes the methods is being moved
+        unwinder = PROG_UNWIND_STOP;
+        goto exit;
+      }
     }
   }
 

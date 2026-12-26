@@ -47,6 +47,11 @@ func TestJavaSymbolExtraction(t *testing.T) {
 		assert.Equal(t, str[:i], got.String(), "symbol length %d mismatched read", i)
 		ii.addrToSymbol.Purge()
 	}
+
+	// A short symbol just before memory that is not mapped
+	at := len(sym) - 4 - 5
+	binary.LittleEndian.PutUint16(sym[at+2:], 5)
+	assert.Equal(t, "aaaaa", ii.getSymbol(libpf.Address(at)).String())
 }
 
 // TestStubsMapRace verifies there is no data race on concurrent

@@ -24,12 +24,14 @@ type cachingReader struct {
 func (cr *cachingReader) ReadByte() (byte, error) {
 	// Readahead to buffer if needed
 	if cr.i >= len(cr.buf) {
-		cr.i = 0
-		_, err := cr.r.ReadAt(cr.buf, cr.addr)
-		if err != nil {
+		// The data can end just before memory that is not mapped: take what is there.
+		cr.buf = cr.buf[:cap(cr.buf)]
+		n, err := cr.r.ReadAt(cr.buf, cr.addr)
+		cr.buf, cr.i = cr.buf[:n], 0
+		if n == 0 {
 			return 0, err
 		}
-		cr.addr += int64(len(cr.buf))
+		cr.addr += int64(n)
 	}
 	// Return byte from buffer
 	b := cr.buf[cr.i]

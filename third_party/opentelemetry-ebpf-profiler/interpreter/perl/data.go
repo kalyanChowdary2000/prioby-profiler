@@ -66,7 +66,8 @@ type perlData struct {
 		// https://github.com/Perl/perl5/blob/v5.32.0/cv.h#L13-L16
 		xpvcv struct {
 			xcv_flags uint
-			xcv_gv    uint
+			xcv_gv    uint // or its name (HEK), see resolve_cv_egv
+			xcv_stash uint
 		}
 		// xpvgv struct (XPVGV) is "Glob Value object" (the data GV points to)
 		// https://github.com/Perl/perl5/blob/v5.32.0/sv.h#L571-L575
@@ -173,12 +174,12 @@ func newData(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo,
 	version := perlVersion(verBytes[0], verBytes[1], verBytes[2])
 	log.Debugf("Perl version %v.%v.%v", verBytes[0], verBytes[1], verBytes[2])
 
-	// Currently tested and supported 5.28.x - 5.42.x.
+	// Currently tested and supported 5.28.x - 5.44.x.
 	// Could possibly support older Perl versions somewhere back to 5.14-5.20, by just
 	// checking the introspection offset validity. 5.14 had major rework for internals.
 	// And 5.18 had some HV related changes.
 	minVer := perlVersion(5, 28, 0)
-	maxVer := perlVersion(5, 43, 0)
+	maxVer := perlVersion(5, 45, 0)
 	if version < minVer || version >= maxVer {
 		return nil, fmt.Errorf("unsupported Perl %d.%d.%d (need >= %d.%d and < %d.%d)",
 			verBytes[0], verBytes[1], verBytes[2],
@@ -258,6 +259,7 @@ func newData(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo,
 	vms.sv.sizeof = 0x18
 	vms.xpvcv.xcv_flags = 0x5c
 	vms.xpvcv.xcv_gv = 0x38
+	vms.xpvcv.xcv_stash = 0x20
 	vms.xpvgv.xivu_namehek = 0x20
 	vms.xpvgv.xgv_stash = 0x28
 	vms.xpvhv.xhv_max = 0x18
@@ -282,6 +284,10 @@ func newData(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo,
 
 	if version >= perlVersion(5, 40, 0) {
 		vms.xpvhv_aux.sizeof = 0x70
+	}
+
+	if version >= perlVersion(5, 43, 0) {
+		vms.xpvhv_aux.sizeof = 0x78
 	}
 
 	if err = ebpf.UpdateInterpreterOffsets(support.ProgUnwindPerl,

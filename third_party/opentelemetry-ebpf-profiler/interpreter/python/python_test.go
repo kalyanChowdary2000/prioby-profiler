@@ -9,7 +9,17 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"go.opentelemetry.io/ebpf-profiler/support"
+	"go.opentelemetry.io/ebpf-profiler/tls"
 )
+
+func TestWalkLineTable(t *testing.T) {
+	// Python 3.10 stores byte lengths and signed line deltas.
+	m := &pythonCodeObject{lineTable: []byte{4, 1, 2, 0, 2, 0x80, 4, 2, 2, 0xff}}
+	for index, want := range []uint32{1, 1, 1, 0, 3, 3, 2, 0} {
+		assert.Equal(t, want, walkLineTable(m, uint32(index)), "code unit %d", index)
+	}
+}
 
 func TestValidateMaxValue(t *testing.T) {
 	type testStruct struct {
@@ -118,5 +128,25 @@ func TestPythonRegexs(t *testing.T) {
 			assert.Falsef(t, regex.MatchString(s),
 				"%v should not match: %v", regex.String(), s)
 		}
+	}
+}
+
+// prioby: where _Py_tss_gilstate of Python 3.15 is, as the loader leaves it.
+func TestFixedDistance(t *testing.T) {
+	for name, tc := range map[string]struct {
+		info    support.TLSVarInfo
+		pending *tls.VarLocation
+		block   int32
+		want    int16
+	}{
+		"python:3.15-slim, arm64":            {info: support.TLSVarInfo{Tls_offset: 0x28, Valid: true}, want: 0x28},
+		"python:3.15-slim, x86-64":           {pending: &tls.VarLocation{ModuleID: 1, Offset: 0x18}, block: -48, want: -24},
+		"x86-64 with a preloaded library":    {pending: &tls.VarLocation{ModuleID: 2, Offset: 0x18}, block: -48},
+		"arm64, libpython opened by dlopen":  {pending: &tls.VarLocation{ModuleID: 1, Offset: 0x18}},
+		"further away than the kernel reads": {info: support.TLSVarInfo{Tls_offset: 0x9000, Valid: true}},
+	} {
+		got, err := fixedDistance(tc.info, tc.pending, tc.block)
+		assert.Equal(t, tc.want, got, name)
+		assert.Equal(t, tc.want == 0, err != nil, name)
 	}
 }

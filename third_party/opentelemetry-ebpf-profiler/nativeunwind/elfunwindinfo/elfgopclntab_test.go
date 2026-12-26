@@ -4,8 +4,12 @@
 package elfunwindinfo
 
 import (
+	"debug/elf"
 	"fmt"
+	"io"
 	"math"
+	"os"
+	"runtime"
 	"testing"
 	"unsafe"
 
@@ -314,4 +318,42 @@ func TestGetFuncOverflow(t *testing.T) {
 			assert.GreaterOrEqual(t, tabEnd, funEnd)
 		})
 	}
+}
+
+// partReader counts the bytes read of one part of a file.
+type partReader struct {
+	io.ReaderAt
+	from, to, n int64
+}
+
+func (r *partReader) ReadAt(p []byte, off int64) (int, error) {
+	r.n += max(0, min(off+int64(len(p)), r.to)-max(off, r.from))
+	return r.ReaderAt.ReadAt(p, off)
+}
+
+// TestOpenReadsNoData: each Go program of the host is opened, so next to nothing of its data, which can be many MB, is read
+// for that, and little when its functions are named.
+func TestOpenReadsNoData(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("this test's own program is no ELF file")
+	}
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	f, err := os.Open(exe)
+	require.NoError(t, err)
+	defer f.Close()
+	r := &partReader{ReaderAt: f}
+	ef, err := pfelf.NewFile(r, 0, false)
+	require.NoError(t, err)
+	for _, p := range ef.Progs {
+		if p.Type == elf.PT_LOAD && p.Flags&elf.PF_W != 0 {
+			r.from, r.to = int64(p.Off), int64(p.Off+p.Filesz)
+		}
+	}
+	require.Greater(t, r.to-r.from, int64(50_000))
+	g, err := NewGopclntab(ef)
+	require.NoError(t, err)
+	assert.Less(t, r.n, int64(100)) // where the code starts
+	assert.NotEmpty(t, g.funcdata())
+	assert.Less(t, r.n, int64(2000))
 }

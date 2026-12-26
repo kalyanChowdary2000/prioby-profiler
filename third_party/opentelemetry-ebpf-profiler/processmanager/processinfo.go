@@ -186,6 +186,25 @@ func (pm *ProcessManager) updatePIDAnonymousMappingInterest(pid libpf.PID, enabl
 	return nil
 }
 
+// movedByExec (prioby) tells whether a file that the process had mapped is now at another address. A launcher written in
+// Python (ddtrace-run, poetry run) execs the app's Python: the same files, with libpython somewhere else, and with the old
+// address the app had no Python frames.
+func (pm *ProcessManager) movedByExec(pid libpf.PID, oid util.OnDiskFileIdentifier, bias libpf.Address) bool {
+	info, moved := pm.pidToProcessInfo[pid], false
+	if info == nil {
+		return false
+	}
+	for i := range info.mappings {
+		if m := &info.mappings[i]; m.GetOnDiskFileIdentifier() == oid {
+			if m.Vaddr-m.FrameMapping.Value().Start == bias {
+				return false
+			}
+			moved = true
+		}
+	}
+	return moved
+}
+
 // handleNewInterpreter is called to process new executable memory mappings. It uses the
 // process manager to attach to the process/memory mapping if it is discovered that the
 // memory mapping corresponds with an interpreter.
@@ -203,19 +222,25 @@ func (pm *ProcessManager) handleNewInterpreter(pr process.Process, m *process.Ra
 	// The same interpreter can be found multiple times under various different
 	// circumstances. Check if this is already handled.
 	pid := pr.PID()
-	if _, ok := pm.interpreters[pid]; ok {
-		if _, ok := pm.interpreters[pid][oid]; ok {
+	if old, ok := pm.interpreters[pid][oid]; ok {
+		if !pm.movedByExec(pid, oid, bias) {
 			return anonymousMappingsWanted, nil
 		}
+		if err := old.Detach(pm.ebpf, pid); err != nil {
+			log.Errorf("Failed to unload interpreter for PID %d: %v", pid, err)
+		}
+		delete(pm.interpreters[pid], oid)
 	}
 	// Slow path: Interpreter detection or attachment needed
 	var instance interpreter.Instance
-	var err error
-	if ma, ok := data.(interpreter.MappingAttacher); ok && m != nil {
-		instance, err = ma.AttachMapping(pm.ebpf, pr, m, bias, pr.GetRemoteMemory())
-	} else {
-		instance, err = data.Attach(pm.ebpf, pid, bias, pr.GetRemoteMemory())
-	}
+	err := pfelf.Guard(func() (err error) {
+		if ma, ok := data.(interpreter.MappingAttacher); ok && m != nil {
+			instance, err = ma.AttachMapping(pm.ebpf, pr, m, bias, pr.GetRemoteMemory())
+		} else {
+			instance, err = data.Attach(pm.ebpf, pid, bias, pr.GetRemoteMemory())
+		}
+		return err
+	})
 	if err != nil {
 		return anonymousMappingsWanted, fmt.Errorf("failed to attach to %v in PID %v: %w",
 			data, pid, err)
@@ -276,10 +301,22 @@ func (pm *ProcessManager) getELFInfo(pr process.Process, mapping *process.RawMap
 	}
 
 	var fileID libpf.FileID
-	ef, err := elfRef.GetELF()
-	if err == nil {
-		fileID, err = pr.CalculateMappingFileID(mapping)
-	}
+	var gnuBuildID, goBuildID string
+	err := pfelf.Guard(func() error {
+		ef, err := elfRef.GetELF()
+		if err != nil {
+			return err
+		}
+		if fileID, err = pr.CalculateMappingFileID(mapping); err != nil {
+			return err
+		}
+		gnuBuildID, _ = ef.GetBuildID()
+		if ef.IsGolang() {
+			goBuildID, _ = ef.GetGoBuildID()
+		}
+		info.addressMapper = ef.GetAddressMapper()
+		return nil
+	})
 	if err != nil {
 		info.err = err
 		// It is possible that the process has exited, and the mapping
@@ -300,11 +337,6 @@ func (pm *ProcessManager) getELFInfo(pr process.Process, mapping *process.RawMap
 		// filename mapped in as the executable.
 		baseName = "<anonymous-blob>"
 	}
-	gnuBuildID, _ := ef.GetBuildID()
-	goBuildID := ""
-	if ef.IsGolang() {
-		goBuildID, _ = ef.GetGoBuildID()
-	}
 
 	info.mappingFile = libpf.NewFrameMappingFile(libpf.FrameMappingFileData{
 		FileID:     fileID,
@@ -313,14 +345,13 @@ func (pm *ProcessManager) getELFInfo(pr process.Process, mapping *process.RawMap
 		GoBuildID:  goBuildID,
 	})
 
-	info.addressMapper = ef.GetAddressMapper()
 	pm.elfInfoCache.Add(key, info)
 
+	// prioby: no DebuglinkFileName, which nobody reads here: finding it reads the whole debug file.
 	pm.exeReporter.ReportExecutable(&reporter.ExecutableMetadata{
-		MappingFile:       info.mappingFile,
-		Process:           pr,
-		Mapping:           mapping,
-		DebuglinkFileName: ef.DebuglinkFileName(elfRef.FileName(), elfRef),
+		MappingFile: info.mappingFile,
+		Process:     pr,
+		Mapping:     mapping,
 	})
 
 	return info
@@ -403,6 +434,11 @@ func (pm *ProcessManager) processRemovedInterpreters(pid libpf.PID,
 
 var errInvalidVirtualAddress = errors.New("invalid ELF virtual address")
 
+// OpenProgram: prioby: opens the program of a process, mapped from path, where it lies on the host; nil: it is not seen there, or is
+// another file. What is mapped holds the file system it was opened on, and the line table of a Go program is mapped for as long as
+// anybody runs it: opened through /proc it would hold that of its first container, whose space is not free again when it is removed.
+var OpenProgram func(pid libpf.PID, path string) *os.File
+
 func (pm *ProcessManager) newFrameMapping(pr process.Process, m *process.RawMapping,
 	anonymousMappingsWanted bool,
 ) (libpf.FrameMapping, bool, error) {
@@ -411,6 +447,11 @@ func (pm *ProcessManager) newFrameMapping(pr process.Process, m *process.RawMapp
 	// memory. Auxiliary opens such as .gnu_debuglink targets go through the
 	// pr fs.FS.
 	elfRef := pfelf.NewReferenceWithOpenFunc(m.Path, pr, func() (*pfelf.File, error) {
+		if OpenProgram != nil {
+			if f := OpenProgram(pr.PID(), m.Path); f != nil {
+				return pfelf.NewFileFromFS(f)
+			}
+		}
 		f, err := pr.OpenMappingFile(m)
 		if err != nil {
 			return nil, fmt.Errorf("OpenMappingFile path=%q vaddr=%#x: %w",
@@ -538,7 +579,8 @@ func (pm *ProcessManager) processPIDExit(pid libpf.PID) {
 		deleted += pm.processRemovedMapping(pid, &info.mappings[idx])
 	}
 	pm.pidPageToMappingInfoSize -= min(pm.pidPageToMappingInfoSize, deleted)
-	pm.processRemovedInterpreters(pid, libpf.Set[util.OnDiskFileIdentifier]{})
+	// prioby: the interpreters stay until ProcessedUntil: the last stacks are still to come. Without them, a frame had no name,
+	// and was kept like this in the cache that all processes of the program share.
 
 	for a := range pm.attachedProbes[pid] {
 		a.Detach(pid)
@@ -665,6 +707,24 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 	previousAnonymousMappingsWanted := collectAnonymousMappings
 	pm.mu.Unlock()
 
+	// prioby: the old image's interpreters go before the new one's come, not after: the kernel's tables have one entry per
+	// PID and runtime, so that detaching runc init, a Go program, took away the entry of the Go app it had become.
+	// Not when the process has ended: its last stacks are still to come.
+	if updateProcessMeta && numInterpreters > 0 {
+		if _, err := pr.IterateMappings(func(process.RawMapping) bool { return true }); err == nil {
+			pm.mu.Lock()
+			collectAnonymousMappings = pm.processRemovedInterpreters(pid, nil)
+			// With its mappings: a frame that has one is kept for all processes of its file, now without a name.
+			numChanges := uint64(0)
+			for idx := range oldMappings {
+				numChanges += pm.processRemovedMapping(pid, &oldMappings[idx])
+			}
+			pm.pidPageToMappingInfoSize -= min(pm.pidPageToMappingInfoSize, numChanges)
+			info.mappings, oldMappings = nil, nil
+			pm.mu.Unlock()
+		}
+	}
+
 	// Create a lookup map for the old mappings
 	mpRemove := make(map[uint64]*Mapping, len(oldMappings))
 	for idx := range oldMappings {
@@ -760,6 +820,11 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 	pm.mappingStats.numProcParseErrors.Add(numParseErrors)
 
 	if err != nil {
+		if !errors.Is(err, process.ErrCallbackStopped) {
+			for _, m := range mpAdd { // prioby: nothing else gives these back, and their files stayed loaded for ever
+				_ = pm.eim.DecRef(host.FileIDFromLibpf(m.FrameMapping.Value().File.Value().FileID))
+			}
+		}
 		switch {
 		case errors.Is(err, process.ErrCallbackStopped):
 			// Defensive: the current callback does not stop early, but the
@@ -854,7 +919,9 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 
 	// Synchronize all interpreters with updated mappings
 	for _, instance := range interpreters {
-		err := instance.SynchronizeMappings(pm.ebpf, pm.exeReporter, pr, interpreterMappings.mappings())
+		err := pfelf.Guard(func() error {
+			return instance.SynchronizeMappings(pm.ebpf, pm.exeReporter, pr, interpreterMappings.mappings())
+		})
 		if err != nil {
 			if alive, _ := isPIDLive(pid); alive {
 				log.Debugf("Failed to handle new anonymous mapping for PID %d: %v", pid, err)

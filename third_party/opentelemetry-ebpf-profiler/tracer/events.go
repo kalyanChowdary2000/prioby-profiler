@@ -160,8 +160,6 @@ func (t *Tracer) startTraceEventMonitor(ctx context.Context,
 		var oldKTime, minKTime int64
 		var eventCount int
 
-		pollTicker := time.NewTicker(t.intervals.TracePollInterval())
-		defer pollTicker.Stop()
 	PollLoop:
 		for {
 			// We use two selects to avoid starvation in scenarios where the kernel
@@ -174,11 +172,16 @@ func (t *Tracer) startTraceEventMonitor(ctx context.Context,
 				// Continue below
 			}
 
+			// prioby: asked for each time, not a ticker: the collector reads its other rings at the same moments
+			pause := t.intervals.TracePollInterval()
+			if eventCount == maxEvents { // prioby: there are more
+				pause = 0
+			}
 			select {
 			// This context cancellation check may not execute in timely manner
 			case <-ctx.Done():
 				break PollLoop
-			case <-pollTicker.C:
+			case <-time.After(pause):
 				// Continue execution below
 			}
 
@@ -252,7 +255,7 @@ func (t *Tracer) startTraceEventMonitor(ctx context.Context,
 			// ProcessedUntil if there is a pending oldKTime that we
 			// haven't yet propagated to the rest of the agent.
 			// This introduces both an upper bound to ProcessedUntil
-			// call frequency (dictated by pollTicker) but also skips calls
+			// call frequency (dictated by TracePollInterval) but also skips calls
 			// when none are needed (e.g. no trace events have been read).
 			//
 			// We use oldKTime instead of minKTime (except when the latter is

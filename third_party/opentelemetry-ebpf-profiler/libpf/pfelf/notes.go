@@ -88,6 +88,9 @@ func visitNotes(rdr *pfbufio.Reader, visitor func(uint64, []byte) bool) error {
 		case nil:
 			// Nothing
 		case pfbufio.ErrBufferTooSmall:
+			if int64(alignedSize) > rdr.Remaining() {
+				return io.ErrUnexpectedEOF
+			}
 			if cap(buf) < alignedSize {
 				buf = make([]byte, alignedSize)
 			}

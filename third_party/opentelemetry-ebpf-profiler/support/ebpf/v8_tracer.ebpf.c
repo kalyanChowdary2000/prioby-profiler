@@ -11,6 +11,7 @@
 #include "v8_tracer.h"
 #include "bpfdefs.h"
 #include "tracemgmt.h"
+#include "tsd.h"
 #include "types.h"
 
 // The number of V8 frames to unwind per frame-unwinding eBPF program.
@@ -192,8 +193,8 @@ unwind_one_v8_frame(PerCPURecord *record, V8ProcInfo *vi, u64 isolate_group, boo
   if (vi->leaptiering) {
     // Under leaptiering the JSFunction no longer stores a Code pointer. Instead it
     // holds a 32-bit JSDispatchHandle (at the same offset the Code pointer used to
-    // occupy) that indexes the per-IsolateGroup JSDispatchTable, whose entry encodes
-    // the current Code pointer.
+    // occupy) that indexes the JSDispatchTable of the IsolateGroup (of the Isolate since
+    // V8 14.6), whose entry encodes the current Code pointer.
     if (!isolate_group) {
       DEBUG_PRINT("v8: leaptiering: default isolate group not initialized");
       increment_metric(metricID_UnwindV8ErrBadCode);
@@ -413,8 +414,17 @@ static EBPF_INLINE int unwind_v8(struct pt_regs *ctx)
 
   // IsolateGroup::default_isolate_group_ is set in V8::Initialize(), so read it
   // here instead of at attach time. It is zero until V8 has been initialized.
+  // Since V8 14.6 the JSDispatchTable is in the thread's isolate, which then takes
+  // the group's place.
   u64 isolate_group = 0;
-  if (
+  if (vi->leaptiering && tls_var_valid(&vi->isolate)) {
+    void *tp_base;
+    if (
+      tsd_get_base(&tp_base) ||
+      tls_read_var(&vi->isolate, tp_base, (void **)&isolate_group) != TLS_READ_OK) {
+      isolate_group = 0;
+    }
+  } else if (
     vi->leaptiering &&
     bpf_probe_read_user(
       &isolate_group, sizeof(isolate_group), (void *)vi->default_isolate_group_addr)) {

@@ -10,8 +10,11 @@ import (
 	"runtime"
 	"sync/atomic"
 	"syscall"
-	"unsafe"
 )
+
+// maxFileSize is far above any executable's size. A sparse file can be terabytes long and cost its owner nothing: some
+// of them mapped at once would take all of this process's address space.
+const maxFileSize = 16 << 30
 
 // ReaderAt reads a memory-mapped file.
 //
@@ -76,11 +79,11 @@ func (r *ReaderAt) ReadAt(p []byte, off int64) (int, error) {
 
 // Subslice returns a subset of the mmapped backed data.
 func (r *ReaderAt) Subslice(offset, length int) ([]byte, error) {
-	if offset+length > r.Len() {
+	if offset < 0 || length < 0 || offset > r.Len()-length { // from a file's headers: can be anything
 		return nil, fmt.Errorf("requested data %x-%x exceeds %x: %w",
 			offset, offset+length, r.Len(), io.EOF)
 	}
-	return unsafe.Slice((*byte)(unsafe.Pointer(&r.data[offset])), length), nil
+	return r.data[offset : offset+length : offset+length], nil
 }
 
 // Open memory-maps the named file for reading.
@@ -115,8 +118,17 @@ func OpenFile(f *os.File) (*ReaderAt, error) {
 	if size < 0 {
 		return nil, fmt.Errorf("mmap: negative file size")
 	}
-	if size != int64(int(size)) {
+	if size > maxFileSize {
 		return nil, fmt.Errorf("mmap: too large file size")
+	}
+
+	// To read a hole of a file in memory (tmpfs, memfd) through a mapping fills it, and this process pays: gigabytes, for a
+	// file that takes none. The caller reads it without a mapping then.
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int64(st.Blocks)*512 < size {
+		var fs syscall.Statfs_t
+		if err := syscall.Fstatfs(int(f.Fd()), &fs); err != nil || int64(fs.Type) == 0x01021994 { // TMPFS_MAGIC
+			return nil, errors.New("mmap: a file in memory with holes")
+		}
 	}
 
 	data, err := syscall.Mmap(int(f.Fd()), 0, int(size), syscall.PROT_READ, syscall.MAP_SHARED)

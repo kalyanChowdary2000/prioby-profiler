@@ -7,17 +7,22 @@ import (
 	"errors"
 	"fmt"
 	"sync/atomic"
+	"unsafe"
 
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
 
 	"github.com/elastic/go-freelru"
 
 	"go.opentelemetry.io/ebpf-profiler/interpreter"
+	"go.opentelemetry.io/ebpf-profiler/libc"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/metrics"
 	npsr "go.opentelemetry.io/ebpf-profiler/nopanicslicereader"
+	"go.opentelemetry.io/ebpf-profiler/process"
 	"go.opentelemetry.io/ebpf-profiler/remotememory"
+	"go.opentelemetry.io/ebpf-profiler/reporter"
 	"go.opentelemetry.io/ebpf-profiler/successfailurecounter"
+	"go.opentelemetry.io/ebpf-profiler/support"
 	"go.opentelemetry.io/ebpf-profiler/util"
 )
 
@@ -60,9 +65,56 @@ type phpInstance struct {
 	// addrToFunction maps a PHP Function object to a phpFunction which caches
 	// the needed data from it.
 	addrToFunction *freelru.LRU[libpf.Address, *phpFunction]
+
+	// ztsData is what the tracer has of a ZTS build once it is located, nil in other builds (locateGlobals).
+	ztsData *support.PHPProcInfo
+	located bool
+	bias    libpf.Address
+	dtv     libc.DTVInfo
+}
+
+// locateGlobals hands the data of a ZTS build to the tracer as soon as the thread's pointer to the globals can be
+// found: the C library's part (dtv) may still be missing, or the dynamic loader may not have reached libphp.so yet. On
+// arm64 that cannot be told from an answer, so the place is looked up again each time the process is read.
+func (i *phpInstance) locateGlobals(ebpf interpreter.EbpfHandler, pid libpf.PID) error {
+	if i.ztsData == nil {
+		return nil
+	}
+	info, pending, err := i.d.tsrmCache.Locate(i.rm, i.bias)
+	if pending != nil {
+		info, err = pending.VarInfo(i.dtv)
+	}
+	if err != nil {
+		log.Debugf("PHP PID %d: globals not located: %v", pid, err)
+		return nil
+	}
+	offset := i.rm.Uint64(libpf.Address(i.ztsData.Current_execute_data))
+	if i.located && info == i.ztsData.Tls && offset == i.ztsData.Zts_offset {
+		return nil
+	}
+	i.ztsData.Tls, i.ztsData.Zts_offset = info, offset
+	if err := ebpf.UpdateProcData(libpf.PHP, pid, unsafe.Pointer(i.ztsData)); err != nil {
+		return err
+	}
+	i.located = true
+	return nil
+}
+
+func (i *phpInstance) UpdateLibcInfo(ebpf interpreter.EbpfHandler, pid libpf.PID,
+	info libc.LibcInfo) error {
+	i.dtv = info.DTVInfo
+	return i.locateGlobals(ebpf, pid)
+}
+
+func (i *phpInstance) SynchronizeMappings(ebpf interpreter.EbpfHandler,
+	_ reporter.ExecutableReporter, pr process.Process, _ []process.RawMapping) error {
+	return i.locateGlobals(ebpf, pr.PID())
 }
 
 func (i *phpInstance) Detach(ebpf interpreter.EbpfHandler, pid libpf.PID) error {
+	if i.ztsData != nil && !i.located {
+		return nil
+	}
 	return ebpf.DeleteProcData(libpf.PHP, pid)
 }
 

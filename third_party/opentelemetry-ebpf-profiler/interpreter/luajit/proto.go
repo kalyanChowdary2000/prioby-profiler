@@ -28,6 +28,7 @@ const (
 	stringGCType  = 4
 	//https://github.com/openresty/luajit2/blob/7952882d/src/lj_def.h#L66
 	byteCodeMax = 1 << 26
+	sizeptMax   = 1 << 26
 )
 
 type GCobj struct {
@@ -103,6 +104,10 @@ func newProto(rm remotememory.RemoteMemory, pt libpf.Address) (*proto, error) {
 	}
 	if bad(p.lineinfo) || bad(p.uvinfo) || bad(p.varinfo) {
 		return nil, errors.New("invalid GCproto object")
+	}
+	// The bytecode, the constants and the names are in the object: its size limits what is read below.
+	if p.sizept > sizeptMax || uint64(p.sizebc)*4 > uint64(p.sizept) || uint64(p.sizekgc)*8 > uint64(p.sizept) || p.varinfo < p.uvinfo {
+		return nil, errors.New("invalid GCproto size")
 	}
 
 	// string data is stored after the GCstr object

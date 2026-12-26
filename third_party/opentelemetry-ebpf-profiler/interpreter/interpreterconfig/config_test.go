@@ -23,3 +23,10 @@ func TestNoInterpreters(t *testing.T) {
 		require.Truef(t, interpreter.IsDisabled(), "Config.%s is enabled", fieldType.Name)
 	}
 }
+
+func TestCUDAMaps(t *testing.T) {
+	cfg := AllInterpreters()
+	require.True(t, cfg.IsMapEnabled("cupti_events") && cfg.IsMapEnabled("cubin_seen"))
+	cfg.CUDA.Disabled = true
+	require.False(t, cfg.IsMapEnabled("cupti_events") || cfg.IsMapEnabled("cubin_seen"))
+}

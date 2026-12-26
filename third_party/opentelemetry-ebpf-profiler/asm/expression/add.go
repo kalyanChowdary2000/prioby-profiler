@@ -32,5 +32,8 @@ func Add(vs ...Expression) Expression {
 	if len(oss) == 1 {
 		return oss[0]
 	}
+	if len(oss) > 64 { // each "add rax, rax" of a program doubles them; no pattern has more than a few
+		return Named("a sum of too many parts")
+	}
 	return newOp(opAdd, oss)
 }

@@ -2,6 +2,7 @@
 
 #include "bpfdefs.h"
 #include "tracemgmt.h"
+#include "tsd.h"
 #include "types.h"
 
 // The number of PHP frames to unwind per frame-unwinding eBPF program. If
@@ -199,6 +200,25 @@ static EBPF_INLINE int walk_php_stack(PerCPURecord *record, PHPProcInfo *phpinfo
   return unwinder;
 }
 
+// zts_current_execute_data returns the address of the current thread's
+// executor_globals.current_execute_data in a ZTS build, or NULL.
+static EBPF_INLINE void *zts_current_execute_data(PHPProcInfo *phpinfo)
+{
+  // The offset is read only once: PHP 8.6 does not read it itself any more, and on some CPUs a page
+  // that its process has not read for long is out of our reach.
+  if (!phpinfo->zts_offset) {
+    bpf_probe_read_user(
+      &phpinfo->zts_offset, sizeof(phpinfo->zts_offset), (void *)phpinfo->current_execute_data);
+  }
+  void *tp_base, *block;
+  if (
+    !phpinfo->zts_offset || tsd_get_base(&tp_base) ||
+    tls_read_var(&phpinfo->tls, tp_base, &block) != TLS_READ_OK || !block) {
+    return NULL;
+  }
+  return block + phpinfo->zts_offset + phpinfo->zts_current_execute_data;
+}
+
 // unwind_php is the tail call destination for PROG_UNWIND_PHP.
 static EBPF_INLINE int unwind_php(struct pt_regs *ctx)
 {
@@ -223,13 +243,10 @@ static EBPF_INLINE int unwind_php(struct pt_regs *ctx)
 
   if (!record->phpUnwindState.zend_execute_data) {
     // Get executor_globals.current_execute_data
-    if (bpf_probe_read_user(
-          &record->phpUnwindState.zend_execute_data,
-          sizeof(void *),
-          (void *)phpinfo->current_execute_data)) {
-      DEBUG_PRINT(
-        "Failed to read executor_globals.current_execute data (0x%lx)",
-        phpinfo->current_execute_data);
+    void *current = tls_var_valid(&phpinfo->tls) ? zts_current_execute_data(phpinfo)
+                                                 : (void *)phpinfo->current_execute_data;
+    if (bpf_probe_read_user(&record->phpUnwindState.zend_execute_data, sizeof(void *), current)) {
+      DEBUG_PRINT("Failed to read executor_globals.current_execute data (0x%lx)", (u64)current);
       increment_metric(metricID_UnwindPHPErrBadCurrentExecuteData);
       goto exit;
     }

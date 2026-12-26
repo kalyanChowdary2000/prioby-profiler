@@ -129,6 +129,8 @@ func (cfg *Config) IsMapEnabled(mapName string) bool {
 		return !cfg.BEAM.IsDisabled()
 	case luajit.BPFMapName:
 		return !cfg.LuaJIT.IsDisabled()
+	case "cupti_events", "cubin_seen": // the large maps of the CUDA probes
+		return !cfg.CUDA.IsDisabled()
 	case golang.BPFMapName, threadcontext.BPFMapName, nodev8.BPFMapName:
 		// go_procs is read from collect_trace (preloaded into the PerCPURecord),
 		// and thread_context_procs from unwind_stop, so both must always be loaded

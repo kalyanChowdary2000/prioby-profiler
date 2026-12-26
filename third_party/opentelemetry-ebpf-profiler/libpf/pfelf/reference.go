@@ -6,7 +6,13 @@
 
 package pfelf // import "go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 
-import "io/fs"
+import (
+	"fmt"
+	"io/fs"
+)
+
+// maxProgs is more program headers than any linker writes (some ten). Each address that is looked up is compared with all.
+const maxProgs = 256
 
 // Reference is a reference to an ELF file which is loaded and cached on demand.
 type Reference struct {
@@ -55,6 +61,10 @@ func (ref *Reference) GetELF() (*File, error) {
 			ref.elfFile, err = ref.open()
 		} else {
 			ref.elfFile, err = OpenFS(ref.FS, FSPath(ref.fileName))
+		}
+		if err == nil && len(ref.elfFile.Progs) > maxProgs {
+			err = fmt.Errorf("%d program headers", len(ref.elfFile.Progs))
+			ref.Close()
 		}
 	}
 	return ref.elfFile, err

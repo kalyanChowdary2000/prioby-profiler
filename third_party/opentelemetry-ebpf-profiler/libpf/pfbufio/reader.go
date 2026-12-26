@@ -80,6 +80,9 @@ func (r *Reader) flush() {
 
 // Init initializes the reader source.
 func (r *Reader) Init(source io.ReaderAt, start, maxLen int64) {
+	if start < 0 || maxLen < 0 { // from a file's headers: nothing to read there
+		start, maxLen = 0, 0
+	}
 	r.source = source
 	r.start = start
 	r.off = start
@@ -291,6 +294,9 @@ func (r *Reader) Discard(n int) (discarded int, err error) {
 // Peek returns the internal buffer for next 'n' bytes if possible.
 // The returned slice points to the internal buffer and is invalid after the next read.
 func (r *Reader) Peek(n int) ([]byte, error) {
+	if n < 0 {
+		return nil, errNegativeCount
+	}
 	if n > r.bufSize {
 		return nil, ErrBufferTooSmall
 	}

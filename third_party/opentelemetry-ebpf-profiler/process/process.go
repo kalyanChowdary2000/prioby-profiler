@@ -593,13 +593,14 @@ func (sp *systemProcess) OpenMappingFile(m *RawMapping) (fs.File, error) {
 	return sp.getMappingFile(m)
 }
 
+// prioby: the time of the last change (ctime), which nobody can set: a new version can have the date of the old one (cp -p, rsync -t).
 func (sp *systemProcess) GetMappingFileLastModified(m *RawMapping) int64 {
 	if !sp.mainThreadExit && m.IsFileBacked() { // one system call, not five: this runs for every mapping of every new process
 		var st unix.Stat_t
 		if err := unix.Stat(fmt.Sprintf("%smap_files/%x-%x", sp.procBase, m.Vaddr, m.Vaddr+m.Length), &st); err != nil {
 			return 0
 		}
-		return st.Mtim.Nano()
+		return st.Ctim.Nano()
 	}
 	f, err := sp.getMappingFile(m)
 	if err != nil {
@@ -608,7 +609,7 @@ func (sp *systemProcess) GetMappingFileLastModified(m *RawMapping) int64 {
 	defer f.Close()
 	var st unix.Stat_t
 	if err := unix.Fstat(int(f.Fd()), &st); err == nil {
-		return st.Mtim.Nano()
+		return st.Ctim.Nano()
 	}
 	return 0
 }

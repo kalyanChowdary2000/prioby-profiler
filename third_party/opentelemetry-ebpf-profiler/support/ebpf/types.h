@@ -513,9 +513,17 @@ typedef struct PyProcInfo {
 
 // PHPProcInfo is a container for the data needed to build a stack trace for a PHP process.
 typedef struct PHPProcInfo {
+  // Address of executor_globals.current_execute_data; in a ZTS build, of executor_globals_offset
   u64 current_execute_data;
   // Return address for JIT code (in Hybrid mode)
   u64 jit_return_address;
+  // prioby: ZTS (thread-safe) builds have the globals once per thread. What executor_globals_offset
+  // holds, 0 until the process has set it
+  u64 zts_offset;
+  // The thread's pointer to its block of globals; invalid in other builds
+  TLSVarInfo tls;
+  // Offset of current_execute_data in executor_globals, for ZTS builds
+  u16 zts_current_execute_data;
   // Offsets for structures we need to access in ebpf
   u8 zend_execute_data_function, zend_execute_data_opline, zend_execute_data_prev_execute_data;
   u8 zend_execute_data_this_type_info, zend_function_type, zend_op_lineno;
@@ -594,12 +602,15 @@ typedef struct RubyProcInfo {
 typedef struct V8ProcInfo {
   // Address of IsolateGroup::default_isolate_group_. It is read at unwind time
   // as V8 only sets it in V8::Initialize(), which may be after attach.
+  // Not used if isolate is valid.
   u64 default_isolate_group_addr;
   // parca: Node.js custom labels (see native_custom_labels.h).
   u64 isolate_sym;
   u32 cped_offset;
   u32 wrapped_object_offset;
   u32 js_dispatch_table_offset;
+  // The thread's pointer to its isolate, valid if that holds the JSDispatchTable (V8 14.6 and later).
+  TLSVarInfo isolate;
   // Introspection data
   u16 type_JSFunction_first, type_JSFunction_last, type_Code, type_SharedFunctionInfo;
   u8 off_HeapObject_map, off_Map_instancetype, off_JSFunction_code, off_JSFunction_shared;

@@ -407,6 +407,8 @@ func TestProcessPIDExitRemovesInterpreters(t *testing.T) {
 	}
 
 	pm.processPIDExit(pid)
+	require.Contains(pm.interpreters, pid) // prioby: for the last stacks
+	pm.ProcessedUntil(times.GetKTime())
 	require.NotContains(pm.interpreters, pid)
 }
 

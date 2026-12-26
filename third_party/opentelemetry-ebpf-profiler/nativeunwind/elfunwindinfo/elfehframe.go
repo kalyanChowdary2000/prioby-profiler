@@ -30,6 +30,20 @@ import (
 // the history. This should allow caching most of the CIEs.
 const cieCacheSize = 128
 
+const (
+	// An entry is as long as its header says, and a hole in the file costs its owner nothing. A compiler's CIE has 20 to
+	// 80 bytes, and the FDE of a function of a megabyte some ten thousand.
+	maxBytesCIE        = 1 << 10
+	maxBytesFDE        = 1 << 20
+	maxBytesFrames     = 512 << 20
+	maxBytesExpression = 1 << 10 // some ten bytes; one part of it takes 24 in memory
+
+	// maxDeltas is the most that the kernel's tables take for one file (getMapID). Reading that many takes some 400 MB.
+	maxDeltas = 1<<support.StackDeltaBucketLargest - 1
+)
+
+var errTooManyDeltas = errors.New("too many stack deltas")
+
 // errUnexpectedType is used internally to detect inconsistent FDE/CIE types
 var errUnexpectedType = errors.New("unexpected FDE/CIE type")
 
@@ -202,6 +216,9 @@ func (r *reader) expression() ([]dwarfExpression, error) {
 		return nil, err
 	}
 	defer r.EndSection()
+	if r.Remaining() > maxBytesExpression {
+		return nil, fmt.Errorf("expression of %d bytes", r.Remaining())
+	}
 
 	expr := make([]dwarfExpression, 0, 8)
 	for r.Remaining() > 0 {
@@ -700,6 +717,9 @@ func (r *reader) parseLengthAndMarker() (en, ciePos int64, err error) {
 // http://dwarfstd.org/doc/DWARF5.pdf §6.4.1
 // https://refspecs.linuxfoundation.org/LSB_5.0.0/LSB-Core-generic/LSB-Core-generic/ehframechpt.html
 func (r *reader) parseCIE(length int64) (*cieInfo, error) {
+	if length > maxBytesCIE {
+		return nil, fmt.Errorf("CIE of %d bytes", length)
+	}
 	if err := r.StartSection(length); err != nil {
 		return nil, err
 	}
@@ -873,6 +893,9 @@ func processCIE(r *reader, ciePos int64, cieCache *lru.LRU[int64, *cieInfo]) (*c
 // http://dwarfstd.org/doc/DWARF5.pdf §6.4.1
 // https://refspecs.linuxfoundation.org/LSB_5.0.0/LSB-Core-generic/LSB-Core-generic/ehframechpt.html
 func (r *reader) parseFDE(id, n int64, ipStart uintptr, cie *cieInfo, ee *elfExtractor) (fdeInfo, error) {
+	if n > maxBytesFDE {
+		return fdeInfo{}, fmt.Errorf("FDE of %d bytes", n)
+	}
 	err := r.StartSection(n)
 	if err != nil {
 		return fdeInfo{}, err
@@ -924,6 +947,10 @@ func (r *reader) parseFDE(id, n int64, ipStart uintptr, cie *cieInfo, ee *elfExt
 		ee.hooks.deltaHook(st.loc, &st.cur, info)
 		bb.Deltas.Add(0, info)
 	} else {
+		if r.Remaining() == 0 {
+			// The CIE's rules hold for all of it: a leaf function in .debug_frame, which has no padding.
+			bb.Deltas.Add(0, st.cur.getUnwindInfo(ee.allowGenericRegs))
+		}
 		for r.Remaining() > 0 {
 			loc := st.loc
 			if err := st.step(r); err != nil {
@@ -1032,7 +1059,7 @@ func (ee *elfExtractor) walkFDEs(ef *pfelf.File, frames elfRegion, debugFrame bo
 	}
 
 	// Walk the section, and process each CIE and FDE it contains
-	rdr := pfbufio.NewReader(ef.Underlying(), frames.offset, frames.length)
+	rdr := pfbufio.NewReader(ef.Underlying(), frames.offset, min(frames.length, maxBytesFrames))
 	defer pfbufio.PutReader(rdr)
 
 	r := &reader{
@@ -1065,6 +1092,9 @@ func (ee *elfExtractor) walkFDEs(ef *pfelf.File, frames elfRegion, debugFrame bo
 			}
 			if _, err = r.parseFDE(id, n, 0, cie, ee); err != nil {
 				return fmt.Errorf("failed to parse FDE %#x: %v", id, err)
+			}
+			if ee.intervals.NumDeltas > maxDeltas || len(ee.intervals.Blocks) > maxFuncs {
+				return errTooManyDeltas
 			}
 		}
 	}

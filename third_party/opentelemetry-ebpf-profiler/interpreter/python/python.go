@@ -22,7 +22,6 @@ import (
 	"github.com/elastic/go-freelru"
 
 	"go.opentelemetry.io/ebpf-profiler/asm/amd"
-	"go.opentelemetry.io/ebpf-profiler/asm/arm"
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
 	"go.opentelemetry.io/ebpf-profiler/interpreter"
 	"go.opentelemetry.io/ebpf-profiler/libc"
@@ -30,9 +29,12 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 	"go.opentelemetry.io/ebpf-profiler/metrics"
 	npsr "go.opentelemetry.io/ebpf-profiler/nopanicslicereader"
+	"go.opentelemetry.io/ebpf-profiler/process"
 	"go.opentelemetry.io/ebpf-profiler/remotememory"
+	"go.opentelemetry.io/ebpf-profiler/reporter"
 	"go.opentelemetry.io/ebpf-profiler/successfailurecounter"
 	"go.opentelemetry.io/ebpf-profiler/support"
+	"go.opentelemetry.io/ebpf-profiler/tls"
 	"go.opentelemetry.io/ebpf-profiler/util"
 )
 
@@ -77,9 +79,11 @@ type pythonData struct {
 
 	autoTLSKey libpf.SymbolValue
 
-	// For Python 3.13+: staticTLSOffset stores the TLS offset for direct TLS access
-	// extracted from assembly analysis.
-	staticTLSOffset int64
+	// prioby: for Python 3.15+, where _Py_tss_gilstate is, and the distance of the first
+	// byte of the library's block of thread-local variables from the thread pointer when it
+	// is the first such block (x86-64 only, else 0).
+	tlsGilstate *tls.Var
+	tlsBlock    int32
 
 	noneStruct libpf.SymbolValue
 
@@ -289,25 +293,22 @@ func walkLocationTable(m *pythonCodeObject, bci uint32) uint32 {
 // walkLineTable implements the algorithm to walk the line number table that was introduced
 // with Python 3.10. While firstLineNo still holds the line number of the function, the line
 // number table extends this information with the offset into this function.
-func walkLineTable(m *pythonCodeObject, addrq uint32) uint32 {
+func walkLineTable(m *pythonCodeObject, bci uint32) uint32 {
 	// The co_linetab format is specified in python Objects/lnotab_notes.txt
-	if addrq == 0 {
-		return 0
-	}
+	addrq := bci * 2
 	lineTable := m.lineTable
 	var line, start, end uint32
-	for i := 0; i < len(lineTable)/2; i += 2 {
+	for i := 0; i < len(lineTable); i += 2 {
 		sDelta := lineTable[i]
 		lDelta := int8(lineTable[i+1])
-		if lDelta == 0 {
-			end += uint32(sDelta)
-			continue
-		}
 		start = end
 		end = start + uint32(sDelta)
 		if lDelta == -128 {
 			// A line delta of -128 is a special indicator mentioned in
 			// Objects/lnotab_notes.txt and indicates an invalid line number.
+			if end > addrq {
+				return 0
+			}
 			continue
 		}
 		line += uint32(lDelta)
@@ -364,6 +365,7 @@ type pythonInstance struct {
 
 	// procInfoInserted tracks whether we've already inserted process info into BPF maps.
 	procInfoInserted bool
+	libcInfo         libc.LibcInfo
 }
 
 var _ interpreter.Instance = &pythonInstance{}
@@ -401,18 +403,38 @@ func (p *pythonInstance) GetAndResetMetrics() ([]metrics.Metric, error) {
 
 func (p *pythonInstance) UpdateLibcInfo(ebpf interpreter.EbpfHandler, pid libpf.PID,
 	libcInfo libc.LibcInfo) error {
-	d := p.d
+	p.libcInfo = libcInfo
+	return p.updateProcInfo(ebpf, pid)
+}
 
-	// If we don't have a static TLS offset (Python < 3.13 or extraction failed),
-	// we need TSDInfo to access thread state via pthread_getspecific.
-	// Since UpdateLibcInfo may be called multiple times as LibcInfo is collected
-	// from multiple DSOs, wait until we have TSDInfo before inserting proc data.
-	if d.staticTLSOffset == 0 && !libcInfo.HasTSDInfo() {
+// SynchronizeMappings tries again: at the first attempt the dynamic loader may not have
+// reached libpython yet.
+func (p *pythonInstance) SynchronizeMappings(ebpf interpreter.EbpfHandler,
+	_ reporter.ExecutableReporter, pr process.Process, _ []process.RawMapping) error {
+	return p.updateProcInfo(ebpf, pr.PID())
+}
+
+func (p *pythonInstance) updateProcInfo(ebpf interpreter.EbpfHandler, pid libpf.PID) error {
+	// Prevent duplicate inserts
+	if p.procInfoInserted {
 		return nil
 	}
 
-	// Prevent duplicate inserts
-	if p.procInfoInserted {
+	d := p.d
+	var tlsOffset int16
+	if d.tlsGilstate != nil {
+		info, pending, err := d.tlsGilstate.Locate(p.rm, p.bias)
+		if err == nil {
+			tlsOffset, err = fixedDistance(info, pending, d.tlsBlock)
+		}
+		if err != nil {
+			log.Debugf("Python: _Py_tss_gilstate of PID %d not located: %v", pid, err)
+			return nil
+		}
+	} else if !p.libcInfo.HasTSDInfo() {
+		// Before Python 3.15 we need TSDInfo to access thread state via pthread_getspecific.
+		// Since UpdateLibcInfo may be called multiple times as LibcInfo is collected
+		// from multiple DSOs, wait until we have TSDInfo before inserting proc data.
 		return nil
 	}
 
@@ -420,8 +442,8 @@ func (p *pythonInstance) UpdateLibcInfo(ebpf interpreter.EbpfHandler, pid libpf.
 
 	cdata := support.PyProcInfo{
 		AutoTLSKeyAddr: uint64(d.autoTLSKey) + uint64(p.bias),
-		Tls_offset:     int16(d.staticTLSOffset),
-		TsdInfo:        libcInfo.TSDInfo,
+		Tls_offset:     tlsOffset,
+		TsdInfo:        p.libcInfo.TSDInfo,
 
 		PyThreadState_frame:            uint8(vm.PyThreadState.Frame),
 		PyCFrame_current_frame:         uint8(vm.PyCFrame.CurrentFrame),
@@ -456,6 +478,27 @@ func (p *pythonInstance) UpdateLibcInfo(ebpf interpreter.EbpfHandler, pid libpf.
 
 	p.procInfoInserted = true
 	return err
+}
+
+// prioby: fixedDistance returns how far a located variable is from the thread pointer. The eBPF
+// code can follow only a fixed distance; every library that is loaded with the program has one.
+// firstBlock is the distance of the library's block if it is the first one, 0 if unknown.
+func fixedDistance(info support.TLSVarInfo, pending *tls.VarLocation, firstBlock int32) (int16, error) {
+	distance := info.Tls_offset
+	if pending != nil {
+		// x86-64: the loader left the number of the module and no distance.
+		// shortcut: only the first module is found. python3 has no thread-local variables of its
+		// own, so that is libpython, unless a preloaded library such as jemalloc has some. For
+		// those the eBPF code has to read the DTV, as the upstream profiler's does.
+		if pending.ModuleID != 1 || firstBlock == 0 {
+			return 0, fmt.Errorf("no fixed distance: %v", *pending)
+		}
+		distance = firstBlock + pending.Offset
+	}
+	if distance == 0 || distance != int32(int16(distance)) {
+		return 0, fmt.Errorf("distance %d is out of range", distance)
+	}
+	return int16(distance), nil
 }
 
 func (p *pythonInstance) Detach(ebpf interpreter.EbpfHandler, pid libpf.PID) error {
@@ -672,7 +715,7 @@ func validateMaxValue(structType reflect.Type, fieldName string, value uint64) e
 }
 
 func (d *pythonData) readIntrospectionData(ef *pfelf.File, symbol libpf.SymbolName,
-	vmObj any,
+	vmObj any, ptr func(libpf.Address) libpf.Address,
 ) error {
 	typeData, err := ef.LookupSymbolAddress(symbol)
 	if err != nil {
@@ -690,14 +733,18 @@ func (d *pythonData) readIntrospectionData(ef *pfelf.File, symbol libpf.SymbolNa
 		f.SetUint(size)
 	}
 
-	membersPtr := rm.Ptr(typedataAddress + vms.PyTypeObject.Members)
+	membersPtr := ptr(typedataAddress + vms.PyTypeObject.Members)
 	if membersPtr == 0 {
 		return nil
 	}
 
 	membersEnd := membersPtr + maxPyMemberDefs*vms.PyMemberDef.Sizeof
 	for addr := membersPtr; addr < membersEnd; addr += vms.PyMemberDef.Sizeof {
-		memberName := rm.StringPtr(addr + libpf.Address(vms.PyMemberDef.Name))
+		name := ptr(addr + libpf.Address(vms.PyMemberDef.Name))
+		if name == 0 {
+			break
+		}
+		memberName := rm.String(name)
 		if memberName == "" {
 			break
 		}
@@ -709,33 +756,32 @@ func (d *pythonData) readIntrospectionData(ef *pfelf.File, symbol libpf.SymbolNa
 	return nil
 }
 
-// getTLSOffsetFromAssembly extracts the TLS offset by analyzing the assembly code
-// of _PyThreadState_GetCurrent which directly accesses _Py_tss_tstate.
-// This works when the TLS variable exists but isn't exported in the symbol table.
-func getTLSOffsetFromAssembly(ef *pfelf.File) (int64, error) {
-	funcName := "_PyThreadState_GetCurrent"
-	sym, code, err := ef.SymbolData(libpf.SymbolName(funcName), 512)
-	if err != nil {
-		return 0, fmt.Errorf("could not read %s: %v", funcName, err)
+// prioby: filePointers returns a reader for the pointers in a file. Some linkers (lld, which links
+// uv's Python) write zeros there and leave the values to the dynamic loader: then they are in the
+// relocations, which are read once, when the first such pointer is asked for.
+func filePointers(ef *pfelf.File) func(libpf.Address) libpf.Address {
+	rm := ef.GetRemoteMemory()
+	var relocated map[libpf.Address]libpf.Address
+	return func(addr libpf.Address) libpf.Address {
+		if v := rm.Ptr(addr); v != 0 {
+			return v
+		}
+		if relocated == nil {
+			relocated = map[libpf.Address]libpf.Address{}
+			if err := ef.VisitRelocations(func(r pfelf.ElfReloc, _ string, _ pfelf.RelocType) bool {
+				relocated[libpf.Address(r.Off)] = libpf.Address(r.Addend)
+				return true
+			}, pfelf.RelRELATIVE); err != nil {
+				log.Debugf("Python: no relocations: %v", err)
+			}
+		}
+		return relocated[addr]
 	}
-
-	var offset int32
-	switch ef.Machine {
-	case elf.EM_AARCH64:
-		offset, err = arm.ExtractTLSOffset(code, uint64(sym.Address), ef)
-	case elf.EM_X86_64:
-		offset, err = amd.ExtractTLSOffset(code, uint64(sym.Address), nil)
-	default:
-		return 0, fmt.Errorf("unsupported architecture for assembly analysis: %v",
-			ef.Machine)
-	}
-
-	if err != nil {
-		return 0, fmt.Errorf("could not extract TLS offset from %s: %v", funcName, err)
-	}
-
-	return int64(offset), nil
 }
+
+// gilstateAccessor returns the thread state bound to the OS thread. It reads the autoTSSkey up
+// to Python 3.14, and the thread-local _Py_tss_gilstate, which has no symbol, from 3.15 on.
+const gilstateAccessor libpf.SymbolName = "PyGILState_GetThisThreadState"
 
 // decodeStub will resolve a given symbol, extract the code for it, and analyze
 // the code to resolve specified argument parameter to the first jump/call.
@@ -831,7 +877,7 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 	version := pythonVer(major, minor)
 
 	minVer := pythonVer(3, 6)
-	maxVer := pythonVer(3, 14)
+	maxVer := pythonVer(3, 15)
 	if version < minVer || version > maxVer {
 		return nil, fmt.Errorf("unsupported Python %d.%d (need >= %d.%d and <= %d.%d)",
 			major, minor,
@@ -845,12 +891,14 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 		}
 	}
 
-	// Calls first: PyThread_tss_get(autoTSSKey)
-	autoTLSKey, err = decodeStub(ef, pyruntimeAddr, "PyGILState_GetThisThreadState")
-	if autoTLSKey == libpf.SymbolValueInvalid {
-		return nil, fmt.Errorf("unable to resolve autoTLSKey %v", err)
+	if version < pythonVer(3, 15) {
+		// Calls first: PyThread_tss_get(autoTSSKey)
+		autoTLSKey, err = decodeStub(ef, pyruntimeAddr, gilstateAccessor)
+		if autoTLSKey == libpf.SymbolValueInvalid {
+			return nil, fmt.Errorf("unable to resolve autoTLSKey %v", err)
+		}
 	}
-	if version >= pythonVer(3, 7) && autoTLSKey%8 == 0 {
+	if version >= pythonVer(3, 7) && version < pythonVer(3, 15) && autoTLSKey%8 == 0 {
 		// On Python 3.7+, the call is to PyThread_tss_get, but can get optimized to
 		// call directly pthread_getspecific. So we might be finding the address
 		// for "Py_tss_t" or "pthread_key_t" depending on call target.
@@ -868,20 +916,26 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 		return nil, err
 	}
 
-	// Python 3.13+ uses direct TLS variable _Py_tss_tstate instead of pthread_getspecific.
-	var staticTLSOffset int64
-	if version >= pythonVer(3, 13) {
-		var err error
-		staticTLSOffset, err = getTLSOffsetFromAssembly(ef)
-		if err != nil {
-			log.Warnf("Failed to extract TLS offset: %v", err)
-		}
-	}
-
 	pd := &pythonData{
-		version:         version,
-		autoTLSKey:      autoTLSKey,
-		staticTLSOffset: staticTLSOffset,
+		version:    version,
+		autoTLSKey: autoTLSKey,
+	}
+	// prioby: the thread state is always the one that belongs to the OS thread. _Py_tss_tstate
+	// (3.13+) is no replacement: Python clears it when a thread lets go of the GIL, so a program
+	// without a libpython lost its functions in every system call that waits.
+	if version >= pythonVer(3, 15) {
+		v, err := tls.ResolveAccessor(ef, gilstateAccessor)
+		if err != nil {
+			return nil, fmt.Errorf("failed to locate _Py_tss_gilstate: %v", err)
+		}
+		pd.tlsGilstate = &v
+		if ef.Machine == elf.EM_X86_64 {
+			block, err := ef.StaticTLSOffset(&libpf.Symbol{})
+			if err != nil {
+				return nil, err
+			}
+			pd.tlsBlock = int32(block)
+		}
 	}
 	vms := &pd.vmStructs
 
@@ -916,6 +970,9 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 	vms.PyThreadState.Frame = 24
 
 	switch version {
+	case pythonVer(3, 10):
+		// Python 3.10 exposes f_lasti through a getter instead of tp_members.
+		vms.PyFrameObject.LastI = 96
 	case pythonVer(3, 11):
 		// Starting with 3.11 we no longer can extract needed information from
 		// PyFrameObject. In addition PyFrameObject was replaced with _PyInterpreterFrame.
@@ -952,7 +1009,7 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 		// they removed one level of indirection.
 		vms.PyCFrame.CurrentFrame = 0
 		vms.PyASCIIObject.Data = 40
-	case pythonVer(3, 14):
+	case pythonVer(3, 14), pythonVer(3, 15):
 		// Python 3.14 underwent significant structural changes
 		// _PyInterpreterFrame structure:
 		//   - f_executable at offset 0 (instead of f_code)
@@ -964,7 +1021,7 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 		vms.PyFrameObject.LastI = 56       // instr_ptr (changed from prev_instr)
 		vms.PyFrameObject.Back = 8         // struct _PyInterpreterFrame *previous
 		vms.PyFrameObject.EntryMember = 74 // char owner
-		vms.PyFrameObject.EntryVal = 3     // enum _frameowner, FRAME_OWNED_BY_CSTACK
+		vms.PyFrameObject.EntryVal = 3     // enum _frameowner, FRAME_OWNED_BY_INTERPRETER
 		vms.PyThreadState.Frame = 72       // current_frame in _ts structure
 		// Current frame is not used anymore (removed in 3.13)
 		vms.PyCFrame.CurrentFrame = 0
@@ -972,13 +1029,14 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 	}
 
 	// Read the introspection data from objects types that have it
-	if err := pd.readIntrospectionData(ef, "PyCode_Type", &vms.PyCodeObject); err != nil {
+	ptr := filePointers(ef)
+	if err := pd.readIntrospectionData(ef, "PyCode_Type", &vms.PyCodeObject, ptr); err != nil {
 		return nil, err
 	}
-	if err := pd.readIntrospectionData(ef, "PyFrame_Type", &vms.PyFrameObject); err != nil {
+	if err := pd.readIntrospectionData(ef, "PyFrame_Type", &vms.PyFrameObject, ptr); err != nil {
 		return nil, err
 	}
-	if err := pd.readIntrospectionData(ef, "PyBytes_Type", &vms.PyBytesObject); err != nil {
+	if err := pd.readIntrospectionData(ef, "PyBytes_Type", &vms.PyBytesObject, ptr); err != nil {
 		return nil, err
 	}
 
@@ -989,6 +1047,10 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 
 	return pd, nil
 }
+
+// maxTailCallEntry is well above the 0.8 KB of _PyEval_EvalFrameDefault where it only calls the first
+// opcode, and well below the 57 KB and more where it holds them all.
+const maxTailCallEntry = 8 << 10
 
 func findInterpreterRanges(info *interpreter.LoaderInfo, ef *pfelf.File,
 ) (interpRanges []util.Range, err error) {
@@ -1008,6 +1070,18 @@ func findInterpreterRanges(info *interpreter.LoaderInfo, ef *pfelf.File,
 	}
 	if err != nil {
 		return nil, errors.New("no _PyEval_EvalFrameDefault/PyEval_EvalFrameEx symbol found")
+	}
+	if interp.Size < maxTailCallEntry {
+		// prioby: an interpreter whose opcodes call one another (Python 3.14+ built with Clang, as
+		// uv's is) runs in hundreds of functions all over the program, and the kernel compares two
+		// ranges at most. With all of the code in one, the Python functions come before the C
+		// functions that they called: these are Python's own.
+		for i := range ef.Progs {
+			if p := &ef.Progs[i]; p.Type == elf.PT_LOAD && p.Flags&elf.PF_X != 0 &&
+				uint64(interp.Address) >= p.Vaddr && uint64(interp.Address) < p.Vaddr+p.Memsz {
+				return []util.Range{{Start: p.Vaddr, End: p.Vaddr + p.Memsz}}, nil
+			}
+		}
 	}
 	interpRanges = make([]util.Range, 0, 2)
 	interpRanges = append(interpRanges, util.Range{

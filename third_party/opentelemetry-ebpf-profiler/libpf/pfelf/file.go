@@ -57,6 +57,14 @@ const (
 	// has about 4MB .dynstr)
 	maxBytesLargeSection = 16 * 1024 * 1024
 
+	// The sizes and counts in a file can be anything, and a hole in it costs its owner nothing. These limits, far
+	// above what a compiler makes, keep a walk through it short.
+	maxBytesDynamic = 1 << 20
+	maxBytesNotes   = 64 << 20
+	maxBytesSymbols = 512 << 20
+	maxHashChain    = 1 << 16
+	maxBytesDebug   = 4 << 30 // of a file with debug information, read whole for its checksum
+
 	// notYetProcessed is an internal placeholder to mark not yet parsed data.
 	notYetProcessed = "\x01"
 )
@@ -408,7 +416,7 @@ func newFile(r io.ReaderAt, closer io.Closer,
 		}
 		switch p.Type {
 		case elf.PT_DYNAMIC:
-			rdr := pfbufio.NewReader(r, int64(p.Off), int64(p.Filesz))
+			rdr := pfbufio.NewReader(r, int64(p.Off), int64(min(p.Filesz, maxBytesDynamic)))
 
 			var dyn elf.Dyn64
 			var bias int64
@@ -550,6 +558,9 @@ func (f *File) LoadSections() error {
 
 	// Load the section name string table
 	strsh := f.Sections[hdr.Shstrndx]
+	if strsh.FileSize > maxBytesLargeSection {
+		return fmt.Errorf("section names of %d bytes", strsh.FileSize)
+	}
 	strtab, err := strsh.Data(maxBytesLargeSection)
 	if err != nil {
 		return err
@@ -621,6 +632,9 @@ func (f *File) VirtualMemory(addr int64, sz, maxSize int) ([]byte, error) {
 	if sz == 0 {
 		return nil, nil
 	}
+	if sz < 0 {
+		return nil, fmt.Errorf("invalid size %d", sz)
+	}
 	if ph := f.ProgByVirtualAddress(uint64(addr)); ph != nil {
 		offset := addr - int64(ph.Vaddr)
 		if offset+int64(sz) <= int64(ph.Filesz) {
@@ -645,7 +659,7 @@ func (f *File) SymbolData(name libpf.SymbolName, maxSize int) (*libpf.Symbol, []
 	if err != nil {
 		return nil, nil, err
 	}
-	data := make([]byte, min(int(sym.Size), maxSize))
+	data := make([]byte, min(sym.Size, uint64(maxSize)))
 	_, err = f.ReadAt(data, int64(sym.Address))
 	if err != nil {
 		return nil, nil, err
@@ -666,7 +680,7 @@ func (f *File) VisitNotes(visitor func(uint64, []byte) bool) error {
 			continue
 		}
 
-		rdr.Init(f.elfReader, int64(notes.Off), int64(notes.Filesz))
+		rdr.Init(f.elfReader, int64(notes.Off), int64(min(notes.Filesz, maxBytesNotes)))
 		err := visitNotes(rdr, visitor)
 		if errors.Is(err, ErrNoteNotFound) {
 			continue
@@ -708,7 +722,7 @@ func (f *File) VisitNoteSections(names []string, visitor func(uint64, []byte) bo
 		}
 		visited = true
 
-		rdr.Init(f.elfReader, int64(section.Offset), int64(section.Size))
+		rdr.Init(f.elfReader, int64(section.Offset), int64(min(section.Size, maxBytesNotes)))
 		err := visitNotes(rdr, visitor)
 		if errors.Is(err, ErrNoteNotFound) {
 			continue
@@ -794,6 +808,8 @@ const (
 	RelDTPMOD64
 	// RelTPOFF64 matches TP-relative relocations (R_AARCH64_TLS_TPREL64, R_X86_64_TPOFF64).
 	RelTPOFF64
+	// prioby: RelRELATIVE matches pointers into the file itself (R_AARCH64_RELATIVE, R_X86_64_RELATIVE).
+	RelRELATIVE
 )
 
 // classifyRelocAarch64 returns the RelocType for an AARCH64 relocation.
@@ -805,6 +821,8 @@ func classifyRelocAarch64(rela ElfReloc) RelocType {
 		return RelDTPMOD64
 	case elf.R_AARCH64_TLS_TPREL64:
 		return RelTPOFF64
+	case elf.R_AARCH64_RELATIVE:
+		return RelRELATIVE
 	default:
 		return 0
 	}
@@ -819,6 +837,8 @@ func classifyRelocX86_64(rela ElfReloc) RelocType {
 		return RelDTPMOD64
 	case elf.R_X86_64_TPOFF64:
 		return RelTPOFF64
+	case elf.R_X86_64_RELATIVE:
+		return RelRELATIVE
 	default:
 		return 0
 	}
@@ -989,7 +1009,7 @@ func (f *File) OpenDebugLink(elfFilePath string, fsys fs.FS) (
 // CRC32 calculates the .gnu_debuglink compatible CRC-32 of the ELF file
 func (f *File) CRC32() (int32, error) {
 	h := crc32.NewIEEE()
-	sr := io.NewSectionReader(f.elfReader, 0, 1<<63-1)
+	sr := io.NewSectionReader(f.elfReader, 0, maxBytesDebug)
 	if _, err := io.Copy(h, sr); err != nil {
 		return 0, fmt.Errorf("unable to compute CRC32: %v (failed copy)", err)
 	}
@@ -1009,7 +1029,7 @@ func (ph *Prog) isRoData() bool {
 func (ph *Prog) ReadAt(p []byte, off int64) (n int, err error) {
 	// First load as much as possible from the disk
 	if uint64(off) < ph.Filesz {
-		end := int(min(int64(len(p)), int64(ph.Filesz)-off))
+		end := int(min(uint64(len(p)), ph.Filesz-uint64(off)))
 		n, err = ph.elfReader.ReadAt(p[0:end], int64(ph.Off)+off)
 		if n == 0 && errors.Is(err, syscall.EFAULT) {
 			// Read zeroes from sparse file holes
@@ -1027,7 +1047,7 @@ func (ph *Prog) ReadAt(p []byte, off int64) (n int, err error) {
 	// The gap between Filesz and Memsz is allocated by dynamic loader as
 	// anonymous pages, and zero initialized. Read zeroes from this area.
 	if n < len(p) && uint64(off) < ph.Memsz {
-		end := int(min(int64(len(p)-n), int64(ph.Memsz)-off))
+		end := int(min(uint64(len(p)-n), ph.Memsz-uint64(off)))
 		for i := range p[n : n+end] {
 			p[i] = 0
 		}
@@ -1225,9 +1245,9 @@ func (f *File) LookupSymbol(symbol libpf.SymbolName) (*libpf.Symbol, error) {
 			if _, err := f.ReadAt(pfunsafe.FromPointer(hdr), f.gnuHash.addr); err != nil {
 				return nil, err
 			}
-			if hdr.numBuckets == 0 || hdr.bloomSize == 0 {
-				return nil, errors.New("DT_GNU_HASH corrupt")
-			}
+		}
+		if hdr.numBuckets == 0 || hdr.bloomSize == 0 { // at each lookup: the header is kept
+			return nil, errors.New("DT_GNU_HASH corrupt")
 		}
 		ptrSize := int64(unsafe.Sizeof(uint(0)))
 		ptrSizeBits := uint32(8 * ptrSize)
@@ -1260,7 +1280,7 @@ func (f *File) LookupSymbol(symbol libpf.SymbolName) (*libpf.Symbol, error) {
 		// Search the hash bucket
 		offs += 4*int64(hdr.numBuckets) + 4*int64(i-hdr.symbolOffset)
 		h |= 1
-		for {
+		for range maxHashChain {
 			var h2 uint32
 			if _, err := f.ReadAt(pfunsafe.FromPointer(&h2), offs); err != nil {
 				return nil, err
@@ -1297,7 +1317,7 @@ func (f *File) LookupSymbol(symbol libpf.SymbolName) (*libpf.Symbol, error) {
 			return nil, err
 		}
 		offs += 4 * int64(hdr.numBuckets)
-		for i != 0 && i < hdr.numSymbols {
+		for n := 0; n < maxHashChain && i != 0 && i < hdr.numSymbols; n++ { // a chain can lead back to itself
 			if s, ok := f.readAndMatchSymbol(i, symbol); ok {
 				return &s, nil
 			}
@@ -1337,7 +1357,7 @@ func (f *File) visitSymbolTable(name string, visitor func(libpf.Symbol) bool) er
 		return fmt.Errorf("failed to read %v: %v", strTab.Name, err)
 	}
 
-	rdr := pfbufio.NewReader(f.elfReader, int64(symTab.Offset), int64(symTab.Size))
+	rdr := pfbufio.NewReader(f.elfReader, int64(symTab.Offset), int64(min(symTab.Size, maxBytesSymbols)))
 	defer pfbufio.PutReader(rdr)
 
 	sym := &elf.Sym64{}

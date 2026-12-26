@@ -38,12 +38,13 @@ func (rr *RecordingReader) ReadByte() (byte, error) {
 		}
 		buf := make([]byte, len(rr.buf)+rr.chunk)
 		copy(buf, rr.buf)
-		_, err := rr.reader.ReadAt(buf[len(rr.buf):], rr.offs)
-		if err != nil {
+		// The table can end just before memory that is not mapped: take what is there.
+		n, err := rr.reader.ReadAt(buf[len(rr.buf):], rr.offs)
+		if n == 0 {
 			return 0, err
 		}
-		rr.offs += int64(rr.chunk)
-		rr.buf = buf
+		rr.offs += int64(n)
+		rr.buf = buf[:len(rr.buf)+n]
 	}
 	// Return byte from buffer
 	b := rr.buf[rr.i]
