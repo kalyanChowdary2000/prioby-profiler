@@ -3,10 +3,15 @@ package main
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unique"
+
+	"go.opentelemetry.io/ebpf-profiler/libpf"
+	"go.opentelemetry.io/ebpf-profiler/reporter/samples"
 )
 
 func TestFindSymbol(t *testing.T) {
@@ -146,13 +151,28 @@ func TestFutexHooks(t *testing.T) {
 	}
 }
 
-// go-idle totals feed the idle counters and are never written; futex totals with no stack to share them go under [not unwound].
+// go-idle totals feed the idle counters and are never written; futex totals with no stack to share them go under [not unwound],
+// but are idle too in a program written in Go, such as this one, also where a stack holds no frame of the program yet.
 func TestAddFastGoIdle(t *testing.T) {
-	w := &waitProbe{agg: newAgg("prioby_lock", "lock_wait", "nanoseconds"), ops: []string{"futex", "go-idle"}, last: map[fastKey]fastVal{}}
+	other := exec.Command("sleep", "60") // not written in Go
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Process.Kill(); _ = other.Wait() }()
+	c := uint32(other.Process.Pid)
+	w := &waitProbe{agg: newAgg("prioby_lock", "lock_wait", "nanoseconds"), ops: []string{"futex", "go-idle"}, st: lockStream, last: map[fastKey]fastVal{}, recv: map[fastKey]fastVal{}}
 	pid := uint32(os.Getpid())
-	w.addFast(map[fastKey]fastVal{{pid, 0}: {2, 300}, {pid, 1}: {10, 5000}})
-	w.addFast(map[fastKey]fastVal{{pid, 0}: {3, 400}, {pid, 1}: {15, 9000}})
-	if n, ns := w.idleN.Load(), w.idleNs.Load(); n != 15 || ns != 9000 {
+	w.addFast(map[fastKey]fastVal{{c, 0}: {2, 300}, {pid, 0}: {6, 600}, {pid, 1}: {10, 5000}})
+	w.addFast(map[fastKey]fastVal{{c, 0}: {3, 400}, {pid, 0}: {7, 700}, {pid, 1}: {15, 9000}})
+	r := &traceReporter{fr: newFrameStats(), waits: map[string]*waitProbe{"lock_wait": w}}
+	kernelOnly := libpf.Frames{kernelFrame("do_futex"), unique.Make(libpf.Frame{Type: libpf.NativeFrame.Error(), AddressOrLineno: 4012})}
+	for _, fs := range []libpf.Frames{nil, kernelOnly} {
+		if err := r.ReportTraceEvent(&libpf.Trace{Frames: fs}, &samples.TraceEventMeta{PID: libpf.PID(pid), ContextValues: []uint64{24<<57 | 1000},
+			ProfileType: &samples.TypeMetadata{SampleTypes: []samples.SampleType{{Type: "lock_wait"}}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, ns := w.idleN.Load(), w.idleNs.Load(); n != 17 || ns != 11000 {
 		t.Errorf("idle: %d waits, %d ns", n, ns)
 	}
 	ss := w.agg.flush(time.Unix(0, 0), 10*time.Second)
@@ -188,6 +208,15 @@ func TestSettleKeepsLostTime(t *testing.T) {
 	if len(w.recv) != 1 {
 		t.Fatalf("window 1 is not settled yet: %v", w.recv)
 	}
+	save := []frame{marker("save")} // known to wait about as long: it gets what is lost
+	k := procs.key(pid)
+	k.Len = lenOf(4e9)
+	w.agg.addW(k, save, 4e9, 0, 1)
+	w.agg.flush(time.Unix(0, 0), time.Second)
+	w.settle(map[fastKey]fastVal{walkedKey(pid, 0, 0): {1, 5e9}}, []uint32{0})
+	if got := sums(w.agg.flush(time.Unix(0, 0), time.Second)); got["save"] != [2]int64{5e9, 1} || len(got) != 1 {
+		t.Fatalf("with a known stack: %v", got)
+	}
 	w.win = 3
 	if stack(1, 30e6) { // settled by now: its time is counted
 		t.Fatal("a stack two windows late counted again")
@@ -202,9 +231,22 @@ func TestMapSizes(t *testing.T) {
 		n    uint32
 		cpus int
 		want uint32
-	}{{16384, 16, 16384}, {16384, 192, 49152}, {65536, 192, 65536}, {16384, 4096, 1 << 18}} {
+	}{{16384, 16, 16384}, {16384, 192, 49152}, {65536, 192, 65536}, {16384, 4096, 1 << 18}, {4096, 6, 4096}, {4096, 64, 16384}} {
 		if got := inflightEntries(c.n, c.cpus); got != c.want {
 			t.Errorf("inflightEntries(%d, %d) = %d, want %d", c.n, c.cpus, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		cpus         int
+		rounds, ring uint32
+	}{{1, 8192, 2 << 20}, {6, 49152, 2 << 20}, {8, 65536, 4 << 20}, {64, 65536, 4 << 20}, {512, 131072, 4 << 20}} {
+		if r, b := roundsEntries(65536, c.cpus), ringBytes(4<<20, c.cpus); r != c.rounds || b != c.ring {
+			t.Errorf("%d CPUs: %d connections and rings of %d bytes, want %d and %d", c.cpus, r, b, c.rounds, c.ring)
+		}
+	}
+	for cpus, want := range map[int]uint32{1: 16384, 16: 16384, 64: 16384, 128: 32768, 256: 16384, 4096: 4096} {
+		if got := sumEntries(16384, cpus); got != want {
+			t.Errorf("sumEntries(16384, %d) = %d, want %d", cpus, got, want)
 		}
 	}
 	for _, c := range []struct {

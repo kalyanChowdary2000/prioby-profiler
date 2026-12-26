@@ -1,7 +1,11 @@
 package main
 
 import (
+	"flag"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -10,6 +14,7 @@ import (
 
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/reporter/samples"
+	"go.opentelemetry.io/ebpf-profiler/tracer"
 )
 
 // ReportTraceEvent sends each trace to its kind's aggregate by sample type, with the value, op and process labels.
@@ -69,8 +74,8 @@ func TestSeriesByProcess(t *testing.T) {
 		}
 	}
 	want := procKey(uint32(os.Getpid())).Comm
-	if out := fs.flush(time.Unix(0, 0), time.Second, false); len(out) != 1 || out[0].labels["comm"] != want {
-		t.Errorf("%d series (want 1), comm %q (want %q)", len(out), out[0].labels["comm"], want)
+	if out := fs.flush(time.Unix(0, 0), time.Second, false); len(out) != 1 || out[0].labels["comm"] != want || len(out[0].prof.Sample) != 1 || out[0].prof.Sample[0].Value[1] != 2 {
+		t.Errorf("%d series (want 1), comm %q (want %q), samples %v (want one of 2 calls)", len(out), out[0].labels["comm"], want, out[0].prof.Sample)
 	}
 }
 
@@ -83,7 +88,7 @@ func TestCPUSamples(t *testing.T) {
 		ProfileType: &samples.TypeMetadata{SampleTypes: []samples.SampleType{{Type: "samples", Unit: "count"}}}}
 	starts := 0
 	attach := func() error { starts++; return nil }
-	const period = int64(1e9) / cpuHz
+	period := int64(tracer.SamplePeriod(cpuHz))
 	for _, c := range []struct {
 		name        string
 		hz          int
@@ -125,6 +130,25 @@ func TestCPUSamples(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}
+	// a sample in code that the program compiled while running (Bun, Deno, PyPy) has only the unwinder's error: its time counts
+	var jit libpf.Trace
+	jit.Frames.Append(&libpf.Frame{Type: libpf.UnknownFrame.Error(), AddressOrLineno: 1})
+	r := &traceReporter{fr: newFrameStats(), cpu: newCPUSampler(cpuHz, true, false, attach)}
+	if err := r.ReportTraceEvent(&jit, m); err != nil {
+		t.Fatal(err)
+	}
+	if ss := r.cpu.flush(time.Unix(0, 0), time.Second); len(ss) != 1 || ss[0].prof.Sample[0].Location[0].Line[0].Function.Name != "[not unwound]" || ss[0].prof.Sample[0].Value[0] != 1 {
+		t.Errorf("a sample without a stack: %v", ss)
+	}
+	// runc starts a container, and each health check in it, from inside: its time counts, its functions are not the app's
+	rm := *m
+	rm.Comm = libpf.NewCommFromString("runc:[2:INIT]")
+	if err := r.ReportTraceEvent(&gol, &rm); err != nil {
+		t.Fatal(err)
+	}
+	if ss := r.cpu.flush(time.Unix(0, 0), time.Second); len(ss) != 1 || ss[0].prof.Sample[0].Location[0].Line[0].Function.Name != "[runc]" || ss[0].prof.Sample[0].Location[0].Line[0].Function.Filename != noFile || ss[0].prof.Sample[0].Value[0] != 1 {
+		t.Errorf("a sample of runc: %v", ss)
+	}
 	c := newCPUSampler(cpuHz, true, false, attach) // the agent goes, comes back
 	starts = 0
 	for _, agent := range []bool{true, false, true, false} {
@@ -142,5 +166,26 @@ func TestCPUSamples(t *testing.T) {
 	}
 	if _, _, err := cpuFlag("yes"); err == nil {
 		t.Error("-cpu yes must fail")
+	}
+}
+
+// -server with a slash at its end is the same server: Parca sends //api/... on to /api/..., and no redirect is followed.
+func TestServerAddressSlash(t *testing.T) {
+	writes := 0
+	mux := http.NewServeMux() // it redirects as Parca does
+	mux.HandleFunc("/parca/api/profiles/writeraw", func(w http.ResponseWriter, _ *http.Request) {
+		writes++
+		_, _ = io.WriteString(w, "{}")
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	args, flags := os.Args, flag.CommandLine
+	defer func() { os.Args, flag.CommandLine = args, flags }()
+	for i, slash := range []string{"", "/"} {
+		flag.CommandLine = flag.NewFlagSet("prioby", flag.PanicOnError)
+		os.Args = []string{"prioby", "-ping", "-server", srv.URL + "/parca" + slash}
+		if code := run(); code != 0 || writes != i+1 {
+			t.Errorf("%q at the end: exit code %d, %d writes", slash, code, writes)
+		}
 	}
 }

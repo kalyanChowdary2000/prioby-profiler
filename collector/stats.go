@@ -1,8 +1,8 @@
 package main
 
 import (
+	"cmp"
 	"context"
-	"debug/buildinfo"
 	"errors"
 	"fmt"
 	"sort"
@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/ebpf-profiler/libpf"
+	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 )
 
 // frameStats counts frames per frame type, and how many of them have no name.
@@ -106,7 +107,7 @@ func (n *nameless) due(id string) bool {
 
 // add notes the program that process pid runs, file id (fileID).
 func (n *nameless) add(id, pid string, why error) {
-	if !n.first(id, 1) {
+	if !n.first(fileOf(id), 1) {
 		return
 	}
 	p, _ := strconv.Atoi(pid)
@@ -138,12 +139,18 @@ func (n *nameless) check(file libpf.FileID, pc uintptr, pid string) {
 	defer tab.Close()
 	// Twice in one process, 10 s apart: the first stacks of every new process come before the profiler has read it, and
 	// some programs (a health check, a command line tool) are over by then.
-	if _, _, fn := tab.Symbolize(pc); fn != "" && !n.first("go "+id+" "+pid, 1) {
+	var fn string
+	if err := pfelf.Guard(func() error { _, _, fn = tab.Symbolize(pc); return nil }); err == nil && fn != "" && !n.first("go "+id+" "+pid, 1) {
 		v := "Go"
-		if bi, err := buildinfo.Read(f); err == nil {
-			v = bi.GoVersion
-		}
-		n.add(id, pid, fmt.Errorf("the profiler cannot read this %s program (its own line \"Failed to load\" says why)", v))
+		_ = pfelf.Guard(func() error {
+			pf, err := pfelf.Open(fdPath(f))
+			if err == nil {
+				defer pf.Close()
+				v = cmp.Or(pf.GoVersion(), v)
+			}
+			return err
+		})
+		n.add(id, pid, fmt.Errorf("the profiler has no functions for this %s program (a line \"Failed to load\" before this one says why)", v))
 	}
 }
 

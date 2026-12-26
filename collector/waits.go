@@ -17,6 +17,8 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 
+	"go.opentelemetry.io/ebpf-profiler/libpf"
+	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 	"go.opentelemetry.io/ebpf-profiler/times"
 	"go.opentelemetry.io/ebpf-profiler/tracer"
 )
@@ -65,7 +67,7 @@ type waitProbe struct {
 	tracesLost atomic.Uint64       // picked waits whose stack never arrived (settle)
 }
 
-// fastKey and fastVal mirror struct fast_key and fast_val in bpf/waits.h.
+// fastKey and fastVal mirror struct fast_key and fast_val in bpf/waits.h. In fast, Op is the op and the length's class (lenOf) << 1.
 type fastKey struct{ PID, Op uint32 }
 type fastVal struct{ Count, Ns uint64 }
 
@@ -314,8 +316,9 @@ func (w *waitProbe) settle(walked map[fastKey]fastVal, wins []uint32) {
 	defer w.mu.Unlock()
 	for k, v := range walked {
 		if r := w.recv[k]; slices.Contains(wins, k.Op>>1) && v.Count > r.Count {
-			w.tracesLost.Add(v.Count - r.Count)
-			w.agg.addRest(seriesKey{PID: int64(k.PID), Op: w.op(k.Op & 1)}, int64(v.Ns-r.Ns), int64(v.Count-r.Count))
+			lost := fastVal{v.Count - r.Count, v.Ns - r.Ns}
+			w.tracesLost.Add(lost.Count)
+			w.agg.addRest(seriesKey{PID: int64(k.PID), Op: w.op(k.Op & 1), Len: lenOf(lost.Ns / lost.Count)}, int64(lost.Ns), int64(lost.Count))
 		}
 	}
 	maps.DeleteFunc(w.recv, func(k fastKey, _ fastVal) bool { return slices.Contains(wins, k.Op>>1) })
@@ -328,21 +331,51 @@ func (w *waitProbe) addFast(now map[fastKey]fastVal) {
 		if d == (fastVal{}) {
 			continue
 		}
-		if op := w.op(k.Op); op == "go-idle" {
+		if op := w.op(k.Op & 1); op == "go-idle" {
 			w.idleN.Add(d.Count)
 			w.idleNs.Add(d.Ns)
 		} else {
-			w.agg.addRest(seriesKey{PID: int64(k.PID), Op: op}, int64(d.Ns), int64(d.Count))
+			w.agg.addRest(seriesKey{PID: int64(k.PID), Op: op, Len: uint8(k.Op >> 1)}, int64(d.Ns), int64(d.Count))
 		}
 	}
 	w.last = now // keys gone from the map (evicted, or the process exited) are dropped here
 }
 
-// learnGo marks pid as a Go process: the kernel then sums its runtime's futex waits as go-idle.
-func (w *waitProbe) learnGo(pid uint32) {
-	if w.goPids != nil {
+// learnGo marks pid as a Go process: the kernel then sums its runtime's futex waits as go-idle. Not when it runs another program
+// than exe by now: an exec ends the waits of its other threads, and their stacks come after it.
+func (w *waitProbe) learnGo(pid uint32, exe string) {
+	if now, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid)); w.goPids != nil && now == exe {
 		_ = w.goPids.Put(pid, uint8(1))
 	}
+}
+
+// goProgram: the program that process pid runs is written in Go. Asked of a process whose waits have no stack: a few times a
+// minute, and some reads of the file each.
+func goProgram(pid uint32) (is bool) {
+	_ = pfelf.Guard(func() error {
+		f, err := pfelf.Open(fmt.Sprintf("/proc/%d/exe", pid))
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		is = f.IsGolang()
+		return nil
+	})
+	return is
+}
+
+// unread: a stack without a frame of the program itself. The profiler has not read it yet.
+func unread(fs []frame) bool {
+	return fs[0] == notUnwound[0] || !slices.ContainsFunc(fs, func(f frame) bool { return f.Value().Type != libpf.KernelFrame })
+}
+
+// noStack is what a wait without a stack is shown as. The futex waits of a Go program are nearly all its idle threads' (goIdle),
+// also those before the first of its stacks: left out.
+func noStack(op string, pid uint32) []frame {
+	if op == "futex" && goProgram(pid) {
+		return dropFrames
+	}
+	return notUnwound
 }
 
 // fastDelta: the waits since last; a total below last was evicted and started again from 0.
@@ -421,6 +454,7 @@ func dropKeys[K comparable, V any](m *ebpf.Map, last map[K]V, gone []K) {
 func lockProbe() *waitProbe {
 	fw, _ := kernelSymbol("futex_wait")
 	hooks := append(futexHooks(fw, kernelSymbol),
+		hook{"tp_btf", "sched_process_exec", "new_program", "a statically linked program that a Go program starts with exec misses its lock waits"},
 		hook{"kprobe", "futex_wake_mark", "wake_enter", "waits ended by a client library's writer thread show in prioby_lock too, not only in prioby_net (kernel 5.16+)"})
 	if _, err := kernelSymbol("futex_wait_multiple"); err == nil { // the system call is there (kernel 5.16+)
 		hooks = append(hooks, hook{"kprobe", "sys_futex_waitv", "wait_enter", "futex_waitv is not timed"},

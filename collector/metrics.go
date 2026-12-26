@@ -65,7 +65,8 @@ var lossCounters = func() (ring, room, skips uint64) { return ringLost.sum(), wa
 // tally notes the waits and calls of a window, and says once a minute what share of them was lost, if it is over 1%.
 func (m *metrics) tally(ss []series, now time.Time) {
 	for _, s := range ss {
-		if len(s.prof.SampleType) == 2 && s.labels["__name__"] != "prioby_slow" { // each of those is in prioby_net too
+		// prioby_cpu has nanoseconds there, and each call of prioby_slow is in prioby_net too
+		if len(s.prof.SampleType) == 2 && s.prof.SampleType[1].Unit == "count" && s.labels["__name__"] != "prioby_slow" {
 			for _, x := range s.prof.Sample {
 				m.counted += uint64(x.Value[1])
 			}
@@ -75,12 +76,16 @@ func (m *metrics) tally(ss []series, now time.Time) {
 		return
 	}
 	ring, room, skips := lossCounters()
-	lost := ring + max(room, skips) // a run that was skipped is most often a wait without its start or end too
+	lost := ring + max(room, skips) // a run that was skipped is a wait without its start or end, or nothing: a server's reply, say
 	if l := lost - m.lost; !m.minute.IsZero() {
 		var says string
 		if l*100 > m.counted+l {
-			says = fmt.Sprintf("%.0f%% of the waits and calls of the last minute are missing (%d of %d), so the numbers are that much too low; since the start, %d came while a ring buffer was full, %d had no room in the kernel's return probes, and %d probe runs were skipped by the kernel",
-				100*float64(l)/float64(m.counted+l), l, m.counted+l, ring, room, skips)
+			most := ""
+			if skips > room {
+				most = "up to "
+			}
+			says = fmt.Sprintf("%s%.0f%% of the waits and calls of the last minute are missing (%d of %d), so the numbers are that much too low; since the start, %d came while a ring buffer was full, %d had no room in the kernel's return probes, and %d probe runs were skipped by the kernel",
+				most, 100*float64(l)/float64(m.counted+l), l, m.counted+l, ring, room, skips)
 			if old := m.loss.Load(); old == nil || *old == "" {
 				logf("exact counts: %s", says)
 			}
@@ -150,6 +155,23 @@ type checkJSON struct {
 	Detail string `json:"detail,omitempty"`
 }
 
+// namedConn is a connection that is not timed, with the names of its container that the page calls an app by.
+type namedConn struct {
+	untimedConn
+	Name      string `json:"container,omitempty"`
+	Workload  string `json:"workload,omitempty"`
+	Namespace string `json:"namespace,omitempty"`
+}
+
+func (m *metrics) named(conns []untimedConn) []namedConn {
+	out := []namedConn{}
+	for _, c := range conns {
+		l := m.labels.known(c.Container)
+		out = append(out, namedConn{c, l["container"], l["workload"], l["namespace"]})
+	}
+	return out
+}
+
 // status is the JSON of /status: what the Prioby UI shows for each host.
 func (m *metrics) status(w io.Writer) error {
 	idleN, idleS := m.idleWaits()
@@ -172,7 +194,7 @@ func (m *metrics) status(w io.Writer) error {
 		"node":                   m.node,
 		"checks":                 cs,
 		"cpu":                    m.r.cpu.state(),
-		"untimed":                m.r.np.untimed(),
+		"untimed":                m.named(m.r.np.untimed()),
 		"traces":                 m.r.traces.Load(),
 		"netUnjoined":            m.r.j.unjoined(),
 		"inUnjoined":             m.r.inj.unjoined(),

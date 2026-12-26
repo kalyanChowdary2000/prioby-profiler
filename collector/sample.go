@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"math/bits"
 	"runtime"
 	"strings"
 	"sync"
@@ -152,3 +153,8 @@ func ppsClaim(dur uint64, e uint) (claimNs, claimN float64) {
 	}
 	return t - float64(dur), t/float64(dur) - 1
 }
+
+// lenOf is the class of such an event's length: a power of four, from 1 (len_of in bpf/waits.h). What has no stack is shared only
+// among events of about its length: else a function with a few long waits would get a part of the time, and of the number, of
+// another one's many short ones.
+func lenOf(dur uint64) uint8 { return uint8(bits.Len64(dur|1)+1) / 2 }

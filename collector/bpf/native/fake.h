@@ -23,6 +23,7 @@ static struct sock *new_sock(int state, unsigned short local, unsigned short rem
   sk->__sk_common.skc_dport  = bpf_htons(remote);
   sk->__sk_common.skc_state  = state;
   sk->__sk_common.skc_family = 10;
+  ((struct tcp_sock *)sk)->write_seq = ((struct tcp_sock *)sk)->snd_una = 1000;
   return sk;
 }
 
@@ -35,7 +36,11 @@ static struct msghdr *msg_of(const void *b)
 }
 
 // sends: size bytes that start with b.
-static void sends(struct sock *sk, const void *b, int size) { send_enter(0, sk, msg_of(memcpy(calloc(1, size + 256), b, size < 256 ? size : 256)), size); }
+static void sends(struct sock *sk, const void *b, int size)
+{
+  send_enter(0, sk, msg_of(memcpy(calloc(1, size + 256), b, size < 256 ? size : 256)), size);
+  ((struct tcp_sock *)sk)->write_seq += size;
+}
 static void says(struct sock *sk, const char *text) { sends(sk, text, strlen(text)); }
 
 static void changes(struct sock *sk, int state)
@@ -52,7 +57,12 @@ static void closes(struct sock *sk)
   changes(sk, sk->__sk_common.skc_state == TCP_CLOSE_WAIT ? TCP_LAST_ACK : TCP_FIN_WAIT1);
 }
 
-static void arrive(struct sock *sk, int n) { ((struct tcp_sock *)sk)->rcv_nxt += n; }
+// arrive: n bytes of the peer, which had all that the app sent before it sent them (its ACK says so).
+static void arrive(struct sock *sk, int n)
+{
+  ((struct tcp_sock *)sk)->rcv_nxt += n;
+  ((struct tcp_sock *)sk)->snd_una = ((struct tcp_sock *)sk)->write_seq;
+}
 
 static void peer_closes(struct sock *sk)
 {

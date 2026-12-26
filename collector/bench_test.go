@@ -72,7 +72,7 @@ func BenchmarkFlush(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		ss := busyWindow()
-		addLabels(context.Background(), ss, "n1", mc)
+		addLabels(context.Background(), ss, "n1", mc, true)
 		s.send(context.Background(), ss)
 	}
 }

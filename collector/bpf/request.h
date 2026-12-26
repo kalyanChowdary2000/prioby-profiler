@@ -100,6 +100,30 @@ static __always_inline __u32 fp_of(struct scratch *s, __u64 size, __u64 sk, __u3
   return fp;
 }
 
+// http_of: 2 for an HTTP GET, 1 for another request that can have a body, 3 for the data of a PostgreSQL COPY, which are one.
+static __always_inline __u8 http_of(const __u8 *b)
+{
+  __u32 w = le32(b);
+  if (w == 0x20544547) // "GET "
+    return 2;
+  if ((w & 0xffff) == 'd')
+    return 3;
+  return w == 0x54534f50 || w == 0x20545550 || w == 0x43544150 || w == 0x454c4544; // POST, "PUT ", PATC, DELE
+}
+
+// capital: the top bit is set if c is a capital letter. No branch: see ilog2.
+static __always_inline __u32 capital(__u32 c)
+{
+  c -= 'A';
+  return (c - 26) & ~c;
+}
+
+// method: the send begins as an HTTP request does: four capitals, or three and a blank.
+static __always_inline int method(const __u8 *b)
+{
+  return (capital(b[0]) & capital(b[1]) & capital(b[2]) & (capital(b[3]) | ((b[3] ^ ' ') - 1U))) >> 31;
+}
+
 // h2_frame: a plausible HTTP/2 frame header (RFC 9113 section 4.1, 6); *len gets its payload length.
 static __always_inline int h2_frame(const __u8 *h, __u32 *len)
 {
@@ -151,6 +175,12 @@ static __always_inline int is_h2(const __u8 *b, __u64 n, const __u8 *p)
       return 0;
   }
   return 1; // four whole frames in a row
+}
+
+// database: the port of one, whose protocol has nothing of HTTP/2: PostgreSQL, PgBouncer, MySQL, SQL Server, Redis, MongoDB.
+static __always_inline int database(__u16 port)
+{
+  return port == 5432 || port == 6432 || port == 3306 || port == 1433 || port == 6379 || port == 6380 || port == 27017;
 }
 
 // What a send's first TLS record is (RFC 8446 section 5.1).
@@ -243,13 +273,19 @@ static __always_inline int tls_of(struct scratch *s, __u64 size)
 }
 
 // unanswered: a message that gets no reply, or one that nobody waits for: MySQL's COM_QUIT, COM_STMT_SEND_LONG_DATA and
-// COM_STMT_CLOSE (Go's driver sends one after each query with arguments), PostgreSQL's Terminate, CopyData and Close with only a
-// Sync after it (Rust's drivers send one before each query, for the statement of the last).
+// COM_STMT_CLOSE (Go's driver sends one after each query with arguments), PostgreSQL's Terminate, what a replica tells of itself, and
+// Close with only a Sync after it (Rust's drivers send one before each query, for the statement of the last).
 static __always_inline int unanswered(const __u8 *b, __u64 size)
 {
   if (mysql_cmd(b, size))
     return b[4] == 1 || b[4] == 24 || b[4] == 25;
-  return (b[0] == 'X' && size == 5) || (b[0] == 'd' && !b[1]) || (b[0] == 'C' && !b[1] && !b[2] && size == 6 + (b[3] << 8 | b[4]));
+  // CopyData: a standby's status update ('r') or its feedback ('h'), 0 if it is one. One branch for both: the verifier follows each.
+  __u64 d        = le32(b) ^ 'd';
+  __u64 update   = d | (b[4] ^ 38) | (b[5] ^ 'r') | (__u32)(size ^ 39);
+  __u64 feedback = d | (b[4] ^ 29) | (b[5] ^ 'h') | (__u32)(size ^ 30);
+  if (!(update * feedback))
+    return 1;
+  return (b[0] == 'X' && size == 5) || (b[0] == 'C' && !b[1] && !b[2] && size == 6 + (b[3] << 8 | b[4]));
 }
 
 // messages: the first send seen on a connection is one of a protocol that sends messages, not calls, new or already open.

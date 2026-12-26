@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* Include after vmlinux.h and the bpf headers, in every file with a uprobe program. */
+/* Include after vmlinux.h and the bpf headers, in every file with a uprobe program (but touch.bpf.c, which says why). */
 
 /* OWN_STACK: every uprobe program needs it. From Linux 6.13 (arm64: 6.17) on, a program that uses 64 bytes of stack or more gets
  * one stack per CPU. But a uprobe program can be interrupted, and the thread that runs next on the CPU may run it too: the two

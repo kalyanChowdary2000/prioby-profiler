@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -160,7 +161,7 @@ type goExe struct {
 	pie   bool
 	loads []*elf.Prog // PT_LOAD segments: a PIE's load address from /proc/<pid>/maps
 	funcs []goFunc
-	names map[uint64]frame // by file address: naming from the line table is slow, call sites are few (read() only)
+	names map[uint64][]frame // by file address: naming from the line table is slow, call sites are few (read() only)
 }
 
 // errNoNames: a Go executable whose line table cannot be read, so none of its functions has a name (nameless).
@@ -169,38 +170,45 @@ var errNoNames = errors.New("no readable Go line table (removed after the build,
 // openGoTable reads the line table of the Go executable path: the names of its functions. Binaries stripped with
 // -ldflags "-s -w" keep it; a PIE of Go 1.25 or older has it in a section of another name, which the library finds.
 // nil, nil: not a Go executable.
-func openGoTable(path string) (*elfunwindinfo.Gopclntab, error) {
-	pf, err := pfelf.Open(path)
-	if err != nil { // not a 64-bit ELF
-		return nil, nil
-	}
-	defer pf.Close() // the table keeps its own reference to the mapping, unmapped when the table is collected
-	if !pf.IsGolang() {
-		return nil, nil
-	}
-	tab, err := elfunwindinfo.NewGopclntab(pf)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", errNoNames, err)
-	}
-	return tab, nil
+func openGoTable(path string) (tab *elfunwindinfo.Gopclntab, err error) {
+	err = pfelf.Guard(func() error {
+		pf, err := pfelf.Open(path)
+		if err != nil { // not a 64-bit ELF
+			return nil
+		}
+		defer pf.Close() // the table keeps its own reference to the mapping, unmapped when the table is collected
+		if !pf.IsGolang() {
+			return nil
+		}
+		if tab, err = elfunwindinfo.NewGopclntab(pf); err != nil {
+			return fmt.Errorf("%w: %v", errNoNames, err)
+		}
+		return nil
+	})
+	return tab, err
 }
 
 // readGoExe finds fns in a Go executable (position-dependent or PIE) through its line table. nil, nil: not a Go
 // executable, or none of fns in it. A function that cannot be probed safely is left out, with an error.
-func readGoExe(path string, fns []goProbeFn) (*goExe, error) {
+func readGoExe(path string, fns []goProbeFn) (e *goExe, err error) {
+	err = pfelf.Guard(func() (err error) { e, err = findGoFuncs(path, fns); return err })
+	return e, err
+}
+
+func findGoFuncs(path string, fns []goProbeFn) (*goExe, error) {
 	tab, err := openGoTable(path)
 	if tab == nil {
 		return nil, err
 	}
-	f, err := elf.Open(path)
+	f, err := pfelf.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	e := &goExe{tab: tab, pie: f.Type == elf.ET_DYN, names: map[uint64]frame{}}
+	e := &goExe{tab: tab, pie: f.Type == elf.ET_DYN, names: map[uint64][]frame{}}
 	for _, p := range f.Progs {
 		if p.Type == elf.PT_LOAD {
-			e.loads = append(e.loads, p)
+			e.loads = append(e.loads, &elf.Prog{ProgHeader: p.ProgHeader})
 		}
 	}
 	var gopark uint64
@@ -215,12 +223,12 @@ func readGoExe(path string, fns []goProbeFn) (*goExe, error) {
 		}
 		start, end := uint64(sym.Address), uint64(sym.Address)+sym.Size
 		p := e.segment(start, end)
-		if p == nil {
+		if p == nil || end-start > 1<<20 { // the table can say anything
 			errs = append(errs, fmt.Errorf("%s: not in a loaded segment", fn.fn))
 			continue
 		}
 		code := make([]byte, end-start)
-		if _, err := p.ReadAt(code, int64(start-p.Vaddr)); err != nil {
+		if _, err := f.ReadAt(code, int64(start)); err != nil {
 			return nil, err
 		}
 		if !goEntry(f.Machine, code) {
@@ -308,6 +316,32 @@ func goEntry(m elf.Machine, code []byte) bool {
 	return false
 }
 
+// afterStackCheck is the offset in a Go function's code behind its stack-bound check, 0 if it has none. When the stack is too small,
+// Go makes it bigger and starts the function again: a call can come to its entry twice, but here once.
+func afterStackCheck(m elf.Machine, code []byte) uint64 {
+	switch m {
+	case elf.EM_AARCH64: // it ends in BLS
+		for i := 4; goEntry(m, code) && i+4 <= min(len(code), 40); i += 4 {
+			if binary.LittleEndian.Uint32(code[i:])&0xff00001f == 0x54000009 {
+				return uint64(i + 4)
+			}
+		}
+	case elf.EM_X86_64: // CMPQ SP, 0x10(R14) first, or after R12 was made from SP: LEAQ -n(SP), R12, or MOVQ SP, R12, SUBQ, JCS; then JLS
+		for _, start := range []string{"\x49\x3b\x66", "\x4c\x8d\x64\x24", "\x4c\x8d\xa4\x24", "\x49\x89\xe4"} {
+			for _, bound := range []string{"\x3b\x66\x10", "\x3b\x66\x18"} {
+				if i := bytes.Index(code[:min(len(code), 32)], []byte(bound)) + 3; i > 3 && bytes.HasPrefix(code, []byte(start)) {
+					if bytes.HasPrefix(code[i:], []byte{0x76}) {
+						return uint64(i + 2)
+					} else if bytes.HasPrefix(code[i:], []byte{0x0f, 0x86}) {
+						return uint64(i + 6)
+					}
+				}
+			}
+		}
+	}
+	return 0
+}
+
 // scanCode lists the offsets of the RET instructions in one function's machine code (at address addr),
 // and of its direct calls to address target (0: none) with the offset of the instruction after each.
 func scanCode(m elf.Machine, code []byte, addr, target uint64) (rets, calls, after []uint64, err error) {
@@ -341,8 +375,8 @@ func scanCode(m elf.Machine, code []byte, addr, target uint64) (rets, calls, aft
 }
 
 // frames names a call's stack. Every address but the first is a return address: the call is the
-// instruction before it. The first, an address inside the probed function, is named by the function's
-// entry, so that all its calls share one frame; nil if it is in none: not a stack of this executable.
+// instruction before it, with the functions inlined there. The first, an address inside the probed function, is named
+// by the function's entry, so that all its calls share one frame; nil if it is in none: not a stack of this executable.
 func (e *goExe) frames(ips []uint64, bias uint64) []frame {
 	at := slices.IndexFunc(e.funcs, func(g goFunc) bool { return ips[0]-bias >= g.addr && ips[0]-bias < g.end })
 	if at < 0 {
@@ -354,17 +388,20 @@ func (e *goExe) frames(ips []uint64, bias uint64) []frame {
 		if i == 0 {
 			pc = e.funcs[at].addr
 		}
-		f, ok := e.names[pc]
+		fs, ok := e.names[pc]
 		if !ok {
-			// the names point into the mapping: Intern copies them, they outlive it
-			if file, line, fn := e.tab.Symbolize(uintptr(pc)); fn != "" {
-				f = unique.Make(libpf.Frame{FunctionName: libpf.Intern(fn), SourceFile: libpf.Intern(file), SourceLine: libpf.SourceLineno(line)})
-			} else {
-				f = marker(fmt.Sprintf("0x%x", pc))
+			if err := pfelf.Guard(func() error {
+				// the names point into the mapping: Intern copies them, they outlive it
+				e.tab.Frames(uintptr(pc), func(file string, line uint, fn string) {
+					fs = append(fs, unique.Make(libpf.Frame{FunctionName: libpf.Intern(fn), SourceFile: libpf.Intern(file), SourceLine: libpf.SourceLineno(line)}))
+				})
+				return nil
+			}); err != nil || fs == nil {
+				fs = []frame{marker(fmt.Sprintf("0x%x", pc))}
 			}
-			e.names[pc] = f
+			e.names[pc] = fs
 		}
-		out = append(out, f)
+		out = append(out, fs...)
 	}
 	return out
 }
@@ -403,15 +440,19 @@ type grpcProbe struct {
 	rd     *ringbuf.Reader
 	onCall func(k seriesKey, fs []frame, dur uint64, e uint)
 	c      grpcCall // read's, reused
-	mu     sync.Mutex
-	links  map[string]link.Link // by fileID
-	exes   map[string]*goExe    // by fileID; nil: searched, nothing to probe
-	seen   map[string]time.Time // by fileID: the last scan that found a process running it
-	procs  map[uint32]grpcProc
+
+	scanning sync.Mutex // one scan at a time
+
+	mu    sync.Mutex
+	links map[string]link.Link // by fileID; nil: searched, it has none
+	exes  map[string]*goExe    // by fileOf that; nil: nothing to probe in it
+	seen  map[string]time.Time // by fileOf: the last scan that found a process running it
+	procs map[uint32]grpcProc
+	was   map[uint32]grpcProc // processes that have ended, and what others ran before: some of their calls can still be in the ring
 }
 
 func newGrpcProbe(fns []goProbeFn, onCall func(seriesKey, []frame, uint64, uint)) (*grpcProbe, error) {
-	g := &grpcProbe{fns: fns, onCall: onCall, links: map[string]link.Link{}, exes: map[string]*goExe{}, seen: map[string]time.Time{}, procs: map[uint32]grpcProc{}}
+	g := &grpcProbe{fns: fns, onCall: onCall, links: map[string]link.Link{}, exes: map[string]*goExe{}, seen: map[string]time.Time{}, procs: map[uint32]grpcProc{}, was: map[uint32]grpcProc{}}
 	spec, err := loadGrpc()
 	if err != nil {
 		return nil, err
@@ -435,19 +476,16 @@ func newGrpcProbe(fns []goProbeFn, onCall func(seriesKey, []frame, uint64, uint)
 		g.objs.Close()
 		return nil, err
 	}
-	// 20 ms, not 50: up to 26k calls/s of up to 1.1 KB fill 0.6 MB of the 4 MiB ring meanwhile.
-	go readRing(g.rd, 20*time.Millisecond, "grpc: ringbuf", g.read)
+	go readRing(g.rd, "grpc: ringbuf", g.read) // 26,000 calls a second of 96 bytes fill 0.13 MB in 50 ms, the few with a stack 1.1 KB each
 	return g, nil
 }
 
 func (g *grpcProbe) Close() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	errs := []error{g.rd.Close()}
-	for _, l := range g.links {
-		errs = append(errs, l.Close())
-	}
-	return errors.Join(append(errs, g.objs.Close())...)
+	err := g.rd.Close()
+	closeAll(slices.Collect(maps.Values(g.links))...)
+	return errors.Join(err, g.objs.Close())
 }
 
 // grpcDropped: calls and waits whose process could not be read (exited, executable unknown, no bias).
@@ -473,6 +511,18 @@ func (g *grpcProbe) read(rec []byte) {
 			if p, ok = g.proc(c.Pid); ok {
 				fs = p.exe.frames(c.Ip[:c.N], p.bias)
 			}
+		}
+	}
+	if !ok || c.N > 0 && fs == nil { // the process has ended, or what it ran before made the call
+		g.mu.Lock()
+		was, had := g.was[c.Pid]
+		g.mu.Unlock()
+		var f []frame
+		if had && c.N > 0 {
+			f = was.exe.frames(c.Ip[:c.N], was.bias)
+		}
+		if had && (!ok || f != nil) {
+			p, ok, fs = was, true, f
 		}
 	}
 	if !ok {
@@ -514,8 +564,8 @@ func (g *grpcProbe) proc(pid uint32) (grpcProc, bool) {
 	}
 	ps := strconv.Itoa(int(pid))
 	id := fileID(ps)
-	e := g.exes[id]
-	if e == nil {
+	e := g.exes[fileOf(id)]
+	if _, done := g.links[id]; !done || e == nil {
 		return grpcProc{}, false
 	}
 	p := grpcProc{exe: e, id: id, key: procKey(pid)}
@@ -536,72 +586,113 @@ func (g *grpcProbe) proc(pid uint32) (grpcProc, bool) {
 	return p, true
 }
 
+// started reads the labels of a process that has just started a program (not those of the one that it ran before): when a call
+// right before its end is read, it is gone. A known file whose probes are for one process each (fileIDs.id) gets new ones for this one:
+// the kernel does not know the program by those of the one before when another thread than the first has started it.
+func (g *grpcProbe) started(pid uint32) {
+	ps := strconv.Itoa(int(pid))
+	id := fileID(ps)
+	file := fileOf(id)
+	g.mu.Lock()
+	if p, ok := g.procs[pid]; ok {
+		g.was[pid] = p
+		delete(g.procs, pid)
+	}
+	before, one := g.links[id], id != file && g.exes[file] != nil
+	if one {
+		delete(g.links, id)
+	}
+	g.mu.Unlock()
+	if !one {
+		g.proc(pid)
+		return
+	}
+	go func() { // it can wait for a scan
+		closeAll(before)
+		g.scan(ps)
+		g.proc(pid)
+	}()
+}
+
 // timesHTTP: the HTTP requests of process pid are timed per caller (its executable has the probe).
 func (g *grpcProbe) timesHTTP(pid uint32) bool {
 	p, ok := g.proc(pid)
 	return ok && p.exe.has(kindHTTP)
 }
 
-// scan attaches to executables not searched yet and forgets processes that exited or started another program, and
-// files no process has run for a while: a restarted process finds its file still read and probed.
-func (g *grpcProbe) scan() {
+// scan attaches to the executables of these processes (none given: of all) that are not searched yet. It forgets
+// processes that exited or started another program, and files no process has run for a while: a restarted process finds
+// its file still read and probed.
+func (g *grpcProbe) scan(some ...string) {
+	g.scanning.Lock()
+	defer g.scanning.Unlock()
 	self, now := strconv.Itoa(os.Getpid()), time.Now()
-	pids, todo := map[uint32]string{}, map[string]string{}
-	dirs, _ := filepath.Glob("/proc/[0-9]*")
+	pids, todo, runs, ids := map[uint32]string{}, map[string]string{}, map[string]bool{}, fileIDs{}
+	look := some
+	if some == nil {
+		look = running()
+	}
 	g.mu.Lock()
-	for _, d := range dirs {
-		ps := filepath.Base(d)
-		id := fileID(ps)
+	for _, ps := range look {
+		id := ids.of(ps)
 		if ps == self || id == "" {
 			continue
 		}
 		n, _ := strconv.Atoi(ps)
-		pids[uint32(n)] = id
-		if _, done := g.exes[id]; done {
-			g.seen[id] = now
-		} else {
+		pids[uint32(n)], runs[id], g.seen[fileOf(id)] = id, true, now
+		if img := imageOf(id); !g.seen[img].IsZero() {
+			g.seen[img] = now
+		}
+		if _, done := g.links[id]; !done {
 			todo[id] = ps
 		}
 	}
 	g.mu.Unlock()
 	for id, ps := range todo {
-		f, err := openExe(ps, id)
-		if errors.Is(err, os.ErrNotExist) {
+		if isRunc(ps) {
 			continue
 		}
+		f, err := openExe(ps, id)
 		if err == nil {
 			err = g.attach(f, id, ps)
 			f.Close()
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, os.ErrNotExist) { // else it has ended
 			logf("grpc: %s: %v", exeName(ps), err)
 		}
-		g.mu.Lock()
-		g.seen[id] = now
-		g.mu.Unlock()
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	for id, t := range g.seen {
-		if now.Sub(t) > exeKept {
-			if l := g.links[id]; l != nil {
-				_ = l.Close()
-			}
-			delete(g.links, id)
-			delete(g.exes, id) // search it again if a process runs it later
-			delete(g.seen, id)
+	for pid, id := range pids { // their labels, for a call right before their end (started)
+		g.mu.Lock()
+		e := g.exes[fileOf(id)]
+		g.mu.Unlock()
+		if e != nil {
+			g.proc(pid)
 		}
 	}
+	if some != nil { // says nothing about the others
+		return
+	}
+	g.mu.Lock()
+	old := letGo(g.links, g.seen, runs, now)
+	maps.DeleteFunc(g.exes, func(file string, _ *goExe) bool { return g.seen[file].IsZero() }) // searched again if a process runs it later
+	clear(g.was)
 	for pid, p := range g.procs {
 		if pids[pid] != p.id {
+			g.was[pid] = p
 			delete(g.procs, pid)
 		}
 	}
+	g.mu.Unlock()
+	closeAll(old...)
 }
 
 // infraExes: container runtimes and node agents written in Go, not apps. Not probed: on the lab host 51 of
 // 67 prioby_gc series were containerd-shim's (one per container), and their waits are not the apps' either.
 var infraExes = []string{"containerd", "dockerd", "docker-proxy", "kubelet", "k3s", "runc"}
+
+// runcComm: how runc names itself (runc:[1:CHILD], runc:[2:INIT]) before it becomes the program of a container, or of a
+// health check or docker exec in it, under the same pid.
+const runcComm = "runc:["
 
 // infraExe: path (a /proc/<pid>/exe link's target) is one of infraExes, or a containerd shim.
 func infraExe(path string) bool {
@@ -611,27 +702,31 @@ func infraExe(path string) bool {
 
 // attach probes the goFuncs in one executable, if it has any, and notes it in exes: nil when there is nothing to probe.
 // Reading a large one's line table takes seconds. The lock would stop read() meanwhile, and the ring buffer would
-// overflow, so it is taken only to note the result; only scan's goroutine writes exes and links.
+// overflow, so it is taken only to note the result.
 func (g *grpcProbe) attach(f *os.File, id, pid string) (err error) {
+	file := fileOf(id)
 	set := func(e *goExe, l link.Link) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		g.exes[id] = e
-		if l != nil {
-			g.links[id] = l
-		}
+		g.exes[file], g.links[id] = e, l
 	}
 	if target, err := os.Readlink(fdPath(f)); err == nil && infraExe(target) {
 		set(nil, nil)
 		return nil
 	}
-	e, err := readGoExe(fdPath(f), g.fns)
+	g.mu.Lock()
+	e, known := g.exes[file]
+	every := g.links[file] != nil // it could have a lease before: those probes are for every process
+	g.mu.Unlock()
+	if !known {
+		e, err = readGoExe(fdPath(f), g.fns)
+	}
 	set(e, nil) // before the probes: their first call finds it
 	if errors.Is(err, errNoNames) {
 		noNames.add(id, pid, err)
 		return nil
 	}
-	if e == nil {
+	if e == nil || every {
 		return err
 	}
 	if err != nil { // some of the functions are left out
@@ -657,17 +752,23 @@ func (g *grpcProbe) attach(f *os.File, id, pid string) (err error) {
 			add(f.resumes, 3, f.kind)
 		}
 	}
-	ex, err := link.OpenExecutable(fdPath(f))
+	l, err := probeExe(f, id, pid, g.objs.GoCall, &link.UprobeMultiOptions{Addresses: addrs, Cookies: cookies}, func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		delete(g.links, id)
+		delete(g.exes, id)
+		delete(g.seen, id)
+	})
 	if err != nil {
-		set(nil, nil)
-		return err
-	}
-	l, err := ex.UprobeMulti(nil, g.objs.GoCall, &link.UprobeMultiOptions{Addresses: addrs, Cookies: cookies})
-	if err != nil {
-		set(nil, nil)
+		if !errors.Is(err, os.ErrNotExist) { // else this process has ended
+			set(nil, nil)
+		}
 		return fmt.Errorf("attach: %w", err)
 	}
 	set(e, l)
+	if known {
+		return nil
+	}
 	var what []string
 	for _, f := range e.funcs {
 		if n := kindNames[f.kind]; !slices.Contains(what, n) {

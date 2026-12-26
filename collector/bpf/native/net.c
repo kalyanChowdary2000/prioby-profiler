@@ -25,6 +25,17 @@ static void reads(struct sock *sk, int n)
   recv_piece(sk);
 }
 
+// crosses: the app reads n bytes that the peer sent when it had only what the app sent before position had.
+static void crosses(struct sock *sk, int n, __u32 had)
+{
+  struct tcp_sock *t = (void *)sk;
+  t->rcv_nxt += n, t->copied_seq += n, t->snd_una = had;
+  recv_piece(sk);
+}
+// confirms: the peer confirms all that the app sent.
+static void confirms(struct sock *sk) { ((struct tcp_sock *)sk)->snd_una = ((struct tcp_sock *)sk)->write_seq; }
+static __u32 sent_to(struct sock *sk) { return ((struct tcp_sock *)sk)->write_seq; }
+
 static __u64 not_timed(unsigned short to, unsigned short why)
 {
   struct untimed_key k = {.pid = thread >> 32, .port = to, .why = why};
@@ -95,17 +106,35 @@ static void ends(void)
   closes(a);
   seen[0] = 0;
 
-  a = client(5000);
+  a = client(5432);
   for (int i = 0; i < 4; i++)
     at(i * 100), sends_tls(a, 400), at(i * 100 + 50), reads(a, 900);
   at(65000), reads(a, 24), sends(a, tls_record(21, 19, 0), 24), closes(a);
   expect("kept alive; the server's close_notify is read 65 s after the last call", "0+50 100+50 200+50 300+50");
 
-  a = client(5000);
+  int alerts[] = {24, 31, 23};
+  for (int i = 0; i < 3; i++) {
+    a = client(5432);
+    at(0), sends_tls(a, 400), at(50), reads(a, 900), at(100), sends_tls(a, 400), at(150), reads(a, 900);
+    at(2150), reads(a, 5), reads(a, alerts[i] - 5), at(2150.1), peer_closes(a), at(2151), sends(a, tls_record(21, 19, 0), 24), closes(a);
+    expect("a TLS server that ends an idle connection after 2 s", "0+50 100+50");
+    a = client(5432);
+    at(0), sends_tls(a, 400), at(50), reads(a, 900), at(2050), arrive(a, alerts[i]), peer_closes(a);
+    ((struct tcp_sock *)a)->copied_seq += 5, recv_piece(a), ((struct tcp_sock *)a)->copied_seq += alerts[i] - 5, recv_piece(a), closes(a);
+    expect("and the app looks when it has ended", "0+50");
+  }
+  a = client(5432);
+  at(0), sends_tls(a, 400), at(50), reads(a, 900), at(2050), reads(a, 24), at(3000), sends_tls(a, 400), at(3050), reads(a, 24), at(3051), peer_closes(a), closes(a);
+  expect("a small last piece of a reply is no farewell, nor is a small reply", "0+2050 3000+50");
+  a = client(5432);
+  at(0), sends_tls(a, 400), at(50), reads(a, 900), at(2050), reads(a, 24), reads(a, 24), peer_closes(a), closes(a);
+  expect("nor is that last piece with the farewell behind it", "0+2050");
+
+  a = client(5432);
   at(0), sends_tls(a, 400), at(50), reads(a, 900), at(70000), closes(a);
   expect("closed after 70 s without a read", "0+50");
 
-  a = client(5000);
+  a = client(5432);
   at(0), sends_tls(a, 400), at(50), reads(a, 900), at(60000), peer_closes(a), at(70000), closes(a);
   expect("the peer closes the idle connection first", "0+50");
 
@@ -143,6 +172,49 @@ static void ends(void)
   expect("a request in three sends", "0+70");
 
   a = client(80);
+  at(0), says(a, "PUT /backup HTTP/1.1\r\n");
+  for (int i = 1; i <= 10; i++)
+    at(i * 1300), sends(a, "body", 100);
+  at(13100), reads(a, 200), at(14000), says(a, "GET /x HTTP/1.1\r\n"), at(14020), reads(a, 200), closes(a);
+  expect("a body made as it goes, a piece each 1.3 s, and the next request", "0+13100 14000+20");
+
+  a = client(5432);
+  at(0), sends_tls(a, 200);
+  for (int i = 1; i <= 10; i++)
+    at(i * 3000), sends_tls(a, i < 10 ? 16384 : 700);
+  at(30100), reads(a, 200), at(31000), sends_tls(a, 200), at(31020), reads(a, 200), closes(a);
+  expect("an upload over a slow link, inside TLS", "0+30100 31000+20");
+
+  a = client(80);
+  for (int i = 0; i < 2; i++) {
+    at(i * 9000), sends(a, "POST /up HTTP/1.1\r\n", 60000), at(i * 9000 + 4), reads(a, 100), at(i * 9000 + 5), sends(a, "body", 60000), at(i * 9000 + 6), sends(a, "body", 60000);
+    at(i * 9000 + 500), says(a, i ? "GET /x HTTP/1.1\r\n" : "MOVE /x HTTP/1.1\r\n"), at(i * 9000 + 510), reads(a, 200);
+  }
+  closes(a);
+  expect("the server refuses an upload early; the rest of it is no call, nor a part of the next", "0+4 500+10 9000+4 9500+10");
+
+  a = client(80);
+  at(0), says(a, "PUT /up HTTP/1.1\r\nExpect: 100-continue\r\n"), at(4), reads(a, 25), at(5), sends(a, "body", 60000), at(6), sends(a, "body", 60000), at(20), reads(a, 200), closes(a);
+  expect("Expect: 100-continue: the headers are one call, the body another", "0+4 5+15");
+
+  a = client(5432);
+  at(0), sends_tls(a, 16000), at(4), reads(a, 100), at(5), sends_tls(a, 16000), at(6), sends_tls(a, 16000);
+  confirms(a), at(9000), sends_tls(a, 200), at(9010), reads(a, 200), closes(a);
+  expect("the same inside TLS: the next call has nothing of the idle time", "0+4 9000+10");
+
+  a = client(5432);
+  at(0), sends_tls(a, 16000), at(4), reads(a, 100), at(5), sends_tls(a, 16000);
+  at(3000), sends_tls(a, 16000), at(6000), sends_tls(a, 300), at(6010), reads(a, 200), closes(a);
+  expect("a second upload, over a slow link, is one call", "0+4 5+6005");
+
+  a = client(80);
+  at(0), says(a, "PUT /backup HTTP/1.1\r\n");
+  for (int i = 1; i <= 100; i++)
+    at(i * 1300), sends(a, "body", 16384);
+  changes(a, TCP_CLOSE);
+  expect("one that the server resets after 130 s", "0+130000!reset");
+
+  a = client(80);
   at(0), says(a, "GET /wait HTTP/1.1\r\n"), at(500), closes(a);
   expect("the app gives up after 500 ms", "0+500!none");
 
@@ -153,6 +225,14 @@ static void ends(void)
   a = client(80);
   at(0), says(a, "GET / HTTP/1.1\r\n"), at(300), peer_closes(a), at(310), closes(a);
   expect("the peer closes without a reply", "0+310!closed");
+
+  a = client(3306);
+  at(0), sends_tls(a, 40), at(5), reads(a, 60), at(6), sends_tls(a, 27), at(6.1), peer_closes(a), at(6.2), closes(a);
+  expect("a farewell inside TLS, which the peer answers with its own", "0+5");
+
+  a = client(80);
+  at(0), says(a, "GET / HTTP/1.1\r\n"), at(0.1), peer_closes(a), ((struct tcp_sock *)a)->copied_seq++, at(0.2), closes(a);
+  expect("the peer closes at once and the app, waiting for a reply, sees it", "0+0.2!closed");
 
   a = client(80);
   at(0), says(a, "GET / HTTP/1.1\r\n"), at(300), changes(a, TCP_CLOSE);
@@ -190,6 +270,12 @@ static void no_calls(void)
   closes(a);
   expect_untimed("nor when they come close together", 6000, UNTIMED_ONE_WAY);
 
+  a = client(6001);
+  for (int i = 0; i < 20; i++)
+    at(i * 5000), sends(a, "\1a batch of log lines", 8000);
+  changes(a, TCP_CLOSE);
+  expect_untimed("nor batches of them, though the peer ends the connection", 6001, UNTIMED_ONE_WAY);
+
   a = client(443);
   sends(a, b, hello(b, 1, "api.pay.example")), at(200000), reads(a, 100), sends_tls(a, 100), at(200010), reads(a, 100), closes(a);
   expect_untimed("HTTP/2 offered over TLS", 443, UNTIMED_H2);
@@ -197,6 +283,12 @@ static void no_calls(void)
   a = client(8443);
   sends_tls(a, 100), at(200020), reads(a, 100), closes(a);
   expect_untimed("TLS to an HTTPS port that was open before", 8443, UNTIMED_OLD);
+
+  a = client(6443);
+  for (int i = 0; i < 6; i++) // a call of 50 ms, then a WINDOW_UPDATE
+    at(200100 + i * 500), sends_tls(a, 100), at(200150 + i * 500), reads(a, 8000), at(200151 + i * 500), sends_tls(a, 35);
+  closes(a);
+  expect_untimed("nor to another port: it may be HTTP/2 there too", 6443, UNTIMED_OLD);
 
   a = client(50051);
   says(a, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"), at(200030), reads(a, 100), closes(a);
@@ -222,9 +314,140 @@ static void no_calls(void)
   sends(a, "\x10\x10\0\4MQTT\4\2\0\x3c\0\4abcd", 18), closes(a);
   expect_untimed("MQTT", 1883, UNTIMED_MANY);
 
+  unsigned short brokers[] = {5671, 8883, 4222};
+  for (int i = 0; i < 3; i++) {
+    a = client(brokers[i]);
+    int l = hello(b, 0, "mq.example"), was = not_timed(brokers[i], UNTIMED_MANY);
+    at(0), sends(a, b, l), at(30), reads(a, 3000), at(1000), sends_tls(a, 100), at(6000), reads(a, 100), closes(a);
+    if (not_timed(brokers[i], UNTIMED_MANY) != was + 1)
+      printf("a message queue inside TLS, port %d: not listed\n", brokers[i]), failed = 1;
+    expect("a message queue inside TLS", "");
+  }
+
   a = client(443);
   at(0), sends(a, b, hello(b, 0, "api.pay.example")), at(30), reads(a, 3000), at(31), sends(a, tls_record(20, 1, 1), 64), at(32), sends_tls(a, 300), at(80), reads(a, 500), closes(a);
   expect("TLS: the handshake is a call, its last message is not", "0+30 32+48");
+}
+
+#define GET_USER "*2\r\n$3\r\nGET\r\n$7\r\nuser:17\r\n"
+
+// a shared connection: calls of took ms, one sent each gap ms, over a network of rtt ms; b: how each begins.
+static void share(struct sock *a, const void *b, int size, double gap, double took, double rtt)
+{
+  __u32 had[2000];
+  int s = 0, r = 0;
+  for (double t = 0; r < 1000; t += 0.05) {
+    if (s < 1000 && t >= s * gap)
+      self.nvcsw++, at(t), sends(a, b, size), had[s++] = sent_to(a);
+    if (r < s && t >= r * gap + took) {
+      int k = (t - rtt) / gap; // the last that the server had when it answered
+      at(t + 0.01), crosses(a, 7, had[k < r ? r : k >= s ? s - 1 : k]), r++;
+    }
+  }
+}
+
+static void shared(void)
+{
+  struct sock *a = client(6379);
+  share(a, GET_USER, 32, 4, 10.5, 0), closes(a);
+  expect_untimed("Redis: commands that overlap on one connection", 6379, UNTIMED_OVERLAP);
+  a = client(9042);
+  share(a, "\4\0\0\1\x0a\0\0\0\x17", 32, 4, 10.5, 0), closes(a);
+  expect_untimed("Cassandra", 9042, UNTIMED_OVERLAP);
+  a = client(9092);
+  share(a, "\0\0\0\x1c\0\0\0\x09", 32, 4, 10.5, 0), closes(a);
+  expect_untimed("Kafka", 9092, UNTIMED_OVERLAP);
+
+  a = client(6380);
+  share(a, tls_record(23, 55, 0x5a), 60, 0.4, 1, 0.8), closes(a);
+  if (not_timed(6380, UNTIMED_OVERLAP) != 1 || strlen(seen) > 100)
+    printf("overlapping calls inside TLS: listed %d times; reported %.200s\n", (int)not_timed(6380, UNTIMED_OVERLAP), seen), failed = 1;
+  seen[0] = 0;
+
+  a = client(6379);
+  for (int i = 0; i < 100; i++) {
+    for (int k = 0; k < 5; k++)
+      at(i * 10 + k * 0.05), says(a, GET_USER);
+    at(i * 10 + 3), reads(a, 14), at(i * 10 + 4), reads(a, 21);
+    if (i < 98)
+      seen[0] = 0;
+  }
+  closes(a);
+  expect("a pipeline in five sends, one wait", "970+4 980+4 990+4");
+
+  a = client(6379);
+  for (int i = 0; i < 100; i++) {
+    at(i * 6), says(a, GET_USER), at(i * 6 + 3), says(a, GET_USER), at(i * 6 + 4), reads(a, 14);
+    if (i < 98)
+      seen[0] = 0;
+  }
+  closes(a);
+  expect("one whose thread had to give up its CPU between two sends", "582+4 588+4 594+4");
+
+  a = client(6379);
+  for (int i = 0; i < 100; i++) {
+    at(i * 10), says(a, "*3\r\n$3\r\nSET\r\n$1\r\na\r\n$5\r\n"), at(i * 10 + 2), says(a, "hello\r\n"), at(i * 10 + 5), reads(a, 5);
+    if (i < 98)
+      seen[0] = 0;
+  }
+  closes(a);
+  expect("a command in two sends", "970+5 980+5 990+5");
+
+  a = client(6379);
+  for (int i = 0; i < 3; i++) {
+    at(i * 1000), says(a, GET_USER), self.nvcsw++, at(i * 1000 + 2), says(a, GET_USER), at(i * 1000 + 5), reads(a, 7), at(i * 1000 + 6), says(a, GET_USER), at(i * 1000 + 7), reads(a, 7), at(i * 1000 + 11), reads(a, 7);
+    at(i * 1000 + 30), says(a, GET_USER), at(i * 1000 + 35), reads(a, 7);
+  }
+  closes(a);
+  expect("calls that overlap now and then are one wait, until the last reply", "0+11 30+5 1000+11 1030+5 2000+11 2030+5");
+
+  a = client(8080);
+  for (int i = 0; i < 100; i++) {
+    at(i * 100), says(a, "GET /file HTTP/1.1\r\n"), ((struct tcp_sock *)a)->snd_una -= i ? 0 : 1, recv_piece(a), at(i * 100 + 20), reads(a, 500);
+    if (i < 98)
+      seen[0] = 0;
+  }
+  closes(a);
+  expect("splice(2) looks for the reply before it is there", "9700+20 9800+20 9900+20");
+
+  a = client(6379);
+  for (int i = 0; i < 5; i++)
+    self.nvcsw++, at(i * 1100), says(a, GET_USER);
+  for (int i = 0; i < 5; i++)
+    at(5000 + i), reads(a, 7);
+  at(20000), says(a, GET_USER), at(20001), reads(a, 7), closes(a);
+  expect("a server that hangs for 5 s while commands come", "0+5004 20000+1");
+
+  a = client(5432);
+  __u32 had = sent_to(a);
+  at(0), sends_tls(a, 300);
+  for (int i = 0; i < 4; i++)
+    at(1 + i), crosses(a, 100, had);
+  at(6000), reads(a, 300), at(6100), sends_tls(a, 300), at(6120), reads(a, 300), closes(a);
+  expect("session tickets that crossed the request are not its reply", "0+6000 6100+20");
+
+  a = client(5432);
+  for (int i = 0; i < 100; i++) { // a client that looks at its connection only when it has something to ask
+    at(i * 100), ((struct tcp_sock *)a)->rcv_nxt += 40;
+    at(i * 100 + 30), sends(a, "Q\0\0\0\x0dselect 1", 14), ((struct tcp_sock *)a)->copied_seq += 40, recv_piece(a), at(i * 100 + 35), reads(a, 60);
+    if (i < 98)
+      seen[0] = 0;
+  }
+  closes(a);
+  expect("a notification that came while the app was idle is no other call's reply", "9730+5 9830+5 9930+5");
+
+  a = client(6379);
+  for (int i = 0; i < 100; i++) // two commands in one send each time; the app sends the next two when it has read the first reply
+    at(i * 10), says(a, GET_USER GET_USER), at(i * 10 + 3), reads(a, 7), arrive(a, 7), ((struct tcp_sock *)a)->copied_seq += i ? 7 : 0;
+  closes(a);
+  if (not_timed(6379, UNTIMED_OVERLAP) != 2 || strlen(seen) > 200)
+    printf("replies to earlier Redis commands that are here when the next goes out: listed %d times; reported %.200s\n", (int)not_timed(6379, UNTIMED_OVERLAP), seen), failed = 1;
+  seen[0] = 0;
+
+  a = client(3306);
+  at(0), says(a, "\x0b\0\0\0\3select 1"), at(5), reads(a, 60), had = sent_to(a);
+  at(9000), says(a, "\x0b\0\0\0\3select 1"), at(9000.1), crosses(a, 80, had), peer_closes(a), at(9001), closes(a);
+  expect("nor is a farewell to an idle connection", "0+5 9000+1!closed");
 }
 
 static int be32(__u8 *b, int v) { return b[0] = v >> 24, b[1] = v >> 16, b[2] = v >> 8, b[3] = v, 4; }
@@ -301,6 +524,26 @@ static void shapes_of(void)
   a = client(5432);
   at(0), sends(a, "C\0\0\0\x0cSs28084\0S\0\0\0\4", 18), at(1), pg_parse(a, "s9", "select nine"), closes(a);
   expect("PostgreSQL: nor is closing a statement", "");
+
+  a = client(5432);
+  at(0), sends(a, "Q\0\0\0\27copy t from stdin", 24), at(3), reads(a, 10);
+  at(4), sends(a, "d\0\0\0\x5sam", 9000), at(5), sends(a, "am\nd\0\0\0\x5", 9000), at(6), sends(a, "d\0\0\0\x5sam", 200), at(14), reads(a, 20), closes(a);
+  expect("a COPY: the server's word that it may begin, then the data and the wait for the end", "0+3 4+10");
+  a = client(5432);
+  at(0), sends(a, "d\0\0\0\x5sam", 9000), at(5), reads(a, 20), at(6), sends(a, "Q\0\0\0\x0dselect 1", 14), at(8), reads(a, 60), closes(a);
+  expect("and the query after it", "0+5 6+2");
+  a = client(5432);
+  at(0), sends(a, "Q\0\0\0\27copy t from stdin", 24), at(3), reads(a, 10);
+  for (int i = 1; i < 9; i++)
+    at(i * 1500), sends(a, "d\0\0\0\x5row", 9);
+  at(13000), sends(a, "c\0\0\0\4", 5), at(13005), reads(a, 20), closes(a);
+  expect("one with a small row now and then", "0+3 1500+11505");
+  a = client(5432);
+  at(0), sends(a, "Q\0\0\0\27START_REPLICATION", 24), at(3), reads(a, 10);
+  for (int i = 1; i < 9; i++)
+    at(i * 100), sends(a, "d\0\0\0\x26r", 39), at(i * 100 + 50), reads(a, 700);
+  closes(a);
+  expect("a replica's status updates are no calls", "0+3");
 }
 
 static void walks_of(void)
@@ -337,6 +580,20 @@ static void others(void)
   at(10), udp_recv(0, a), at(12), udp_recv(0, a), at(13), udp_close(0, a);
   expect("DNS: A and AAAA are one lookup", "udp 0+12");
 
+#define ASKS(id) udp_send_enter(0, a, msg_of(id "345678901a\4shop\3svc\0\0\1\0\1"), 28)
+  a = new_sock(TCP_ESTABLISHED, 41000, 53);
+  at(0), ASKS("Aa"), at(0.1), ASKS("Bb"), at(1), udp_recv(0, a), at(5001), ASKS("Aa"), at(5002), udp_recv(0, a), at(5002.1), ASKS("Bb"), at(5003), udp_recv(0, a);
+  at(5004), ASKS("Cc"), at(5005), udp_recv(0, a), at(5006), udp_close(0, a);
+  expect("DNS: one of the two replies is lost, glibc asks again after 5 s; then another lookup", "udp 0+5003 udp 5004+1");
+
+  a = new_sock(TCP_ESTABLISHED, 41000, 53);
+  at(0), ASKS("Aa"), ASKS("Aa"), at(1), udp_recv(0, a), at(100), ASKS("Aa"), ASKS("Aa"), at(101), udp_recv(0, a), at(200), ASKS("Aa"), at(5200), ASKS("Aa"), at(5201), udp_recv(0, a), udp_close(0, a);
+  expect("DNS: lookups that all have one number, each send seen twice; the last is asked again", "udp 0+1 udp 100+1 udp 200+5001");
+
+  a = new_sock(TCP_ESTABLISHED, 41000, 53);
+  at(0), ASKS("Aa"), ASKS("Bb"), at(1), udp_recv(0, a), at(1000), ASKS("Cc"), ASKS("Dd"), at(1002), udp_recv(0, a), udp_recv(0, a), udp_close(0, a);
+  expect("DNS: a lost reply does not join a resolver's next lookup to this one", "udp 0+1 udp 1000+2");
+
   __u16 to[14] = {10, bpf_htons(5432)};
   __u64 me = thread;
   a = new_sock(TCP_SYN_SENT, 41001, 5432);
@@ -356,12 +613,12 @@ static void others(void)
   struct task_struct *t = calloc(1, sizeof(*t));
   struct futex_q___task q = {t};
   memcpy(t->comm, "DefaultSocketMa", 16), t->tgid = 7, t->pid = 9;
-  int w = walks;
+  int w = unwound;
   a = client(6379);
   at(0), wake_enter(0, 0, &q), at(0.5), thread = 7ULL << 32 | 9, memcpy(thread_name, "DefaultSocketMa", 16), says(a, "*1\r\n$4\r\nPING\r\n"), at(2), reads(a, 7), closes(a);
   expect("a library's writer thread: the thread that woke it is unwound too", "0.5+1.5 woken");
-  if (walks != w + 2)
-    printf("stacks unwound for it: %d\n", walks - w), failed = 1;
+  if (unwound != w + 2)
+    printf("stacks unwound for it: %d\n", unwound - w), failed = 1;
   thread = me;
 
   struct unix_address *addr = (void *)1;
@@ -379,6 +636,6 @@ int main(void)
   thread = 7ULL << 32 | 7;
   for (__u32 i = 0, v = 33; i < 3; i++) // as the collector sets it (sample.go newPeriod)
     bpf_map_update_elem(&cfg, &i, &v, 0);
-  ends(), no_calls(), shapes_of(), walks_of(), others();
+  ends(), no_calls(), shared(), shapes_of(), walks_of(), others();
   return failed;
 }

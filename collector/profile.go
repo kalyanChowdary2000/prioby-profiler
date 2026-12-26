@@ -48,6 +48,7 @@ type seriesKey struct {
 	Status    string
 	Port      uint16
 	Shape     uint32 // prioby_net, prioby_in: which calls come from the same code (bpf/shape.h); 0: not known. No label
+	Len       uint8  // events picked by their length (ppsClaim): its class (lenOf); 0: not known. No label
 }
 
 // leOf is the latency bucket of a duration: the smallest power of two nanoseconds at or above it,
@@ -89,6 +90,10 @@ type cell struct {
 	value           int64
 	count           int64
 	claimNs, claimN float64 // what its unwound events stand for among those not unwound (addW)
+
+	// in known only:
+	comm string  // the program it came from: another one may run under its pid since
+	owed float64 // its share of the time that turn has given out since, less what it got
 }
 
 // agg sums values per (series, stack) between flushes.
@@ -101,7 +106,7 @@ type agg struct {
 	opLabel    string // the label of seriesKey.Op: op, or lock (prioby_lock)
 	data       map[seriesKey]map[stackKey]*cell
 	rest       map[seriesKey]*cell              // events not unwound, by restKey: exact sums, shared at flush
-	known      map[seriesKey]map[stackKey]*cell // by shapeKey: the stacks of its calls in the last minutes; claimN: how many each stood for
+	known      map[seriesKey]map[stackKey]*cell // by shapeKey: its stacks of the last minutes; claimN: how many calls each stood for
 }
 
 func newAgg(name, sampleType, unit string) *agg {
@@ -129,8 +134,10 @@ func (a *agg) addW(k seriesKey, fs []frame, value int64, claimNs, claimN float64
 	c.count++
 	c.claimNs += claimNs
 	c.claimN += claimN
-	if k.Shape != 0 {
-		cellOf(a.known, shapeKey(k), fs).claimN += 1 + claimN
+	if k.Shape != 0 || k.Len != 0 {
+		c = cellOf(a.known, shapeKey(k), fs)
+		c.comm = k.Comm
+		c.claimN += 1 + claimN
 	}
 }
 
@@ -155,7 +162,8 @@ func restKey(k seriesKey) seriesKey {
 	return k
 }
 
-// shapeKey is what the calls of one shape have in common: all of restKey but how long they took and how they ended.
+// shapeKey is what the calls of one shape (or the waits of one length) have in common: all of restKey but how long exactly they took
+// and how they ended.
 func shapeKey(k seriesKey) seriesKey {
 	k = restKey(k)
 	k.Kind &= 0xf0
@@ -187,8 +195,12 @@ var dropKey = keyOf(dropFrames)
 // notUnwound is the frame of a series' events not unwound when none of its events was.
 var notUnwound = []frame{marker("[not unwound]")}
 
-// share gives each rest's exact sums to the cells of its series in proportion to their claims; where there are none, to the
-// stacks known to make calls of its shape, or else to notUnwound. Then it removes the dropFrames cells with their share.
+// runcFrames is a CPU sample of runc in a container: its time is the container's, its functions are not the app's.
+// Its waits are not measured (bpf/waits.h).
+var runcFrames = []frame{unique.Make(libpf.Frame{FunctionName: libpf.Intern("[runc]"), SourceFile: libpf.Intern(noFile)})}
+
+// share gives each rest's exact sums to the cells of its series in proportion to their claims; where there are none, to a stack
+// known from the last minutes (turn). Then it removes the dropFrames cells with their share.
 func share(data map[seriesKey]map[stackKey]*cell, rest map[seriesKey]*cell, known map[seriesKey]map[stackKey]*cell) {
 	by := map[seriesKey][]*cell{}
 	for k, cells := range data {
@@ -207,16 +219,9 @@ func share(data map[seriesKey]map[stackKey]*cell, rest map[seriesKey]*cell, know
 			ns, n = append(ns, c.claimNs), append(n, c.claimN)
 		}
 		if len(cs) == 0 {
-			like := known[shapeKey(rk)]
-			if len(like) == 0 {
-				like = map[stackKey]*cell{{}: {frames: notUnwound, claimN: 1}}
-			}
 			k := procs.key(uint32(rk.PID))
 			rk.Comm, rk.Container = k.Comm, k.Container
-			for _, c := range like {
-				cs, n = append(cs, cellOf(data, rk, c.frames)), append(n, c.claimN)
-			}
-			ns = n
+			cs, ns, n = []*cell{cellOf(data, rk, turn(known, rk, float64(r.value)))}, []float64{1}, []float64{1}
 		}
 		nsPart, nPart := spread(r.value, ns, n), spread(r.count, n, n)
 		for i, c := range cs {
@@ -232,7 +237,39 @@ func share(data map[seriesKey]map[stackKey]*cell, rest map[seriesKey]*cell, know
 	}
 }
 
-// fade makes what is known of shapes count half after 30 s; a stack is forgotten about 3 minutes after its last call.
+// turn is the stack that ns of calls of k go to as a whole: one known to make calls of its shape, or waits about as long (up to
+// four times, or else the next length on either side), or noStack. They take turns, each as often as its share is. A part for
+// every one of them in every window would be a row each for Parca to keep.
+func turn(known map[seriesKey]map[stackKey]*cell, k seriesKey, ns float64) []frame {
+	sk, lens := shapeKey(k), []uint8{k.Len}
+	if k.Len != 0 {
+		lens = append(lens, k.Len+1, k.Len-1)
+	}
+	for _, sk.Len = range lens {
+		var sum float64
+		var like []*cell
+		for _, c := range known[sk] {
+			if k.Comm == "" || c.comm == k.Comm {
+				like, sum = append(like, c), sum+c.claimN
+			}
+		}
+		if len(like) == 0 {
+			continue
+		}
+		next := like[0]
+		for _, c := range like {
+			if c.owed += ns * c.claimN / sum; c.owed > next.owed {
+				next = c
+			}
+		}
+		next.owed -= ns
+		return next.frames
+	}
+	return noStack(k.Op, uint32(k.PID))
+}
+
+// fade makes what is known of shapes count half after 30 s; a stack is forgotten some minutes after its last call: 3, or up to 16
+// if it stood for very many.
 func fade(known map[seriesKey]map[stackKey]*cell, dur time.Duration) {
 	f := math.Exp2(-dur.Seconds() / 30)
 	for k, cells := range known {
@@ -255,6 +292,9 @@ func (a *agg) mostly(k seriesKey) []frame {
 	var top *cell
 	by := map[string]*cell{}
 	for _, c := range a.known[shapeKey(k)] {
+		if k.Comm != "" && c.comm != k.Comm {
+			continue
+		}
 		var names strings.Builder
 		for _, f := range c.frames {
 			for _, l := range syms.lines(f) {
@@ -318,10 +358,10 @@ func (a *agg) flush(start time.Time, dur time.Duration) []series {
 	syms.resolve()
 
 	// one series for all processes of a program in a container: with a label per process, a program started once per request made a
-	// thousand series a window. Nor have the shapes a label.
+	// thousand series a window. Nor have the shapes and lengths a label.
 	by := map[seriesKey][]*cell{}
 	for k, cells := range data {
-		k.PID, k.Shape = 0, 0
+		k.PID, k.Shape, k.Len = 0, 0, 0
 		for _, c := range cells {
 			by[k] = append(by[k], c)
 		}

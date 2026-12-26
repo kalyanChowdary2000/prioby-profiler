@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -55,7 +56,7 @@ func TestWriteRawTokenAndLabels(t *testing.T) {
 		return json.Unmarshal([]byte(b), &body) != nil
 	})
 	ss := window("prioby_net")
-	addLabels(context.Background(), ss, "n1", nil)
+	addLabels(context.Background(), ss, "n1", nil, true)
 	if err := writeRaw(context.Background(), srv.URL, "tok", ss); err != nil {
 		t.Fatal(err)
 	}
@@ -175,8 +176,12 @@ func TestSenderDropsRejectedWindow(t *testing.T) {
 	s := &sender{server: srv.URL, max: 30, m: m}
 	s.send(context.Background(), window("bad"))
 	s.send(context.Background(), window("good")) // a rejected window neither blocks the next nor is sent again
-	if len(got) != 1 || len(s.pending) != 0 || m.windowsDropped.Load() != 1 || m.writeErrors.Load() != 1 {
+	if len(got) != 1 || s.outcome(1) != "flushed 1 series" || m.windowsDropped.Load() != 1 || m.writeErrors.Load() != 1 {
 		t.Fatalf("written %v pending %d dropped %d errors %d", got, len(s.pending), m.windowsDropped.Load(), m.writeErrors.Load())
+	}
+	s.refused = 3 // one write of several
+	if o := s.outcome(10); o != "flushed 7 series, 3 refused by Parca" {
+		t.Errorf("a window refused in part: %s", o)
 	}
 	s.send(context.Background(), window("slow")) // 429: transient, kept
 	if len(s.pending) != 1 || m.windowsDropped.Load() != 1 {
@@ -229,6 +234,7 @@ func TestUseClientCert(t *testing.T) {
 			t.Errorf("certificate %d on disk, the server saw %d: %v", serial, seen, err)
 		}
 		srv.CloseClientConnections()
+		httpClient.CloseIdleConnections() // or the next request can still go out on the connection that was just closed
 	}
 }
 
@@ -240,16 +246,16 @@ func TestSenderAnswers(t *testing.T) {
 		loc, body  string
 		kept, says string
 	}{
-		{302, "/login", "", "kept", "PRIOBY_TOKEN"},
-		{307, "/login?state=abc", "", "kept", "sends on to /login: "},
-		{200, "", "<html>Sign in</html>", "kept", "not Parca's answer"},
-		{401, "", "no", "kept", "401"},
-		{404, "", "no route", "kept", "404"},
-		{429, "", "slow down", "kept", "429"},
-		{503, "", "down", "kept", "503"},
-		{400, "", `{"code":3, "message":"read tcp 10.0.0.1:7070->10.0.0.2:5: i/o timeout"}`, "kept", "i/o timeout"},
-		{400, "", `{"code":3, "message":"failed to parse profile"}`, "dropped", "parse"},
-		{413, "", "too large", "dropped", "413"},
+		{302, "/login", "", "kept 1 series", "PRIOBY_TOKEN"},
+		{307, "/login?state=abc", "", "kept 1 series", "sends on to /login: "},
+		{200, "", "<html>Sign in</html>", "kept 1 series", "not Parca's answer"},
+		{401, "", "no", "kept 1 series", "401"},
+		{404, "", "no route", "kept 1 series", "404"},
+		{429, "", "slow down", "kept 1 series", "429"},
+		{503, "", "down", "kept 1 series", "503"},
+		{400, "", `{"code":3, "message":"read tcp 10.0.0.1:7070->10.0.0.2:5: i/o timeout"}`, "kept 1 series", "i/o timeout"},
+		{400, "", `{"code":3, "message":"failed to parse profile"}`, "lost 1 series: refused by Parca", "parse"},
+		{413, "", "too large", "lost 1 series: refused by Parca", "413"},
 	} {
 		asked := 0
 		srv := parcaServer(t, func(w http.ResponseWriter, r *http.Request, _ string) bool {
@@ -264,13 +270,51 @@ func TestSenderAnswers(t *testing.T) {
 		})
 		s := &sender{server: srv.URL, max: 30, m: &metrics{}}
 		s.send(context.Background(), window("w"))
-		kept := "kept"
-		if len(s.pending) == 0 {
-			kept = "dropped"
-		}
+		kept := s.outcome(1)
 		if l := logs(); kept != c.kept || asked != 1 || s.m.lastWrite.Load() != 0 || !strings.Contains(l, c.says) {
 			t.Errorf("%d %s%s: %s after %d requests (want %s after 1), last write %d; logged %q (want %q in it)", c.code, c.loc, c.body, kept, asked, c.kept, s.m.lastWrite.Load(), l, c.says)
 		}
+	}
+}
+
+// The collector is stopped while Parca reads a write: that write is stored once, however long Parca needs, no other one
+// begins, and the last flush sends the rest if there is time. A Parca that never answers holds the stop up until sender.end.
+func TestWriteUnderWayAtTheStop(t *testing.T) {
+	captureLog(t)
+	for _, c := range []struct {
+		answer time.Duration
+		stored []string // by the write under way, then by the last flush
+	}{{100 * time.Millisecond, []string{"a", "b"}}, {time.Second, []string{"a"}}, {time.Minute, nil}} {
+		began := make(chan struct{}, 9)
+		var stored []string
+		srv := parcaServer(t, func(_ http.ResponseWriter, r *http.Request, body string) bool {
+			began <- struct{}{}
+			select {
+			case <-time.After(c.answer): // stores it, also if nobody waits for the answer any more
+				for _, name := range []string{"a", "b"} {
+					if strings.Contains(body, `"value":"`+name+`"`) {
+						stored = append(stored, name)
+					}
+				}
+			case <-t.Context().Done():
+			}
+			return false
+		})
+		ctx, stop := context.WithCancel(context.Background())
+		late, cancel := outlive(ctx, 500*time.Millisecond) // as main has them, but shorter
+		end, giveUp := outlive(ctx, 1500*time.Millisecond)
+		s, start := &sender{server: srv.URL, end: end, max: 30, m: &metrics{}}, time.Now()
+		s.pending = append(encode(window("a")), encode(window("b"))...) // two that waited
+		go func() { <-began; stop() }()
+		s.send(ctx, nil)
+		if took, n := time.Since(start), len(s.pending); took > 2*time.Second || n != 2-min(1, len(c.stored)) || !strings.HasPrefix(s.outcome(0), "kept") {
+			t.Errorf("answer after %v: %d writes wait after %v (%s), want the first one ended and no other begun", c.answer, n, took, s.outcome(0))
+		}
+		if s.send(late, nil); !slices.Equal(stored, c.stored) {
+			t.Errorf("answer after %v: stored %q, want %q", c.answer, stored, c.stored)
+		}
+		cancel()
+		giveUp()
 	}
 }
 

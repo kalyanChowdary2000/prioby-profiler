@@ -68,7 +68,7 @@ func newInProbe(onReq func(id uint64, e netEvent, sweep bool)) *inProbe {
 		}
 		cl = append(cl, rd)
 		p.reqs = o.Reqs
-		go readRing(rd, 50*time.Millisecond, "in ringbuf", func(b []byte) {
+		go readRing(rd, "in ringbuf", func(b []byte) {
 			var e inHttpReq
 			if decodeReq(b, &e) {
 				p.onReq(e.Id, reqEvent(e), false)

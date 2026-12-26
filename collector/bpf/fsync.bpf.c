@@ -13,9 +13,10 @@
 // trampoline we tail-call into.
 char LICENSE[] SEC("license") = "GPL";
 
+// More on large hosts (probes.go sizeMaps): the 4,096 threads that a return probe has room for, and what the LRU keeps aside.
 struct {
   __uint(type, BPF_MAP_TYPE_LRU_HASH);
-  __uint(max_entries, 16384);
+  __uint(max_entries, 8192);
   __type(key, __u32); // thread id
   __type(value, struct wait_start);
 } fs_start SEC(".maps");

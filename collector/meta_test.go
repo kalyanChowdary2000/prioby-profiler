@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -27,15 +28,21 @@ func TestDockerSource(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		w.Write([]byte(`[{"Id":"abc","Names":["/shop"],"Labels":{"org.opencontainers.image.version":"1.4.2"}},{"Id":"def","Names":["/db"],"Labels":{}}]`))
+		w.Write([]byte(`[{"Id":"abc","Names":["/shop"],"Labels":{"org.opencontainers.image.version":"1.4.2"}},{"Id":"def","Names":["/app/link","/db"],"Labels":{}},{"Id":"new","Names":["/aa5442e1d6fd_web"],"Labels":{"com.docker.compose.project":"shop"}},{"Id":"own","Names":["/202612251054_worker"],"Labels":{}}]`))
 	}))
 	srv.Listener = ln
 	srv.Start()
 	defer srv.Close()
 
 	mc := newMetaCache(newDockerSource(sock))
-	ss := []series{{labels: map[string]string{"container_id": "abc"}}, {labels: map[string]string{"container_id": "def"}}, {labels: map[string]string{}}}
-	addLabels(context.Background(), ss, "node-1", mc)
+	ss := []series{{labels: map[string]string{"container_id": "abc"}}, {labels: map[string]string{"container_id": "def"}}, {labels: map[string]string{}}, {labels: map[string]string{"container_id": "new"}}, {labels: map[string]string{"container_id": "own"}}}
+	addLabels(context.Background(), ss, "node-1", mc, true)
+	if l := ss[3].labels; l["container"] != "web" {
+		t.Errorf("a container that Compose is about to rename: %v", l)
+	}
+	if l := ss[4].labels; l["container"] != "202612251054_worker" {
+		t.Errorf("a container whose own name starts like that: %v", l)
+	}
 	if l := ss[0].labels; l["container"] != "shop" || l["version"] != "1.4.2" || l["node"] != "node-1" {
 		t.Errorf("abc: %v", l)
 	}
@@ -96,7 +103,8 @@ func TestKubeSource(t *testing.T) {
 			return
 		}
 		gotAuth, gotQuery = r.Header.Get("Authorization"), r.URL.Query().Get("fieldSelector")
-		w.Write([]byte(`{"items":[{"metadata":{"name":"shop-7d9","namespace":"prod","labels":{"app.kubernetes.io/version":"2.0","app":"shop","pod-template-hash":"7d9","container":"x"}},
+		w.Write([]byte(`{"items":[{"metadata":{"name":"shop-7d9","namespace":"prod","labels":{"app.kubernetes.io/version":"2.0","app":"shop","pod-template-hash":"7d9","container":"x","workload":"x"},
+		    "ownerReferences":[{"kind":"ReplicaSet","name":"shop-7d9","controller":true}]},
 		  "spec":{"containers":[{"name":"app","image":"ghcr.io/acme/shop:2.0"}]},
 		  "status":{"containerStatuses":[{"name":"app","containerID":"containerd://c1"},{"name":"waiting","containerID":""}],
 		  "initContainerStatuses":[{"name":"init","containerID":"cri-o://c2"}]}}]}`))
@@ -114,7 +122,7 @@ func TestKubeSource(t *testing.T) {
 	if gotAuth != "Bearer secret" || gotQuery != "spec.nodeName=n1" {
 		t.Errorf("auth %q query %q", gotAuth, gotQuery)
 	}
-	if l := m["c1"]; l["namespace"] != "prod" || l["pod"] != "shop-7d9" || l["container"] != "app" || l["version"] != "2.0" {
+	if l := m["c1"]; l["namespace"] != "prod" || l["workload"] != "shop" || l["pod"] != "shop-7d9" || l["container"] != "app" || l["version"] != "2.0" {
 		t.Errorf("c1: %v", l)
 	}
 	if m["c2"]["container"] != "init" || len(m) != 2 {
@@ -130,10 +138,45 @@ func TestKubeSource(t *testing.T) {
 	}
 }
 
+func TestWorkload(t *testing.T) {
+	for _, c := range []struct {
+		kind, name, hash, want string
+		controller             bool
+	}{
+		{"ReplicaSet", "shop-api-57c474464f", "57c474464f", "shop-api", true},
+		{"ReplicaSet", "orders-canary-57c474464f", "57c474464f", "orders", true}, // a second build of the same app
+		{"ReplicaSet", "orders-primary-6f8", "6f8", "orders", true},
+		{"ReplicaSet", "evergreen-6f8", "6f8", "evergreen", true},
+		{"ReplicaSet", "by-hand", "", "by-hand", true},
+		{"StatefulSet", "db", "", "db", true},
+		{"StatefulSet", "db-primary", "", "db-primary", true}, // not a build: a role
+		{"DaemonSet", "prioby", "", "prioby", true},
+		{"Job", "backup-29412345", "", "backup", true}, // a CronJob's
+		{"Job", "emails-7x2kq", "", "emails", true},    // made with generateName
+		{"Job", "migrate-v2", "", "migrate-v2", true},
+		{"Job", "backup-pgsql", "", "backup-pgsql", true}, // five of the same characters, but a word
+		{"Job", "backup-mssql-29412345", "", "backup-mssql", true},
+		{"Job", "db-setup", "", "db-setup", true},
+		{"Workflow", "build-x7k2p", "", "", true}, // a name for each run
+		{"Node", "node-1", "", "", true},          // a static pod: kube-apiserver
+		{"ReplicaSet", "shop-7d9", "7d9", "", false},
+	} {
+		if got := workload([]kubeOwner{{c.kind, c.name, c.controller}}, map[string]string{"pod-template-hash": c.hash}); got != c.want {
+			t.Errorf("%s %s: %q, want %q", c.kind, c.name, got, c.want)
+		}
+	}
+	if got := workload([]kubeOwner{{"ReplicaSet", "shop-6f8", true}}, map[string]string{"rollouts-pod-template-hash": "6f8"}); got != "shop" {
+		t.Errorf("Argo Rollouts: %q", got)
+	}
+	if got := workload(nil, nil); got != "" {
+		t.Errorf("a pod of its own: %q", got)
+	}
+}
+
 func TestAddLabelsKeepsOwn(t *testing.T) {
 	mc := newMetaCache(fakeSource{"abc": {"container": "shop", "status": "pod-label", "zone": "z1"}})
 	ss := []series{{labels: map[string]string{"container_id": "abc", "status": "2xx"}}}
-	addLabels(context.Background(), ss, "n1", mc)
+	addLabels(context.Background(), ss, "n1", mc, true)
 	if l := ss[0].labels; l["status"] != "2xx" || l["container"] != "shop" || l["zone"] != "z1" || l["node"] != "n1" || l["prioby_version"] != version {
 		t.Errorf("labels %v", l)
 	}
@@ -184,7 +227,7 @@ func TestMetaCacheHangingSource(t *testing.T) {
 				ss = append(ss, series{labels: map[string]string{"container_id": fmt.Sprint("c", i)}})
 			}
 			t0 := time.Now()
-			addLabels(context.Background(), ss, "n1", mc)
+			addLabels(context.Background(), ss, "n1", mc, false)
 			for _, s := range ss {
 				pods += len(s.labels["pod"]) / len("shop-7")
 			}
@@ -203,6 +246,167 @@ func TestMetaCacheHangingSource(t *testing.T) {
 		}
 		time.Sleep(time.Hour) // the end of every list
 	})
+}
+
+// The collector is stopped while a flush waits for a new container's name: the last flush waits for it too.
+func TestNameAtTheStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mc := newMetaCache(listFunc(func() (map[string]map[string]string, error) {
+			time.Sleep(time.Second)
+			return map[string]map[string]string{"c1": {"container": "shop"}}, nil
+		}))
+		ctx, stop := context.WithTimeout(t.Context(), time.Second/2)
+		defer stop()
+		_, held := addLabels(ctx, []series{{labels: map[string]string{"container_id": "c1"}}}, "n1", mc, false)
+		named, _ := addLabels(t.Context(), held, "n1", mc, true)
+		if len(named) != 1 || named[0].labels["container"] != "shop" {
+			t.Errorf("held %v, then named %v", held, named)
+		}
+		time.Sleep(time.Hour) // the end of every list
+	})
+}
+
+// Containers that nobody can name (the socket refuses, or they are not Docker's) do not hold the flushes up, and have their short ID.
+func TestMetaCacheNobodyKnows(t *testing.T) {
+	for _, down := range []error{nil, errors.New("docker: permission denied")} {
+		for _, every := range []time.Duration{time.Second, 5 * time.Second} { // Docker, Kubernetes
+			synctest.Test(t, func(t *testing.T) {
+				mc := newMetaCache(listFunc(func() (map[string]map[string]string, error) {
+					time.Sleep(5 * time.Millisecond)
+					return map[string]map[string]string{"another": {"container": "shop"}}, down
+				}))
+				mc.every = every
+				for i := range 6 {
+					var ss []series
+					for j := range 100 { // 20 containers with 5 series each
+						ss = append(ss, series{labels: map[string]string{"container_id": fmt.Sprintf("%064d", j/5+1e11)}})
+					}
+					t0 := time.Now()
+					addLabels(context.Background(), ss, "n1", mc, false)
+					if took := time.Since(t0); took > metaWait || i > 0 && took > 100*time.Millisecond {
+						t.Errorf("error %v, a list every %v: flush %d was held up for %v", down, every, i+1, took)
+					}
+					if c := ss[99].labels["container"]; i > 2 && c != fmt.Sprintf("%064d", int(1e11)+19)[:12] {
+						t.Errorf("error %v, a list every %v: flush %d has container %q", down, every, i+1, c)
+					}
+					time.Sleep(10*time.Second - time.Since(t0))
+				}
+				time.Sleep(time.Hour) // the end of every list
+			})
+		}
+	}
+}
+
+// An error that has passed: the warning goes when somebody looks, and the next new container has its name from its first window on.
+func TestMetaCacheErrorPasses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		running := map[string]map[string]string{"shop": {"container": "shop"}}
+		var down error
+		mc := newMetaCache(listFunc(func() (map[string]map[string]string, error) {
+			time.Sleep(5 * time.Millisecond)
+			return running, down
+		}))
+		mc.every = time.Second
+		ctx := context.Background()
+		mc.labels(ctx, "shop")
+		fail := func() {
+			time.Sleep(time.Minute)
+			down = errors.New("docker: connection refused")
+			if l := mc.labels(ctx, "0123456789abcdef"); l != nil {
+				t.Errorf("named before Docker had time to come back: %v", l)
+			}
+			time.Sleep(metaGiveUp)
+			if l := mc.labels(ctx, "0123456789abcdef"); l["container"] != "0123456789ab" || mc.labels(ctx, "shop")["container"] != "shop" {
+				t.Errorf("while it lasts: %v", l)
+			}
+			down = nil
+			time.Sleep(time.Hour)
+		}
+		fail()
+		first := mc.trouble()
+		time.Sleep(time.Second)
+		if err := mc.trouble(); first == nil || err != nil {
+			t.Errorf("Health says %v, and a second later %v", first, err)
+		}
+		fail()
+		running = map[string]map[string]string{"shop": {"container": "shop"}, "new": {"container": "new"}}
+		if l := mc.labels(ctx, "new"); l["container"] != "new" {
+			t.Errorf("a new container: %v", l)
+		}
+	})
+}
+
+// The windows of a new container wait until it has a name, so none is written without one, and none under another first.
+func TestNewContainerIsNamed(t *testing.T) {
+	id := strings.Repeat("0123456789abcdef", 4)
+	always := func(time.Duration) error { return nil }
+	for _, c := range []struct {
+		what        string
+		every, took time.Duration
+		listed      func(age time.Duration) bool // when the source is asked
+		down        func(age time.Duration) error
+		want        string
+	}{
+		{"Docker answers after 5 s", time.Second, 5 * time.Second, func(time.Duration) bool { return true }, always, "job"},
+		{"not Docker's", time.Second, 5 * time.Millisecond, func(time.Duration) bool { return false }, always, id[:12]},
+		{"the kubelet reports it after 2 s", 5 * time.Second, 5 * time.Millisecond, func(age time.Duration) bool { return age > 2*time.Second }, always, "job"},
+		{"Docker is starting", time.Second, 5 * time.Millisecond, func(time.Duration) bool { return true }, func(age time.Duration) error {
+			if age < 12*time.Second {
+				return errors.New("docker: connection refused")
+			}
+			return nil
+		}, "job"},
+		{"Docker's socket refuses", time.Second, 5 * time.Millisecond, func(time.Duration) bool { return false }, func(time.Duration) error { return errors.New("docker: permission denied") }, id[:12]},
+	} {
+		for _, life := range []int{1, 5} { // windows with data of it
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				mc := newMetaCache(listFunc(func() (map[string]map[string]string, error) {
+					age := time.Since(start)
+					time.Sleep(c.took)
+					if c.listed(age) {
+						return map[string]map[string]string{id: {"container": "job"}}, c.down(age)
+					}
+					return map[string]map[string]string{}, c.down(age)
+				}))
+				mc.every = c.every
+				mc.see(id) // its first event, 4 s before a flush
+				time.Sleep(4 * time.Second)
+				var held, out []series
+				for i := range 6 {
+					var ss []series
+					if i < life {
+						ss = []series{{labels: map[string]string{"container_id": id}}}
+					}
+					ss, held = addLabels(context.Background(), append(held, ss...), "n1", mc, false)
+					if out = append(out, ss...); i == 2 && len(held) > 0 {
+						t.Errorf("%s: %d windows wait after 24 s", c.what, len(held))
+					}
+					time.Sleep(10 * time.Second)
+				}
+				for range 240 { // 40 minutes in which only another container does something
+					mc.labels(context.Background(), "another")
+					time.Sleep(10 * time.Second)
+				}
+				if _, ok := mc.miss[id]; ok {
+					t.Errorf("%s: kept for good", c.what)
+				}
+				if len(out) != life {
+					t.Errorf("%s: %d windows written of %d", c.what, len(out), life)
+				}
+				for i, s := range out {
+					if s.labels["container"] != c.want || s.labels["node"] != "n1" {
+						t.Errorf("%s: window %d of %d has the labels %v", c.what, i+1, life, s.labels)
+					}
+				}
+				time.Sleep(time.Hour) // the end of every list
+			})
+		}
+	}
+	mc := newMetaCache(listFunc(func() (map[string]map[string]string, error) { return nil, nil }))
+	if out, held := addLabels(context.Background(), []series{{labels: map[string]string{"container_id": id}}}, "n1", mc, true); len(held) != 0 || out[0].labels["container"] != id[:12] {
+		t.Errorf("the last window: %d wait, %v", len(held), out)
+	}
 }
 
 // A container keeps its labels for its last windows: one that was replaced, and one that lived shorter than a window.

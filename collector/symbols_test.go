@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"debug/elf"
 	"encoding/binary"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -196,6 +199,98 @@ func TestSymbolNames(t *testing.T) {
 		}
 		if got != want {
 			t.Errorf("address %d: %q, want %q", at, got, want)
+		}
+	}
+}
+
+// Chromium has over two million symbols: a function at the end of such a table is named too.
+func TestSymbolsOfLargeProgram(t *testing.T) {
+	const names, n, tab = "\x00.shstrtab\x00.symtab\x00last\x00", 3 << 20, 4096
+	f, err := os.Create(filepath.Join(t.TempDir(), "large"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	h := elf.Header64{Type: uint16(elf.ET_DYN), Version: 1, Phoff: 64, Shoff: 120, Ehsize: 64, Phentsize: 56, Phnum: 1, Shentsize: 64, Shnum: 3, Shstrndx: 1}
+	copy(h.Ident[:], "\x7fELF\x02\x01\x01")
+	for at, v := range map[int64]any{0: h, 64: elf.Prog64{Type: uint32(elf.PT_LOAD), Flags: 5, Filesz: tab, Memsz: tab}, 120: []elf.Section64{
+		{}, {Name: 1, Type: uint32(elf.SHT_STRTAB), Off: 312, Size: uint64(len(names))},
+		{Name: 11, Type: uint32(elf.SHT_SYMTAB), Link: 1, Off: tab, Size: n * symSize},
+	}, 312: []byte(names), tab + (n-1)*symSize: elf.Sym64{Name: 19, Info: uint8(elf.STT_FUNC), Shndx: 1, Value: 0x100, Size: 16}} {
+		if err := binary.Write(io.NewOffsetWriter(f, at), binary.LittleEndian, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ef, err := pfelf.Open(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ef.Close()
+	x, tabs := &fileIndex{}, [2]symTable{{}, symbolTable(ef, ".symtab")}
+	x.symbols(ef, tabs)
+	if y, ok := x.sym(0x108); !ok || string(tabs[1].name(y.num>>1)) != "last" {
+		t.Errorf("the last of %d symbols is not found (%d functions)", n, len(x.syms))
+	}
+}
+
+// A file whose debug info is one hole of 1 GB takes no disk space: it must not take that much memory here.
+func TestDebugInfoOfAnySize(t *testing.T) {
+	const names = "\x00.shstrtab\x00.debug_abbrev\x00"
+	var b bytes.Buffer
+	h := elf.Header64{Type: uint16(elf.ET_DYN), Version: 1, Phoff: 64, Shoff: 120, Ehsize: 64, Phentsize: 56, Phnum: 1, Shentsize: 64, Shnum: 3, Shstrndx: 1}
+	copy(h.Ident[:], "\x7fELF\x02\x01\x01")
+	for _, v := range []any{h, elf.Prog64{Type: uint32(elf.PT_LOAD), Flags: 5, Filesz: 4096, Memsz: 4096}, []elf.Section64{
+		{}, {Name: 1, Type: uint32(elf.SHT_STRTAB), Off: 312, Size: uint64(len(names))},
+		{Name: 11, Type: uint32(elf.SHT_PROGBITS), Off: 4096, Size: 1 << 30},
+	}, []byte(names)} {
+		if err := binary.Write(&b, binary.LittleEndian, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "hole.so")
+	if err := cmp.Or(os.WriteFile(path, b.Bytes(), 0o755), os.Truncate(path, 4096+1<<30)); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := pfelf.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ef.Close()
+	if s := ef.Section(".debug_abbrev"); s == nil || s.Size != 1<<30 {
+		t.Fatalf("the test's file has no such section: %v", s)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	(&fileIndex{}).read(ef, []uint64{0x100})
+	runtime.ReadMemStats(&after)
+	if n := (after.TotalAlloc - before.TotalAlloc) >> 20; n > 10 {
+		t.Errorf("reading it took %d MB of memory", n)
+	}
+}
+
+// The offsets in a Go program's headers can be anything too.
+func TestGoProgramOfAnyContent(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fns := []goProbeFn{{fn: "runtime.gopark"}}
+	path := filepath.Join(t.TempDir(), "go")
+	le := binary.LittleEndian
+	for i := range int(le.Uint16(b[56:])) { // its program headers: offset and size in the file
+		for _, field := range []uint64{8, 32} {
+			for _, v := range []uint64{1 << 63, 1<<63 - 1, ^uint64(0)} {
+				c := bytes.Clone(b)
+				le.PutUint64(c[le.Uint64(b[32:])+uint64(i)*56+field:], v)
+				if err := os.WriteFile(path, c, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				_, _ = readGoExe(path, fns)
+			}
 		}
 	}
 }

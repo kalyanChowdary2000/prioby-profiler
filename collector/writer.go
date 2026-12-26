@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/tls"
@@ -178,10 +179,12 @@ func post(ctx context.Context, server, token string, body []byte) error {
 // restart or a network blip loses nothing; past max windows or maxPending bytes the oldest is dropped (counted).
 type sender struct {
 	server, token string
+	end           context.Context // ends a write under way, some time after the collector has to stop; nil: nothing does
 	max           int
 	pending       []batch
 	window        int // the number of the last one
 	rejected      int // the last one of which Parca refused a part for good
+	refused       int // series of the last window that Parca refused
 	m             *metrics
 	told          time.Time // when the failure that goes on was last logged; zero: Parca takes the data
 }
@@ -202,16 +205,19 @@ func (s *sender) windows() (n, bytes int) {
 	return n, bytes
 }
 
+// send writes ss after the windows that wait. Once ctx has ended (the collector has to stop) it begins no write; the last
+// flush sends what is left.
 func (s *sender) send(ctx context.Context, ss []series) {
 	s.window++
+	s.refused = 0
 	for _, w := range encode(ss) {
 		w.window = s.window
 		s.pending = append(s.pending, w)
 	}
 	var fail error
-	for start := time.Now(); len(s.pending) > 0 && time.Since(start) < 10*time.Second; { // the rest at the next flush, which is due
+	for start := time.Now(); len(s.pending) > 0 && ctx.Err() == nil && time.Since(start) < 10*time.Second; { // the rest at the next flush, which is due
 		w := s.pending[0]
-		if err := post(ctx, s.server, s.token, w.body); err != nil {
+		if err := post(cmp.Or(s.end, context.Background()), s.server, s.token, w.body); err != nil {
 			fail = err
 			s.m.writeErrors.Add(1)
 			if !permanent(err) {
@@ -220,6 +226,9 @@ func (s *sender) send(ctx context.Context, ss []series) {
 			if s.rejected != w.window {
 				s.rejected = w.window
 				s.m.windowsDropped.Add(1)
+			}
+			if w.window == s.window {
+				s.refused += w.series
 			}
 		} else {
 			s.m.seriesWritten.Add(uint64(w.series))
@@ -239,10 +248,30 @@ func (s *sender) send(ctx context.Context, ss []series) {
 	case fail != nil && time.Since(s.told) >= tellEvery:
 		logf("%v (%d windows kept until Parca takes them, %d dropped so far; logged every %v while it goes on)", fail, n, s.m.windowsDropped.Load(), tellEvery)
 		s.told = time.Now()
-	case fail == nil && !s.told.IsZero():
+	case fail == nil && n == 0 && !s.told.IsZero():
 		logf("write: Parca takes the data again (%d windows dropped so far)", s.m.windowsDropped.Load())
 		s.told = time.Time{}
 	}
+}
+
+// outlive is a context that ends d after ctx.
+func outlive(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	late, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(d, cancel) })
+	return late, func() { stop(); cancel() }
+}
+
+// outcome says what became of the last window's n series, for the log.
+func (s *sender) outcome(n int) string {
+	switch {
+	case len(s.pending) > 0:
+		return fmt.Sprintf("kept %d series", n)
+	case s.refused == 0:
+		return fmt.Sprintf("flushed %d series", n)
+	case s.refused < n:
+		return fmt.Sprintf("flushed %d series, %d refused by Parca", n-s.refused, s.refused)
+	}
+	return fmt.Sprintf("lost %d series: refused by Parca", n)
 }
 
 // agentNodes: the node labels on the stock agent's CPU data in Parca in the last 15 minutes.

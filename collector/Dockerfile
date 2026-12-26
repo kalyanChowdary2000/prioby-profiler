@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends clang llvm libb
 ENV CGO_ENABLED=0 GOFLAGS=-trimpath
 WORKDIR /src
 COPY third_party/opentelemetry-ebpf-profiler ./third_party/opentelemetry-ebpf-profiler
-RUN cd third_party/opentelemetry-ebpf-profiler && go test ./interpreter/dotnet ./interpreter/nodev8 ./interpreter/ruby ./process ./processmanager ./tracer
+RUN cd third_party/opentelemetry-ebpf-profiler && go test ./asm/... ./interpreter/dotnet ./interpreter/hotspot ./interpreter/interpreterconfig ./interpreter/nodev8 ./interpreter/perl ./interpreter/php ./interpreter/python ./interpreter/ruby ./process ./processmanager/... ./remotememory ./tls ./tracer && go test -run 'TestAddPLT|TestFollow|TestHashChainEnds|TestInlined|TestOffsetsAndSizes|TestLookupLimits|TestFDEWithoutInstructions|TestOpenReadsNoData' ./interpreter/go ./libpf/pfelf ./nativeunwind/elfunwindinfo
 COPY collector/go.mod collector/go.sum ./collector/
 WORKDIR /src/collector
 RUN go mod download

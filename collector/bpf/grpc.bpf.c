@@ -76,11 +76,23 @@ struct {
   __type(value, struct call_start);
 } calls SEC(".maps");
 
-#define RING_SIZE (1 << 22)
 struct {
   __uint(type, BPF_MAP_TYPE_RINGBUF);
-  __uint(max_entries, RING_SIZE);
+  __uint(max_entries, 1 << 22);
 } events SEC(".maps");
+
+// The processes that have had a stack of this kind in this window of 2^33 ns, 8.6 s (pick_e).
+struct had_key {
+  __u32 pid;
+  __u32 kind;
+  __u32 win;
+};
+struct {
+  __uint(type, BPF_MAP_TYPE_LRU_HASH);
+  __uint(max_entries, 1024);
+  __type(key, struct had_key);
+  __type(value, __u32);
+} had SEC(".maps");
 
 
 struct gostring {
@@ -202,9 +214,12 @@ int go_call(struct pt_regs *ctx)
 
   __u32 e = 0, walked = 0;
   if (kind != KIND_GC) { // no stack: a pause stops every goroutine
-    e = cfg_get(kind & 7, 10, 40, 24); // a stream per kind (grpc.go goStreams)
+    struct had_key h = {.pid = pid, .kind = kind, .win = now >> 33};
+    e = pick_e(&had, &h, dur, cfg_get(kind & 7, 10, 40, 24), 10); // a stream per kind (grpc.go goStreams)
     // a burst that has filled half of the ring sends no more stacks, so that there is room for its times
-    walked = pps(dur, e) && bpf_ringbuf_query(&events, BPF_RB_AVAIL_DATA) < RING_SIZE / 2;
+    walked = e && bpf_ringbuf_query(&events, BPF_RB_AVAIL_DATA) < bpf_ringbuf_query(&events, BPF_RB_RING_SIZE) / 2;
+    if (walked)
+      bpf_map_update_elem(&had, &h, &kind, BPF_ANY);
   }
   // Built in the ring buffer: this program can be preempted, and the next thread on this CPU would overwrite a
   // per-CPU buffer. The size must be a constant: the header alone, or with every frame.

@@ -77,6 +77,68 @@ func TestShareNotUnwound(t *testing.T) {
 	}
 }
 
+// Waits are picked by their length, and what was not picked is shared by it: a function with long ones and one with short ones
+// each keep their own, also in a window with no stack of either. A length that never had one goes to the stacks of the next one, or
+// to none.
+func TestShareByLength(t *testing.T) {
+	a := newAgg("prioby_fsync", "fsync_wait", "nanoseconds")
+	of := func(dur uint64) seriesKey { return seriesKey{PID: 1 << 30, Op: "fsync", Len: lenOf(dur)} }
+	pick := func(fn string, dur uint64) {
+		ns, n := ppsClaim(dur, 30)
+		a.addW(of(dur), []frame{marker(fn)}, int64(dur), ns, n)
+	}
+	pick("save", 2<<30) // so long that it was certain to be picked: it stands for no other
+	pick("log", 1<<22)
+	for _, want := range []map[string][2]int64{
+		{"save": {4 << 30, 2}, "log": {1<<22 + 1<<28, 1 + 64}},
+		{"save": {2 << 30, 1}, "log": {1 << 28, 64}},
+	} {
+		a.addRest(of(2<<30), 2<<30, 1)
+		a.addRest(of(1<<22), 1<<28, 64)
+		if got := sums(a.flush(time.Unix(0, 0), 10*time.Second)); !maps.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+	a.addRest(of(1<<20), 1<<25, 32)
+	a.addRest(of(1<<12), 1<<20, 256)
+	if got, want := sums(a.flush(time.Unix(0, 0), 10*time.Second)), map[string][2]int64{"log": {1 << 25, 32}, fnOf(notUnwound[0]): {1 << 20, 256}}; !maps.Equal(got, want) {
+		t.Fatalf("lengths without a stack: got %v, want %v", got, want)
+	}
+	for _, d := range []uint64{0, 1, 3, 4, 15, 16, 1 << 20, 1<<22 - 1, 1 << 40, math.MaxUint64} {
+		if n := lenOf(d); d > 0 && (float64(d) < math.Pow(4, float64(n-1)) || float64(d) > math.Pow(4, float64(n))) || n == 0 {
+			t.Errorf("lenOf(%d) = %d", d, n)
+		}
+	}
+}
+
+// Stacks known from earlier windows take turns: one row a window, and in the end what each stands for. Not once another program runs
+// under the pid.
+func TestTurn(t *testing.T) {
+	a := newAgg("prioby_fsync", "fsync_wait", "nanoseconds")
+	k := seriesKey{Comm: "app", PID: 1 << 30, Len: lenOf(1 << 20)}
+	for fn, n := range map[string]float64{"often": 60, "seldom": 20} {
+		a.addW(k, []frame{marker(fn)}, 1<<20, 0, n-1)
+	}
+	a.flush(time.Unix(0, 0), 0)
+	got := map[string]int64{}
+	for range 40 {
+		a.addRest(k, 10<<20, 10)
+		one := sums(a.flush(time.Unix(0, 0), 0))
+		if len(one) != 1 {
+			t.Fatalf("%d rows in a window: %v", len(one), one)
+		}
+		for fn, v := range one {
+			got[fn] += v[1]
+		}
+	}
+	if want := map[string]int64{"often": 300, "seldom": 100}; !maps.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if fs := turn(a.known, seriesKey{Comm: "other", PID: k.PID, Len: k.Len}, 1); fnOf(fs[0]) != fnOf(notUnwound[0]) {
+		t.Fatalf("another program got %v", fnOf(fs[0]))
+	}
+}
+
 func TestNextShift(t *testing.T) {
 	for _, c := range []struct {
 		v            uint32

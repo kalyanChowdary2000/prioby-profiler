@@ -37,6 +37,8 @@ type host struct {
 	profile                 string // the AppArmor or SELinux profile the collector runs under; "": none
 	outside                 error  // reading a process outside that profile
 	memlock                 error  // raising the locked-memory limit
+	perf                    error  // opening a perf event, which every probe and the CPU samples need
+	paranoid                int    // kernel.perf_event_paranoid
 	uprobeMulti, lock, runq error  // what the kernel lacks for Go calls and -calls, -lock, -runq
 	kprobeWrite             error  // opening tracefs kprobe_events for writing (return probes with room for many threads)
 }
@@ -46,6 +48,8 @@ func readHost() host {
 	st, _ := os.ReadFile("/proc/self/status")
 	lsm, _ := os.ReadFile("/proc/self/attr/current")
 	_, outside := os.Readlink("/proc/1/exe")
+	par, _ := os.ReadFile("/proc/sys/kernel/perf_event_paranoid")
+	paranoid, _ := strconv.Atoi(strings.TrimSpace(string(par)))
 	h := host{
 		osrelease: strings.TrimSpace(string(rel)),
 		status:    string(st),
@@ -57,6 +61,8 @@ func readHost() host {
 		outside:   outside,
 		// first: before 5.11 the kernel charges every eBPF map to it, and the profiler raises it on every kernel
 		memlock:     unix.Setrlimit(unix.RLIMIT_MEMLOCK, &unix.Rlimit{Cur: unix.RLIM_INFINITY, Max: unix.RLIM_INFINITY}),
+		perf:        openPerf(),
+		paranoid:    paranoid,
 		uprobeMulti: features.HaveBPFLinkUprobeMulti(),
 		lock:        features.HaveProgramHelper(ebpf.Kprobe, asm.FnTaskPtRegs),
 		runq:        features.HaveProgramHelper(ebpf.Kprobe, asm.FnTaskStorageGet),
@@ -66,6 +72,15 @@ func readHost() host {
 		h.runq = errors.New("CONFIG_SCHED_INFO=y")
 	}
 	return h
+}
+
+// openPerf opens a perf event of every process on CPU 0 and closes it.
+func openPerf() error {
+	fd, err := unix.PerfEventOpen(&unix.PerfEventAttr{Type: unix.PERF_TYPE_SOFTWARE, Config: unix.PERF_COUNT_SW_CPU_CLOCK}, -1, 0, -1, unix.PERF_FLAG_FD_CLOEXEC)
+	if err != nil {
+		return err
+	}
+	return unix.Close(fd)
 }
 
 // kprobeEventsWritable opens kprobe_events for appending and closes it, writing nothing (O_TRUNC would
@@ -127,9 +142,12 @@ func hostChecks(h host, use func(flag string) bool) []check {
 		detail: "needs Linux 5.10 or newer"})
 	cs = append(cs, check{name: "BTF (/sys/kernel/btf/vmlinux)", fatal: true, ok: h.exists("/sys/kernel/btf/vmlinux"),
 		detail: "the kernel must be built with CONFIG_DEBUG_INFO_BTF=y (most distributions since 2021)"})
+	tracefs := "mount the host's /sys/kernel/debug (Docker: -v /sys/kernel/debug:/sys/kernel/debug)"
+	if h.pidNested {
+		tracefs += "; if that is mounted, the node itself has none (k3d): docker exec <node> mount -t debugfs none /sys/kernel/debug"
+	}
 	cs = append(cs, check{name: "tracefs", fatal: true,
-		ok:     h.exists("/sys/kernel/tracing/events") || h.exists("/sys/kernel/debug/tracing/events"),
-		detail: "mount the host's /sys/kernel/debug (Docker: -v /sys/kernel/debug:/sys/kernel/debug)"})
+		ok: h.exists("/sys/kernel/tracing/events") || h.exists("/sys/kernel/debug/tracing/events"), detail: tracefs})
 	pidns := "host PID namespace"
 	if h.pidNested {
 		pidns += " (nested, as in kind: PIDs are translated)"
@@ -137,13 +155,14 @@ func hostChecks(h host, use func(flag string) bool) []check {
 	cs = append(cs, check{name: pidns, fatal: true, ok: !h.pid1Self,
 		detail: "run with the host's PIDs (Docker: --pid=host; Kubernetes: hostPID: true), or no app is seen"})
 	admin, ptrace := hasCap(h.status, capSysAdmin), hasCap(h.status, capSysPtrace)
+	perfmon := admin || hasCap(h.status, capPerfmon)
 	for _, c := range []struct {
 		name      string
 		ok, fatal bool
 		withoutIt string
 	}{
 		{"CAP_BPF", admin || hasCap(h.status, capBPF), true, "eBPF programs cannot load"},
-		{"CAP_PERFMON", admin || hasCap(h.status, capPerfmon), true, "kernel probes cannot attach"},
+		{"CAP_PERFMON", perfmon, true, "kernel probes cannot attach"},
 		{"CAP_CHECKPOINT_RESTORE", admin || hasCap(h.status, capCheckpointRestore), true, "Java, .NET and Python frames would stay unnamed"},
 		{"CAP_SYSLOG", hasCap(h.status, capSyslog), true, "the kernel hides where its functions are, and the profiler does not start"},
 		{"CAP_SYS_RESOURCE", h.memlock == nil, true, "the limit on locked memory cannot be raised, and eBPF programs do not load"},
@@ -153,12 +172,18 @@ func hostChecks(h host, use func(flag string) bool) []check {
 		cs = append(cs, check{name: c.name, fatal: c.fatal, ok: c.ok,
 			detail: "add it (Docker: --cap-add " + strings.TrimPrefix(c.name, "CAP_") + "); without it " + c.withoutIt})
 	}
+	if perfmon { // without it no kernel opens one
+		refused := "a seccomp profile or SELinux refuses them"
+		if h.paranoid > 2 && !errors.Is(h.perf, unix.EPERM) { // Debian's kernels, and Ubuntu's before February 2026, then want CAP_SYS_ADMIN and say EACCES; seccomp says EPERM
+			refused = fmt.Sprintf("this kernel refuses them, because kernel.perf_event_paranoid is %d. On the host: echo kernel.perf_event_paranoid=2 | sudo tee /etc/sysctl.d/99-prioby.conf && sudo sysctl -p /etc/sysctl.d/99-prioby.conf", h.paranoid)
+		}
+		cs = append(cs, check{name: "perf events, for CPU samples and kernel probes", fatal: true, ok: !errors.Is(h.perf, fs.ErrPermission), detail: refused})
+	}
 	if ptrace { // without it nothing outside can be read, whatever the profile
 		cs = append(cs, check{name: "programs outside prioby's own security profile", ok: !errors.Is(h.outside, fs.ErrPermission),
 			detail: "on the host itself and in containers with another profile or none, functions have no names and Go calls are not timed: " + h.profile + " hides those programs: " + unconfined})
 	}
-	cs = append(cs, check{name: "architecture " + h.arch, ok: h.arch == "arm64", info: true,
-		detail: "each build is loaded and run on it; how exact the numbers are, and what they cost, was measured on arm64"})
+	cs = append(cs, check{name: "architecture " + h.arch, ok: true})
 
 	const need = "needs Linux "
 	uprobes := h.uprobeMulti

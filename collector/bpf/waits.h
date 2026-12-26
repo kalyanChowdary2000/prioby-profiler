@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /* Shared by fsync.bpf.c, lock.bpf.c, fileio.bpf.c, runq.bpf.c and offcpu.bpf.c: what to do with a wait that just ended.
  * A wait is unwound with probability min(1, dur / 2^e) (sample.h pps; e = cfg[0], moved by the
- * collector within [min_e, 40] to its budget): its value goes to the profiler's kprobe__external
+ * collector within [min_e, 40] to its budget, or a smaller one: pick_e): its value goes to the profiler's kprobe__external
  * trampoline, which unwinds the current thread's stack. The value: bit 63 op, bits 57-62 e, bits
  * 55-56 the collector's flush window (cfg[1]), bits 0-54 dur (waits.go value). Waits not unwound are
  * summed exactly per process and op in fast; the collector shares those sums among the stacks of the
@@ -30,7 +30,7 @@ struct {
 
 struct fast_key {
   __u32 pid;
-  __u32 op;
+  __u32 op; // and in fast the length's class (len_of) << 1, in walked the window << 1
 };
 
 struct fast_val {
@@ -127,9 +127,24 @@ static __always_inline int wait_end(struct pt_regs *ctx, void *starts, struct wa
 #define WIN_SHIFT 55
 #define DUR_MASK ((1ULL << WIN_SHIFT) - 1)
 
+// len_of: a power of four, from 1. The sums keep waits of different lengths apart (sample.go lenOf).
+static __always_inline __u32 len_of(__u64 dur)
+{
+  __u32 n = 1;
+  if (dur >> 32)
+    n += 16, dur >>= 32;
+  if (dur >> 16)
+    n += 8, dur >>= 16;
+  if (dur >> 8)
+    n += 4, dur >>= 8;
+  if (dur >> 4)
+    n += 2, dur >>= 4;
+  return dur >> 2 ? n + 1 : n;
+}
+
 static __always_inline void fast_add(__u32 pid, __u64 dur, __u32 op)
 {
-  struct fast_key fk = {.pid = pid, .op = op};
+  struct fast_key fk = {.pid = pid, .op = op | len_of(dur) << 1};
   struct fast_val n  = {.count = 1, .ns = dur};
   struct fast_val *v = bpf_map_lookup_elem(&fast, &fk);
   if (!v && !bpf_map_update_elem(&fast, &fk, &n, BPF_NOEXIST))
@@ -142,15 +157,14 @@ static __always_inline void fast_add(__u32 pid, __u64 dur, __u32 op)
   }
 }
 
-static __always_inline void walked_add(__u32 pid, __u64 dur, __u32 op)
+static __always_inline void walked_add(struct fast_key *fk, __u64 dur)
 {
-  struct fast_key fk = {.pid = pid, .op = op};
   struct fast_val n  = {.count = 1, .ns = dur};
-  struct fast_val *v = bpf_map_lookup_elem(&walked, &fk);
-  if (!v && !bpf_map_update_elem(&walked, &fk, &n, BPF_NOEXIST))
+  struct fast_val *v = bpf_map_lookup_elem(&walked, fk);
+  if (!v && !bpf_map_update_elem(&walked, fk, &n, BPF_NOEXIST))
     return;
   if (!v)
-    v = bpf_map_lookup_elem(&walked, &fk); // another CPU made it meanwhile
+    v = bpf_map_lookup_elem(&walked, fk); // another CPU made it meanwhile
   if (v) {
     __sync_fetch_and_add(&v->count, 1);
     __sync_fetch_and_add(&v->ns, dur);
@@ -189,27 +203,34 @@ static __always_inline __u32 flood_e(__u64 dur, __u32 e)
     up = 40 - e;
   if (up > 20)
     up = 20;
-  // it was picked with probability min(1, dur / 2^e): what is left to the one for e + up
-  if (up && !(dur >> e ? pps(dur, e + up) : !(bpf_get_prandom_u32() & ((1U << up) - 1))))
+  if (up && !still_picked(dur, e, up))
     return 0;
   w->n++;
   return e + up;
 }
 
+// Called as the thread that waited.
 static __always_inline int wait_done(void *ctx, __u32 pid, __u64 dur, __u32 op)
 {
-  int k   = 0;
-  __u32 e = cfg_get(0, min_e, 40, 24);
-  __u64 *v = 0;
-  if (pps(dur, e) && (e = flood_e(dur, e)))
+  // runc:[1:CHILD], runc:[2:INIT]: it starts the container, or a health check or docker exec in it, and then becomes the
+  // program under the same pid, whose waits these are not (the sums below have only the pid).
+  char comm[16] = {};
+  bpf_get_current_comm(comm, sizeof(comm));
+  if (!__builtin_memcmp(comm, "runc:[", 6))
+    return 0;
+  int k              = 0;
+  __u32 win          = cfg_get(1, 0, 3, 0);
+  struct fast_key fk = {.pid = pid, .op = op | win << 1};
+  __u32 e            = pick_e(&walked, &fk, dur, cfg_get(0, min_e, 40, 24), min_e);
+  __u64 *v           = 0;
+  if (e && (e = flood_e(dur, e)))
     v = bpf_map_lookup_elem(&ext_probe_value, &k);
   if (!v) {
     fast_add(pid, dur, op);
     return 0;
   }
-  __u32 win = cfg_get(1, 0, 3, 0);
   *v = (dur & DUR_MASK) | (__u64)win << WIN_SHIFT | (__u64)e << E_SHIFT | (op ? OP_BIT : 0);
-  walked_add(pid, dur, op | win << 1);
+  walked_add(&fk, dur);
   bpf_tail_call(ctx, &progs, 0); // does not return on success; else no stack comes, and settle keeps the time
   return 0;
 }

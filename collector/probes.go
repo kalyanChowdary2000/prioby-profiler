@@ -67,9 +67,9 @@ func loadOpts(ref *tracer.CollectTrampolineRef) *ebpf.CollectionOptions {
 	return &ebpf.CollectionOptions{MapReplacements: map[string]*ebpf.Map{"ext_probe_value": ref.CtxMap}}
 }
 
-// inflightMaps: the tables with one entry per thread or socket inside a call (LRU hash maps).
+// inflightMaps: the tables with one entry per thread or socket inside a call (LRU hash maps), and the listening ports.
 var inflightMaps = map[string]bool{"fs_start": true, "lk_start": true, "handed": true, "io_start": true, "rsk": true,
-	"asleep": true, "rounds": true, "conns": true, "wakes": true, "reqs": true, "firsts": true, "calls": true, "shapes": true}
+	"asleep": true, "conns": true, "wakes": true, "reqs": true, "firsts": true, "calls": true, "shapes": true, "listeners": true}
 
 // fit prepares a probe before it loads: which processes it sees (bpf/pid.h), and maps of the right size.
 func fit(spec *ebpf.CollectionSpec) error {
@@ -127,9 +127,10 @@ func attachListen(cl []io.Closer, probe string, prg *ebpf.Program, m *ebpf.Map) 
 }
 
 // sizeMaps fits a probe's maps to this host before it loads (every loader calls it, so maps shared
-// between collections stay the same size). In-flight tables grow with the CPUs: before kernel 6.16 an
-// LRU map keeps up to 128 free entries aside per CPU, so a fixed size evicts live entries on a big
-// host long before it is full. Per-CPU maps shrink with the CPUs: their memory is entries x CPUs.
+// between collections stay the same size): the kernel sets nearly all of their memory aside at once, used or not.
+// Connections, rings and in-flight tables grow with the CPUs: before kernel 6.16 an LRU map keeps up to 128 free
+// entries aside per CPU, so a fixed size evicts live entries on a big host long before it is full. Per-CPU maps
+// shrink with the CPUs: their memory is entries x CPUs.
 func sizeMaps(spec *ebpf.CollectionSpec) {
 	cpus, err := ebpf.PossibleCPU()
 	if err != nil {
@@ -137,11 +138,20 @@ func sizeMaps(spec *ebpf.CollectionSpec) {
 	}
 	for name, m := range spec.Maps {
 		switch {
+		case name == "rounds":
+			m.MaxEntries = roundsEntries(m.MaxEntries, cpus)
 		case m.Type == ebpf.LRUHash && inflightMaps[name]:
 			m.MaxEntries = inflightEntries(m.MaxEntries, cpus)
+		case name == "fast":
+			m.MaxEntries = sumEntries(m.MaxEntries, cpus)
 		case m.Type == ebpf.LRUCPUHash:
 			m.MaxEntries = perCPUEntries(m.MaxEntries, m.ValueSize, cpus)
+		case m.Type == ebpf.RingBuf:
+			m.MaxEntries = ringBytes(m.MaxEntries, cpus)
 		}
+	}
+	if spec.Programs["unix_recv_enter"] != nil && !unixRounds {
+		spec.Maps["rsk"].MaxEntries = 1 // only the programs of -unix use it
 	}
 }
 
@@ -150,10 +160,29 @@ func inflightEntries(n uint32, cpus int) uint32 {
 	return max(n, min(256*uint32(cpus), 1<<18))
 }
 
+// roundsEntries: 8,192 client connections per CPU, at most n; above 256 CPUs as inflightEntries.
+func roundsEntries(n uint32, cpus int) uint32 {
+	return inflightEntries(min(n, 8192*uint32(cpus)), cpus)
+}
+
+// ringBytes: n, but at most 2 MiB up to 6 CPUs, which lost nothing at 380,000 calls a second on 6 (1 MiB did: readRing pauses).
+func ringBytes(n uint32, cpus int) uint32 {
+	if cpus <= 6 {
+		return min(n, 2<<20)
+	}
+	return n
+}
+
 // perCPUEntries: at most n, and about 4 MiB of values in all, but never under 4,096 entries.
 func perCPUEntries(n, valueSize uint32, cpus int) uint32 {
 	per := (valueSize + 7) &^ 7 // the kernel rounds each CPU's value up to 8 bytes
 	return min(n, max(4<<20/(per*uint32(max(cpus, 1))), 4096))
+}
+
+// sumEntries: the sums of waits (bpf/waits.h fast, 16 bytes for each CPU). A busy process has 5 to 10, one for each length of its
+// waits, so they do not shrink with the CPUs; at most 64 MiB in all.
+func sumEntries(n uint32, cpus int) uint32 {
+	return min(inflightEntries(n, cpus), max(4<<20/uint32(max(cpus, 1)), 4096))
 }
 
 // counterMaps: the lost counters (bpf/sample.h) of the loaded probes, summed over maps and CPUs.
@@ -192,21 +221,42 @@ func (c *counterMaps) sum() (n uint64) {
 // ringBroken: a ring buffer cannot be read on. Its probe would be silent from then on: the collector ends, to start again.
 var ringBroken = make(chan error, 1)
 
+// ringPause is how often the rings are read, those of the stacks too. The names of Python, Ruby and Node.js functions are read from
+// the process itself, and a job that was forked for a moment (RQ, Resque) is gone after 250 ms.
+const ringPause = 50 * time.Millisecond
+
+var began = time.Now()
+
+// nextRead is the time until the rings are read next: all at the same moment. To wake up costs the collector more CPU than to read
+// (Go wakes several threads each time). With moments of their own the three rings took 1.4% of a core on an idle host, not 0.6%.
+func nextRead() time.Duration { return ringPause - time.Since(began)%ringPause }
+
+// untilQuarter is the time in which a ring of size bytes is a quarter full when got bytes came in the time d. From half full on the
+// probes leave the stacks out.
+func untilQuarter(d time.Duration, got, size int) time.Duration {
+	return d * time.Duration(size/4) / time.Duration(max(got, 1))
+}
+
 // readRing hands each record of rd to f (which must not keep it) until rd is closed. It reads what
-// is there, then sleeps for pause: the kernel wakes the reader (an irq_work on the app's CPU) only
-// for the first record after the reader caught up, so most records skip that. A ring with a record that
+// is there, then sleeps for nextRead, or less when the ring fills fast: the kernel wakes the reader (an irq_work on the app's CPU)
+// only for the first record after the reader caught up, so most records skip that. A ring with a record that
 // cannot be (ringBroken) is not read on: nothing after it would be right.
-func readRing(rd *ringbuf.Reader, pause time.Duration, what string, f func([]byte)) {
+func readRing(rd *ringbuf.Reader, what string, f func([]byte)) {
 	// A deadline in the past: never block, ReadInto says os.ErrDeadlineExceeded once empty. (Not
 	// AvailableBytes: it reads the ring without the lock, and Close unmaps it.)
 	rd.SetDeadline(time.Unix(1, 0))
 	var rec ringbuf.Record
+	last, got := time.Now(), 0
 	for {
 		err := rd.ReadInto(&rec)
 		switch {
 		case err == nil:
+			got += 8 + len(rec.RawSample)
 			f(rec.RawSample)
 		case errors.Is(err, os.ErrDeadlineExceeded):
+			now := time.Now()
+			pause := min(nextRead(), untilQuarter(now.Sub(last), got, rd.BufferSize()))
+			last, got = now, 0
 			time.Sleep(pause)
 		default:
 			if !errors.Is(err, ringbuf.ErrClosed) {

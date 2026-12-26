@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -22,8 +23,8 @@ import (
 // deploy/kubernetes/parca-agent.yaml give the stock agent's profiles, so one filter
 // (container="shop", version="1.4.2") selects both in Parca and in compare.
 //   Docker:     container, version (OCI label org.opencontainers.image.version)
-//   Kubernetes: namespace, pod, container, container_image, version (pod label app.kubernetes.io/version),
-//               every pod label (sanitized like Prometheus' labelmap), region and zone (the node's topology labels)
+//   Kubernetes: namespace, workload (the pod's Deployment, StatefulSet ...), pod, container, container_image, version (pod label
+//               app.kubernetes.io/version), every pod label (sanitized like Prometheus' labelmap), region and zone (the node's topology labels)
 
 // metaSource gives the labels of every container it knows, by container ID.
 type metaSource interface {
@@ -32,14 +33,15 @@ type metaSource interface {
 
 // metaCache keeps the labels of the containers. It asks the source in the background when the first event of a new container
 // comes (see), so that one that lives for some seconds is named too; at most once in every. An ID the source does not list
-// (a container started outside the kubelet, Docker in Docker) is asked for again after twice as long each time, up to 10 minutes.
+// (a container started outside the kubelet, Docker in Docker) is asked for again after twice as long each time, up to 10 minutes,
+// and has the first 12 digits of its ID as its name once it was asked for in vain for metaGiveUp.
 type metaCache struct {
 	src    metaSource
 	every  time.Duration
 	mu     sync.Mutex
 	m      map[string]container
 	last   time.Time        // the end of the last list
-	miss   map[string]retry // IDs the last lists did not have
+	miss   map[string]retry // the IDs that no list had so far
 	asked  map[string]bool  // the IDs that wait for the list being read
 	busy   chan struct{}    // closed when that list is there; nil: none is being read
 	waited chan struct{}    // the last one labels waited for
@@ -53,11 +55,15 @@ type container struct {
 }
 
 type retry struct {
-	at   time.Time // ask again from then
-	wait time.Duration
+	since time.Time // when it was first asked for
+	at    time.Time // ask again from then
+	wait  time.Duration
 }
 
 const metaEvery, metaMaxWait = 15 * time.Second, 10 * time.Minute
+
+// metaGiveUp: a source may need so long for a new container: Docker while it starts, or the kubelet, which reports an ID late.
+const metaGiveUp = 20 * time.Second
 
 // metaWait: how long a flush waits for a list. One that takes longer is there for the next flush: a Kubernetes API that hangs
 // must not hold up the windows.
@@ -67,32 +73,48 @@ func newMetaCache(src metaSource) *metaCache {
 	return &metaCache{src: src, every: metaEvery, m: map[string]container{}, miss: map[string]retry{}, asked: map[string]bool{}}
 }
 
-// labels gives the labels of container id. It waits for them if it is the first to want this list. A systemd unit is its own name,
-// and so are the first 12 digits of an ID when there is nobody to ask (no Docker socket): docker ps and crictl ps show those.
+// labels gives the labels of container id. It waits for them if it is the first to want this list.
 func (c *metaCache) labels(ctx context.Context, id string) map[string]string {
-	switch {
-	case isUnit(id):
-		return map[string]string{"container": id}
-	case c == nil && id != "":
-		return map[string]string{"container": id[:min(12, len(id))]}
-	case c == nil:
-		return nil
-	}
 	if list := c.see(id); list != nil && list != c.waited {
 		c.waited = list
 		select {
 		case <-list:
 		case <-time.After(metaWait):
 		case <-ctx.Done():
+			c.waited = nil // the last flush waits for it once more
 		}
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.m[id].labels
+	return c.known(id)
+}
+
+// known is what the lists say of container id so far; nil: nothing yet, ask again. A systemd unit is its own name, and so are the
+// first 12 digits of an ID that nobody can name (no Docker socket, or metaGiveUp is over): docker ps and crictl ps show those.
+func (c *metaCache) known(id string) map[string]string {
+	switch {
+	case id == "":
+		return nil
+	case isUnit(id):
+		return map[string]string{"container": id}
+	}
+	if c != nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if k, ok := c.m[id]; ok {
+			return k.labels
+		}
+		if r, ok := c.miss[id]; !ok || time.Since(r.since) < metaGiveUp {
+			return nil
+		}
+	}
+	return shortID(id)
+}
+
+func shortID(id string) map[string]string {
+	return map[string]string{"container": id[:min(12, len(id))]}
 }
 
 // see has container id asked for in the background, unless its labels are known or the source did not know it a moment ago.
-// The channel is closed when the answer is there; nil: not asked.
+// The channel is closed when the answer is there; nil: not asked, or not worth a wait because the last list has just failed.
 func (c *metaCache) see(id string) chan struct{} {
 	if c == nil || id == "" || isUnit(id) {
 		return nil
@@ -102,22 +124,36 @@ func (c *metaCache) see(id string) chan struct{} {
 	if _, ok := c.m[id]; ok || time.Now().Before(c.miss[id].at) {
 		return nil
 	}
+	if _, ok := c.miss[id]; !ok {
+		c.miss[id] = retry{since: time.Now(), at: time.Now()}
+	}
 	c.asked[id] = true
-	if c.busy == nil {
-		c.busy = make(chan struct{})
-		go c.list(c.busy, c.every-time.Since(c.last))
+	c.ask()
+	if c.err != nil && time.Since(c.last) < metaEvery {
+		return nil
 	}
 	return c.busy
 }
 
-// trouble is why the last list failed; nil: it did not.
+// trouble is why the last list failed; nil: it did not. After a failure it has the next one read, which else only a new container does.
 func (c *metaCache) trouble() error {
 	if c == nil {
 		return nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.err != nil {
+		c.ask()
+	}
 	return c.err
+}
+
+// ask has a list read in the background, unless one is being read (mu is held).
+func (c *metaCache) ask() {
+	if c.busy == nil {
+		c.busy = make(chan struct{})
+		go c.list(c.busy, c.every-time.Since(c.last))
+	}
 }
 
 func (c *metaCache) list(done chan struct{}, wait time.Duration) {
@@ -128,6 +164,17 @@ func (c *metaCache) list(done chan struct{}, wait time.Duration) {
 	defer close(done)
 	now, asked := time.Now(), c.asked
 	c.busy, c.last, c.err, c.asked = nil, now, err, map[string]bool{}
+	for id, r := range c.miss {
+		if _, ok := m[id]; ok || !asked[id] && now.Sub(r.at) > metaMaxWait { // found, or no longer asked for
+			delete(c.miss, id)
+		} else if asked[id] {
+			if r.at = now; err == nil {
+				r.wait = min(max(2*r.wait, c.every), metaMaxWait)
+				r.at = now.Add(r.wait)
+			}
+			c.miss[id] = r
+		}
+	}
 	if err != nil {
 		if now.Sub(c.told) >= tellEvery {
 			logf("container labels: %v", err)
@@ -150,20 +197,12 @@ func (c *metaCache) list(done chan struct{}, wait time.Duration) {
 	for id, l := range m {
 		c.m[id] = container{labels: l}
 	}
-	for id, r := range c.miss {
-		if _, ok := m[id]; ok || now.Sub(r.at) > metaMaxWait { // found, or no longer asked for
-			delete(c.miss, id)
-		}
-	}
-	for id := range asked {
-		if _, ok := m[id]; !ok {
-			w := min(max(2*c.miss[id].wait, c.every), metaMaxWait)
-			c.miss[id] = retry{now.Add(w), w}
-		}
-	}
 }
 
 const ociVersion = "org.opencontainers.image.version"
+
+// composeTemp: Compose names a container after the one it replaces (12 digits of its ID, _ and the name) until that one is gone.
+var composeTemp = regexp.MustCompile(`^[0-9a-f]{12}_`)
 
 // dockerSource reads the Docker Engine API on its Unix socket (GET /containers/json).
 type dockerSource struct{ c *http.Client }
@@ -188,8 +227,13 @@ func (d *dockerSource) list(ctx context.Context) (map[string]map[string]string, 
 	out := map[string]map[string]string{}
 	for _, c := range cs {
 		l := map[string]string{}
-		if len(c.Names) > 0 {
-			l["container"] = strings.TrimPrefix(c.Names[0], "/")
+		for _, n := range c.Names { // /db, and /shop/db for one that the container shop is linked to
+			if n = strings.TrimPrefix(n, "/"); strings.Contains(n, "/") {
+				continue
+			}
+			if l["container"] = n; c.Labels["com.docker.compose.project"] != "" {
+				l["container"] = composeTemp.ReplaceAllString(n, "")
+			}
 		}
 		if v := c.Labels[ociVersion]; v != "" {
 			l["version"] = v
@@ -234,6 +278,7 @@ func (k *kubeSource) list(ctx context.Context) (map[string]map[string]string, er
 			Metadata struct {
 				Name, Namespace string
 				Labels          map[string]string
+				OwnerReferences []kubeOwner
 			}
 			Spec struct {
 				Containers, InitContainers []struct{ Name, Image string }
@@ -263,6 +308,7 @@ func (k *kubeSource) list(ctx context.Context) (map[string]map[string]string, er
 		for _, c := range append(p.Spec.Containers, p.Spec.InitContainers...) {
 			images[c.Name] = c.Image
 		}
+		work := workload(p.Metadata.OwnerReferences, p.Metadata.Labels)
 		for _, s := range append(p.Status.ContainerStatuses, p.Status.InitContainerStatuses...) {
 			_, id, ok := strings.Cut(s.ContainerID, "://") // containerd://<id>, cri-o://<id>, docker://<id>
 			if !ok {
@@ -273,6 +319,9 @@ func (k *kubeSource) list(ctx context.Context) (map[string]map[string]string, er
 				l[n] = v
 			}
 			l["namespace"], l["pod"], l["container"] = p.Metadata.Namespace, p.Metadata.Name, s.Name
+			if delete(l, "workload"); work != "" { // not a pod label of that name
+				l["workload"] = work
+			}
 			if v := images[s.Name]; v != "" {
 				l["container_image"] = v
 			}
@@ -283,6 +332,42 @@ func (k *kubeSource) list(ctx context.Context) (map[string]map[string]string, er
 		}
 	}
 	return out, nil
+}
+
+type kubeOwner struct {
+	Kind, Name string
+	Controller bool
+}
+
+var (
+	// what a CronJob adds to the name of its Job (the minute), and Kubernetes to one made with generateName (KEDA, Argo CD)
+	jobRun = regexp.MustCompile(`-(?:\d{8,}|[bcdfghjklmnpqrstvwxz2456789]{5})$`)
+	// five of those characters that are a word: somebody named the Job so
+	jobWord = regexp.MustCompile(`-(?:https|http2|grpcs|smtps|html5|xhtml|mssql|pgsql|\d\dhrs)$`)
+	// how the Deployments are told apart when two of them run two builds of one app (Flagger, a canary, blue/green)
+	rollout = regexp.MustCompile(`-(?:primary|canary|baseline|stable|blue|green)$`)
+)
+
+// workload is the name of what runs the pod, as its team gave it. Many teams call every container app or web, so the page names
+// an app by both. The other kinds (an operator's, a workflow's) may give each run a name of its own: none for them.
+func workload(owners []kubeOwner, podLabels map[string]string) string {
+	for _, o := range owners {
+		switch {
+		case !o.Controller:
+		case o.Kind == "ReplicaSet": // <Deployment or Rollout>-<hash>, the hash in a label of the pod; or one that somebody made by hand
+			for _, l := range []string{"pod-template-hash", "rollouts-pod-template-hash"} {
+				if name, ok := strings.CutSuffix(o.Name, "-"+podLabels[l]); ok {
+					return rollout.ReplaceAllString(name, "")
+				}
+			}
+			return o.Name
+		case o.Kind == "Job" && !jobWord.MatchString(o.Name):
+			return jobRun.ReplaceAllString(o.Name, "")
+		case o.Kind == "Job", o.Kind == "StatefulSet", o.Kind == "DaemonSet", o.Kind == "ReplicationController":
+			return o.Name
+		}
+	}
+	return ""
 }
 
 // dropPodLabels: the agent's labeldrop (deploy/kubernetes/parca-agent-config.yaml), per-pod values that only split series.
@@ -388,17 +473,32 @@ func newMeta(mode, node string) (*metaCache, string, error) {
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // addLabels puts the node, collector version and container labels on every series. A container label never
-// replaces one of the series' own (a pod label named status or port, say).
-func addLabels(ctx context.Context, ss []series, node string, mc *metaCache) {
+// replaces one of the series' own (a pod label named status or port, say). held are the series of containers that the source may
+// still name: they go with the next window, as the page shows nothing of a container without a name; none in the last window.
+func addLabels(ctx context.Context, ss []series, node string, mc *metaCache, last bool) (named, held []series) {
+	for _, s := range ss { // all in one list: the flush waits once
+		mc.see(s.labels["container_id"])
+	}
 	for _, s := range ss {
+		id := s.labels["container_id"]
+		labels := mc.labels(ctx, id)
+		if labels == nil && id != "" {
+			if !last {
+				held = append(held, s)
+				continue
+			}
+			labels = shortID(id)
+		}
 		if node != "" {
 			s.labels["node"] = node
 		}
 		s.labels["prioby_version"] = version // what a stack means can change between collector versions
-		for k, v := range mc.labels(ctx, s.labels["container_id"]) {
+		for k, v := range labels {
 			if _, ok := s.labels[k]; !ok {
 				s.labels[k] = v
 			}
 		}
+		named = append(named, s)
 	}
+	return named, held
 }

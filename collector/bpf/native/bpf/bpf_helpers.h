@@ -1,4 +1,4 @@
-// Stand-ins for libbpf's headers and the kernel's helpers, so that net.c and in.c can run the probes' own code as a normal program:
+// Stand-ins for libbpf's headers and the kernel's helpers, so that net.c, in.c and waits.c can run the probes' own code as a normal program:
 // a clock the test sets, one CPU, maps without a limit.
 #pragma once
 #define SEC(x)
@@ -12,6 +12,7 @@
 #define BPF_KRETPROBE BPF_KPROBE
 #define BPF_PROG(name, args...) name(args)
 #define PT_REGS_SP_CORE(x) stack_pointer
+#define PT_REGS_SP(x) stack_pointer
 #define bpf_ntohs __builtin_bswap16
 #define bpf_htons __builtin_bswap16
 #define READ1(s, a) ((s)->a)
@@ -89,19 +90,25 @@ static long bpf_map_delete_elem(void *at, const void *k)
 static __u64 clock_ns = 1000000000000, thread, stack_pointer, record[64];
 static __u32 random_state = 1;
 static char thread_name[16];
-static int walks; // stacks unwound
+static int unwound; // stacks
 static void on_event(void *);
 static __u64 bpf_ktime_get_ns(void) { return clock_ns; }
 static __u64 bpf_get_current_pid_tgid(void) { return thread; }
-static void *bpf_get_current_task(void) { return 0; }
+static struct task_struct self; // the thread that runs
+static void *bpf_get_current_task(void) { return &self; }
 static void *bpf_get_current_task_btf(void) { return 0; }
 static long bpf_task_pt_regs(void *t) { return 0; }
 static __u32 bpf_get_smp_processor_id(void) { return 0; }
-static __u32 bpf_get_prandom_u32(void) { return random_state = random_state * 1664525U + 1013904223U, random_state >> 8; }
+static __u32 bpf_get_prandom_u32(void) // xorshift
+{
+  random_state ^= random_state << 13;
+  random_state ^= random_state >> 17;
+  return random_state ^= random_state << 5;
+}
 static long bpf_get_current_comm(void *b, __u32 n) { return memcpy(b, thread_name, n), 0; }
 static long bpf_probe_read_kernel(void *d, __u32 n, const void *s) { return s ? memcpy(d, s, n), 0 : -14; }
 static long bpf_probe_read_user(void *d, __u32 n, const void *s) { return s ? memcpy(d, s, n), 0 : -14; }
 static long bpf_probe_read_kernel_str(void *d, __u32 n, const void *s) { return snprintf(d, n, "%s", (const char *)s), strlen(d) + 1; }
 static void *bpf_ringbuf_reserve(void *m, __u64 n, __u64 f) { return record; }
 static void bpf_ringbuf_submit(void *p, __u64 f) { on_event(p); }
-#define bpf_tail_call(ctx, map, i) (walks++)
+#define bpf_tail_call(ctx, map, i) (unwound++)

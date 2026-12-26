@@ -48,7 +48,7 @@ func TestHostChecks(t *testing.T) {
 	}
 	for _, want := range []string{"FAIL  kernel 5.4.0", "FAIL  BTF", "ok    tracefs", "FAIL  host PID namespace",
 		"ok    CAP_BPF", "ok    CAP_CHECKPOINT_RESTORE", "warn  CAP_SYS_PTRACE", "FAIL  CAP_SYSLOG", "FAIL  CAP_SYS_RESOURCE", "warn  CAP_DAC_READ_SEARCH",
-		"info  architecture amd64",
+		"ok    architecture amd64",
 		"warn  Go's gRPC and HTTP calls under the function that makes them (-net): they show under Go's own connection goroutines: needs Linux 6.6",
 		"warn  lock waits (-lock): not measured: needs Linux 5.15", "warn  waits for a CPU (-runq): not measured: needs Linux 6.4",
 		"warn  file reads and writes (-fileio): not measured: no return probes: read-only file system: mount the host's /sys/kernel/debug"} {
@@ -81,6 +81,34 @@ func TestHostChecksByFlag(t *testing.T) {
 	kind := host{osrelease: "7.0", status: "CapEff:\t000001ffffffffff\n", arch: "arm64", exists: func(string) bool { return true }, pidNested: true}
 	if txt, _ = reportLines(kind, every); !strings.Contains(txt, "warn  Go channel waits (-chan): not measured: not possible where the node's PIDs") || !strings.Contains(txt, "ok    call counts (-calls)") {
 		t.Errorf("kind:\n%s", txt)
+	}
+	kind.exists = func(p string) bool { return p == "/sys/kernel/btf/vmlinux" } // k3d: nothing mounts debugfs in the node
+	if txt, ok = reportLines(kind, every); ok || !strings.Contains(txt, "FAIL  tracefs: ") || !strings.Contains(txt, "docker exec <node> mount -t debugfs") {
+		t.Errorf("k3d:\n%s", txt)
+	}
+}
+
+// Debian's kernels, and Ubuntu's before February 2026, refuse perf events to CAP_PERFMON.
+func TestHostChecksPerfEvents(t *testing.T) {
+	h := host{osrelease: "6.1.0-59-amd64", status: "CapEff:\t000001c401080004\n", arch: "amd64", exists: func(string) bool { return true }, perf: syscall.EACCES, paranoid: 3}
+	if txt, ok := reportLines(h, every); ok || strings.Count(txt, "FAIL") != 1 || !strings.Contains(txt, "kernel.perf_event_paranoid is 3. On the host: echo kernel.perf_event_paranoid=2 | sudo tee") {
+		t.Errorf("Debian:\n%s", txt)
+	}
+	seccomp := h
+	seccomp.perf = syscall.EPERM
+	h.paranoid = 2
+	for _, h := range []host{h, seccomp} {
+		if txt, ok := reportLines(h, every); ok || !strings.Contains(txt, "FAIL  perf events, for CPU samples and kernel probes: a seccomp profile or SELinux refuses them") {
+			t.Errorf("%v with %d:\n%s", h.perf, h.paranoid, txt)
+		}
+	}
+	h.perf = syscall.ENODEV // no CPU 0
+	if txt, ok := reportLines(h, every); !ok {
+		t.Errorf("no CPU 0:\n%s", txt)
+	}
+	h.status, h.perf = "CapEff:\t0000018401080004\n", syscall.EACCES // the missing capability is what to say
+	if txt, ok := reportLines(h, every); ok || !strings.Contains(txt, "FAIL  CAP_PERFMON") || strings.Contains(txt, "perf events") {
+		t.Errorf("without CAP_PERFMON:\n%s", txt)
 	}
 }
 

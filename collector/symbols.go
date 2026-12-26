@@ -6,6 +6,7 @@ import (
 	"debug/dwarf"
 	"debug/elf"
 	"encoding/binary"
+	"maps"
 	"math"
 	"path"
 	"regexp"
@@ -20,6 +21,7 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 	"go.opentelemetry.io/ebpf-profiler/process"
+	"go.opentelemetry.io/ebpf-profiler/reporter"
 )
 
 // line is one function of a flame graph: its name, source file and line there.
@@ -38,15 +40,35 @@ const noFile = "?"
 // (fileIndex), and a file is never kept open: that would keep the container's file system in use.
 type symbols struct {
 	mu    sync.Mutex
-	known map[frame][]line // nil: wanted, named at the next resolve
+	known map[place][]line // nil: wanted, named at the next resolve
+	older map[place][]line // what known was before it was full: what a stack still uses goes back
 	files map[libpf.FrameMappingFile]*symFile
+	small map[libpf.FrameMappingFile]*smallFile
 }
 
-var syms = &symbols{known: map[frame][]line{}, files: map[libpf.FrameMappingFile]*symFile{}}
+// place is an address in a file. Not the frame: kept as a key it takes four times as much memory.
+type place struct {
+	file libpf.FrameMappingFile
+	at   uint64
+}
+
+var syms = newSymbols()
+
+func newSymbols() *symbols {
+	return &symbols{known: map[place][]line{}, files: map[libpf.FrameMappingFile]*symFile{}, small: map[libpf.FrameMappingFile]*smallFile{}}
+}
 
 const (
-	maxKnown  = 200_000          // named addresses kept (about 30 MB); then all are forgotten and read again
-	maxSyms   = 4 << 20          // symbols read per table, 16 bytes each in the index; Chromium has about one million
+	maxKnown  = 50_000           // named addresses in known, some 6 MB; as many in older
+	maxSyms   = 4 << 20          // symbols read per table; Chromium has two million
+	maxFuncs  = 2 << 20          // functions among them that are indexed, 16 bytes each; Chromium has 0.8 million
+	maxName   = 4096             // bytes of a symbol's name; a longer one is no compiler's
+	maxAbbrev = 64 << 20         // bytes of .debug_abbrev, which is copied; Chromium's has some MB
+	maxTable  = 2 << 20          // bytes of it that one unit has; read, they take 20 times as much memory
+	maxCode   = 2 << 20          // address ranges kept of a file's units, and of its functions
+	maxRows   = 100_000          // line table rows of a function
+	smallSyms = 10_000           // symbols of a small file
+	maxSmall  = 4 << 20          // bytes kept of all small files; then the one not used for longest is forgotten
 	symTime   = 2 * time.Second  // debug info read per file and flush; the functions left keep the symbol table's name
 	indexKept = 10 * time.Minute // an index not used for this long is dropped
 )
@@ -58,11 +80,11 @@ type symFile struct {
 	index map[string]uint32 // of strs
 	funcs []*symFunc        // by lo
 	bare  bool              // no symbol table for its own functions, no debug info: funcs has all there are
-	want  []frame
-	ef    *pfelf.File // open while want is not empty
-	retry time.Time   // it could not be opened: not before this again
-	idx   *fileIndex  // resolve's
-	used  time.Time   // when idx was
+	want  []uint64          // addresses
+	ef    *pfelf.File       // open while want is not empty
+	retry time.Time         // it could not be opened: not before this again
+	idx   *fileIndex        // resolve's
+	used  time.Time         // when idx was
 }
 
 // symFunc is one function; its addresses are offsets from lo.
@@ -80,6 +102,78 @@ type inlined struct {
 
 type row struct{ at, file, line uint32 }
 
+// smallFile has the functions of a small file and their names.
+type smallFile struct {
+	idx   fileIndex // the num of a symAt: where its name starts in names
+	names []byte
+	used  time.Time
+}
+
+// ReportExecutable copies the names of a small file when the tracer reads it for the first process that maps it: a program
+// that runs for some milliseconds is gone when see wants to open its files.
+func (s *symbols) ReportExecutable(m *reporter.ExecutableMetadata) {
+	x := &smallFile{used: time.Now()}
+	err := pfelf.Guard(func() error {
+		f, err := m.Process.OpenMappingFile(m.Mapping)
+		if err != nil {
+			return err
+		}
+		ef, err := pfelf.NewFileFromFS(f)
+		if err != nil {
+			return err
+		}
+		defer ef.Close()
+		tabs := [2]symTable{symbolTable(ef, ".dynsym"), symbolTable(ef, ".symtab")}
+		if len(tabs[0].tab)+len(tabs[1].tab) > smallSyms*symSize {
+			return nil
+		}
+		x.idx.symbols(ef, tabs)
+		for i, y := range x.idx.syms {
+			if len(x.names) > maxSmall/4 {
+				x.idx.syms = x.idx.syms[:i]
+				break
+			}
+			x.idx.syms[i].num = uint32(len(x.names))
+			x.names = append(append(x.names, tabs[y.num&1].name(y.num>>1)...), 0)
+		}
+		x.names = bytes.Clone(x.names)
+		return nil
+	})
+	if err != nil || len(x.idx.syms) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.small[m.MappingFile] = x
+	for {
+		size, oldest := 0, m.MappingFile
+		for id, x := range s.small {
+			size += 200 + 16*len(x.idx.syms) + len(x.names)
+			if x.used.Before(s.small[oldest].used) {
+				oldest = id
+			}
+		}
+		if size <= maxSmall {
+			return
+		}
+		delete(s.small, oldest)
+	}
+}
+
+// name of the function at address at; "": none, or not a small file.
+func (x *smallFile) name(at uint64) string {
+	if x == nil {
+		return ""
+	}
+	y, ok := x.idx.sym(at)
+	if !ok {
+		return ""
+	}
+	x.used = time.Now()
+	name, _, _ := bytes.Cut(x.names[y.num:], []byte{0})
+	return nameOf(string(name))
+}
+
 // see takes note of a stack's native frames, while the process that runs them is there to open their files.
 func (s *symbols) see(pid libpf.PID, fs []frame) {
 	s.mu.Lock()
@@ -89,17 +183,22 @@ func (s *symbols) see(pid libpf.PID, fs []frame) {
 		if v.Type != libpf.NativeFrame || !v.Mapping.Valid() {
 			continue
 		}
-		if _, ok := s.known[f]; ok {
+		m := v.Mapping.Value()
+		at := place{m.File, uint64(v.AddressOrLineno)}
+		if _, ok := s.known[at]; ok {
 			continue
 		}
-		m := v.Mapping.Value()
+		if ls := s.older[at]; ls != nil {
+			s.known[at] = ls
+			continue
+		}
 		sf := s.files[m.File]
 		if sf == nil {
 			sf = &symFile{name: "[" + m.File.Value().FileName.String() + "]", index: map[string]uint32{}}
 			s.files[m.File] = sf
 		}
-		if fn := sf.find(uint64(v.AddressOrLineno)); fn != nil || sf.bare {
-			s.known[f] = sf.lines(fn, uint64(v.AddressOrLineno))
+		if fn := sf.find(at.at); fn != nil || sf.bare {
+			s.known[at] = sf.lines(fn, at.at)
 			continue
 		}
 		if sf.ef == nil && time.Now().After(sf.retry) {
@@ -108,8 +207,10 @@ func (s *symbols) see(pid libpf.PID, fs []frame) {
 			}
 		}
 		if sf.ef != nil {
-			sf.want = append(sf.want, f)
-			s.known[f] = nil
+			sf.want = append(sf.want, at.at)
+			s.known[at] = nil
+		} else if name := s.small[m.File].name(at.at); name != "" { // the process is gone
+			s.known[at] = []line{{name, noFile, 0}} // shortcut: no lines and inlined functions, until known is full: small files with debug info are rare
 		}
 	}
 }
@@ -126,7 +227,7 @@ func openMapped(pid libpf.PID, m libpf.FrameMappingData) (ef *pfelf.File) {
 			return true
 		}
 		if f, err := pr.OpenMappingFile(&rm); err == nil {
-			ef, _ = pfelf.NewFileFromFS(f)
+			_ = pfelf.Guard(func() (err error) { ef, err = pfelf.NewFileFromFS(f); return err })
 		}
 		return ef == nil
 	})
@@ -136,39 +237,35 @@ func openMapped(pid libpf.PID, m libpf.FrameMappingData) (ef *pfelf.File) {
 // resolve names the frames seen since the last call, and closes their files.
 func (s *symbols) resolve() {
 	type job struct {
+		file libpf.FrameMappingFile
 		sf   *symFile
 		ef   *pfelf.File
-		want []frame
+		want []uint64
 	}
 	var jobs []job
 	s.mu.Lock()
-	for _, sf := range s.files {
+	for file, sf := range s.files {
 		if sf.ef != nil {
-			jobs = append(jobs, job{sf, sf.ef, sf.want})
+			slices.Sort(sf.want)
+			jobs = append(jobs, job{file, sf, sf.ef, slices.Compact(sf.want)})
 			sf.ef, sf.want = nil, nil
 		}
 	}
 	s.mu.Unlock()
 	for _, j := range jobs {
-		addrs := make([]uint64, len(j.want))
-		for i, f := range j.want {
-			addrs[i] = uint64(f.Value().AddressOrLineno)
-		}
-		slices.Sort(addrs)
 		if j.sf.idx == nil {
 			j.sf.idx = &fileIndex{}
 		}
 		j.sf.used = time.Now()
-		fns := j.sf.idx.read(j.ef, slices.Compact(addrs)) // not under the lock: it can take a second, and stacks keep coming
+		fns := j.sf.idx.read(j.ef, j.want) // not under the lock: it can take a second, and stacks keep coming
 		_ = j.ef.Close()
 		s.mu.Lock()
 		j.sf.bare = j.sf.idx.bare
 		for _, fn := range fns {
 			j.sf.add(fn)
 		}
-		for _, f := range j.want {
-			at := uint64(f.Value().AddressOrLineno)
-			s.known[f] = j.sf.lines(j.sf.find(at), at)
+		for _, at := range j.want {
+			s.known[place{j.file, at}] = j.sf.lines(j.sf.find(at), at)
 		}
 		s.mu.Unlock()
 	}
@@ -180,16 +277,8 @@ func (s *symbols) resolve() {
 		}
 	}
 	if len(s.known) > maxKnown {
-		clear(s.known)
-		for id, sf := range s.files {
-			if sf.ef == nil {
-				delete(s.files, id)
-			} else {
-				for _, f := range sf.want {
-					s.known[f] = nil
-				}
-			}
-		}
+		s.older, s.known = s.known, map[place][]line{}
+		maps.DeleteFunc(s.files, func(_ libpf.FrameMappingFile, sf *symFile) bool { return sf.ef == nil && sf.idx == nil })
 	}
 }
 
@@ -210,12 +299,16 @@ func (s *symbols) lines(f frame) []line {
 	case !v.Mapping.Valid():
 		return []line{{"[unknown]", noFile, 0}}
 	}
+	at := place{v.Mapping.Value().File, uint64(v.AddressOrLineno)}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if ls := s.known[f]; ls != nil {
+	if ls := s.known[at]; ls != nil {
 		return ls
 	}
-	return []line{{"[" + v.Mapping.Value().File.Value().FileName.String() + "]", noFile, 0}}
+	if ls := s.older[at]; ls != nil {
+		return ls
+	}
+	return []line{{"[" + at.file.Value().FileName.String() + "]", noFile, 0}}
 }
 
 func (sf *symFile) num(s string) uint32 {
@@ -379,7 +472,7 @@ var clones = regexp.MustCompile(`(?:\.(?:isra|constprop|part|cold|lto_priv|llvm)
 
 // nameOf is a symbol's name as Parca's server shows it: C++ and Rust names demangled, without parameters.
 func nameOf(symbol string) string {
-	if len(symbol) > 4096 { // no compiler's: not worth the demangler's time
+	if len(symbol) > maxName { // not worth the demangler's time
 		return symbol[:80]
 	}
 	name := demangle.Filter(clones.ReplaceAllString(symbol, ""), demangle.NoParams, demangle.NoTemplateParams)
@@ -410,7 +503,7 @@ func (t symTable) name(n uint32) []byte {
 	if at >= len(t.strs) || t.strs[at] == 0 || t.strs[at] == '$' || t.strs[at] == '.' {
 		return nil
 	}
-	name := t.strs[at:]
+	name := t.strs[at:min(at+maxName+1, len(t.strs))]
 	if n := bytes.IndexByte(name, 0); n >= 0 {
 		name = name[:n]
 	}
@@ -421,9 +514,9 @@ func (t symTable) name(n uint32) []byte {
 // too, where no function is: code written in assembly often has neither type nor size (the JVM's memory copies).
 func (x *fileIndex) symbols(ef *pfelf.File, tabs [2]symTable) {
 	le := binary.LittleEndian
-	var all []symAt
+	all := make([]symAt, 0, min((len(tabs[0].tab)+len(tabs[1].tab))/symSize, maxFuncs))
 	for t, tab := range tabs {
-		for n := uint32(0); int(n) < len(tab.tab)/symSize; n++ {
+		for n := uint32(0); int(n) < len(tab.tab)/symSize && len(all) < maxFuncs; n++ {
 			y := tab.tab[n*symSize:]
 			lo, size, sec, ty := le.Uint64(y[8:]), le.Uint64(y[16:]), int(le.Uint16(y[6:])), elf.ST_TYPE(y[4])
 			if lo == 0 || sec == 0 || size > math.MaxUint32 || ty != elf.STT_FUNC && ty != elf.STT_NOTYPE {
@@ -444,15 +537,16 @@ func (x *fileIndex) symbols(ef *pfelf.File, tabs [2]symTable) {
 		}
 		return -aliasOrder(tabs, a, b)
 	})
-	var end uint64 // of the functions so far
+	var end uint64  // of the functions so far
+	kept := all[:0] // what is kept of all moves to its front
 	for i, y := range all {
 		if i > 0 && all[i-1].lo == y.lo || y.size == 0 && y.lo < end {
 			continue
 		}
 		end = max(end, y.lo+uint64(y.size))
-		x.syms = append(x.syms, y)
+		kept = append(kept, y)
 	}
-	x.syms = slices.Clip(x.syms)
+	x.syms = slices.Clone(kept)
 }
 
 // aliasOrder chooses among the names of one address, as perf and Parca's server do: a function before a label, then a
@@ -505,6 +599,9 @@ func newDwarfReader(ef *pfelf.File, x *fileIndex) *dwarfReader {
 			w.sec[n], _ = s.Data(0)
 		}
 	}
+	if len(w.sec["abbrev"]) > maxAbbrev { // a hole in the file costs its owner nothing, and a copy of it as much memory as it says
+		w.sec = map[string][]byte{}
+	}
 	w.sec["abbrev"] = bytes.Clone(w.sec["abbrev"]) // localRefs writes to it
 	return w
 }
@@ -527,7 +624,7 @@ func (w *dwarfReader) index() {
 			if cu, err := d.Reader().Next(); err == nil && cu != nil {
 				ranges, _ := d.Ranges(cu)
 				for _, r := range ranges {
-					if r[0] > 0 && r[0] < r[1] {
+					if r[0] > 0 && r[0] < r[1] && len(w.x.code) < maxCode { // one list can be named by every unit
 						w.x.code = append(w.x.code, unitCode{r[0], r[1], u})
 					}
 				}
@@ -550,8 +647,7 @@ func (w *dwarfReader) unitData(u int) *dwarf.Data {
 		return nil
 	}
 	info := w.sec["info"][at.off:at.end]
-	w.localRefs(info)
-	d, err := dwarf.New(w.sec["abbrev"], nil, nil, info, w.sec["line"], nil, w.sec["ranges"], w.sec["str"])
+	d, err := dwarf.New(w.localRefs(info), nil, nil, info, w.sec["line"], nil, w.sec["ranges"], w.sec["str"])
 	if err != nil {
 		d = nil
 	} else {
@@ -567,14 +663,15 @@ func (w *dwarfReader) unitData(u int) *dwarf.Data {
 
 // localRefs changes the type of the references a unit makes into other units (link-time optimization makes them),
 // in our copy of its abbreviations, to a plain number of the same size: dwarf.New would take them for offsets in the unit.
-func (w *dwarfReader) localRefs(info []byte) {
+// It returns the abbreviations up to the end of the unit's.
+func (w *dwarfReader) localRefs(info []byte) []byte {
 	const refAddr, data4, data8, implicitConst = 0x10, 0x06, 0x07, 0x21
 	le, head, size, as := binary.LittleEndian, 4, 4, byte(data4)
 	if le.Uint32(info) == math.MaxUint32 {
 		head, size, as = 12, 8, data8
 	}
 	if len(info) < head+12 {
-		return
+		return nil
 	}
 	vers, at := le.Uint16(info[head:]), head+2
 	if vers >= 5 {
@@ -586,11 +683,15 @@ func (w *dwarfReader) localRefs(info []byte) {
 	if size == 8 {
 		off = le.Uint64(info[at:])
 	}
-	if w.patched[off] || off >= uint64(len(w.sec["abbrev"])) {
-		return
+	if off >= uint64(len(w.sec["abbrev"])) {
+		return nil
+	}
+	abbrev := w.sec["abbrev"][:min(off+maxTable, uint64(len(w.sec["abbrev"])))]
+	if w.patched[off] {
+		return abbrev
 	}
 	w.patched[off] = true
-	b := w.sec["abbrev"][off:]
+	b := abbrev[off:]
 	next := func() uint64 {
 		v, n := binary.Uvarint(b)
 		if n <= 0 {
@@ -616,6 +717,7 @@ func (w *dwarfReader) localRefs(info []byte) {
 			}
 		}
 	}
+	return abbrev
 }
 
 // funcs reads the functions that hold addrs (sorted), with their lines and the calls inlined in them.
@@ -704,7 +806,7 @@ func (w *dwarfReader) list(u int) {
 		case dwarf.TagSubprogram:
 			ranges, _ := d.Ranges(e) // a function split into a hot and a cold part has two
 			for _, p := range ranges {
-				if p[0] > 0 && p[0] < p[1] && p[1]-p[0] < 1<<31 {
+				if p[0] > 0 && p[0] < p[1] && p[1]-p[0] < 1<<31 && len(w.x.funcs) < maxCode {
 					w.x.funcs = append(w.x.funcs, funcAt{p[0], p[1], u, e.Offset})
 				}
 			}
@@ -767,7 +869,7 @@ func (w *dwarfReader) inlined(u int, d *dwarf.Data, r *dwarf.Reader, e *dwarf.En
 				line = int(n)
 			}
 			ranges, _ := d.Ranges(c)
-			for _, p := range ranges {
+			for _, p := range ranges[:min(len(ranges), 1000)] {
 				out = append(out, foundInl{p[0], p[1], w.name(u, c), file, line})
 			}
 			if c.Children {
@@ -836,6 +938,12 @@ func (w *dwarfReader) rows(lr *dwarf.LineReader, fns []foundFunc) {
 	slices.SortFunc(fns, func(a, b foundFunc) int { return cmp.Compare(a.lo, b.lo) })
 	var e dwarf.LineEntry
 	for lr.Next(&e) == nil {
+		if w.n++; w.n%1024 == 0 && !w.time() {
+			for i := range fns { // some of its lines would be taken for all
+				fns[i].rows = nil
+			}
+			return
+		}
 		if e.EndSequence || e.Line == 0 || e.File == nil {
 			continue
 		}
@@ -850,7 +958,7 @@ func (w *dwarfReader) rows(lr *dwarf.LineReader, fns []foundFunc) {
 		switch n := len(rs); {
 		case n > 0 && rs[n-1].at == e.Address: // several rows for one address: the last is its line
 			rs[n-1].file, rs[n-1].line = e.File.Name, e.Line
-		case n > 0 && (rs[n-1].at > e.Address || rs[n-1].line == e.Line && rs[n-1].file == e.File.Name):
+		case n > 0 && (n >= maxRows || rs[n-1].at > e.Address || rs[n-1].line == e.Line && rs[n-1].file == e.File.Name):
 		default:
 			fns[i].rows = append(rs, foundRow{e.Address, e.File.Name, e.Line})
 		}

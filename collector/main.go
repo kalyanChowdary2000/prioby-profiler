@@ -7,6 +7,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"flag"
 	"fmt"
@@ -25,7 +26,7 @@ import (
 
 	"go.opentelemetry.io/ebpf-profiler/interpreter/interpreterconfig"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
-	"go.opentelemetry.io/ebpf-profiler/reporter"
+	"go.opentelemetry.io/ebpf-profiler/processmanager"
 	"go.opentelemetry.io/ebpf-profiler/reporter/samples"
 	"go.opentelemetry.io/ebpf-profiler/times"
 	"go.opentelemetry.io/ebpf-profiler/tracer"
@@ -45,13 +46,14 @@ type traceReporter struct {
 	cpu              *cpuSampler   // nil: off
 	inj              *joiner
 	routes           *routes
+	touch            toucher
 }
 
 func newTraceReporter(slow int) *traceReporter {
 	net := newAgg("prioby_net", "net_wait", "nanoseconds")
 	in := newAgg("prioby_in", "request_time", "nanoseconds")
 	in.count = "requests"
-	return &traceReporter{net: net, slow: newSlowest(slow, net), j: newJoiner(), fr: newFrameStats(), waits: map[string]*waitProbe{}, in: in, inj: newJoiner(), routes: newRoutes()}
+	return &traceReporter{net: net, slow: newSlowest(slow, net), j: newJoiner(), fr: newFrameStats(), waits: map[string]*waitProbe{}, in: in, inj: newJoiner(), routes: newRoutes(), touch: newToucher()}
 }
 
 // httpWriters send the requests of Go's net/http client from goroutines of their own (HTTP/1.1, HTTP/2).
@@ -91,6 +93,7 @@ func (r *traceReporter) onDur(id uint64, e netEvent, sweep bool) {
 	case first && id&noStackBit != 0:
 		r.unwoundNot(e)
 	case first:
+		procs.warm(e.pid) // its stack may never come, and settle asks for its name when it is gone
 		e.s = idShift(id)
 		if h, ok := r.j.addDur(id, e, time.Now()); ok {
 			r.round(h)
@@ -173,16 +176,29 @@ func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMe
 	} else if len(m.ContextValues) == 0 {
 		return nil
 	}
-	k := procs.of(uint32(m.PID))
+	k := procs.runs(uint32(m.PID), m.ExecutablePath)
 	if k.Comm == "" { // it has exited: the tracer read its container before
 		k.Comm, k.Container = m.Comm.String(), m.ContainerID.String()
 	}
-	fs := []frame(t.Frames)
+	fs := slices.DeleteFunc([]frame(t.Frames), func(f frame) bool { // why the unwinder stopped
+		v := f.Value()
+		if outOfReach(&v) {
+			r.touch.ask(uint32(m.PID))
+		}
+		return v.Type.IsError()
+	})
+	if len(fs) == 0 {
+		fs = notUnwound
+	}
 	syms.see(m.PID, fs)
 	r.fr.count(m.PID, fs)
 	switch ty {
 	case "samples":
-		cpu.add(k, fs, 1)
+		if strings.HasPrefix(m.Comm.String(), runcComm) { // it starts the container, or a health check or docker exec in it: not the app's code
+			cpu.add(k, runcFrames, 1)
+		} else {
+			cpu.addW(k, fs, 1, 1, 1) // each takes a like share of the samples without a stack (addUnread)
+		}
 	case "net_wait":
 		r.traces.Add(1)
 		id := m.ContextValues[0]
@@ -209,13 +225,13 @@ func (r *traceReporter) ReportTraceEvent(t *libpf.Trace, m *samples.TraceEventMe
 				return nil
 			}
 			v, e, op := w.value(m.ContextValues[0])
-			k.Op = op
+			k.Op, k.Len = op, lenOf(v)
 			cNs, cN := ppsClaim(v, e)
-			if op == "futex" && goIdle(fs) { // not contention, and nearly all of a Go app's futex time (docs/numbers.md)
+			if op == "futex" && (goIdle(fs) || unread(fs) && goProgram(uint32(m.PID))) { // not contention, and nearly all of a Go app's futex time (docs/numbers.md)
 				w.idleN.Add(1)
 				w.idleNs.Add(v)
-				w.learnGo(uint32(m.PID)) // its next ones are summed in the kernel, never unwound
-				fs = dropFrames          // takes its share of the futex waits not unwound, then is left out
+				w.learnGo(uint32(m.PID), m.ExecutablePath.String()) // its next ones are summed in the kernel, never unwound
+				fs = dropFrames                                     // takes its share of the futex waits not unwound, then is left out
 			}
 			w.agg.addW(k, fs, int64(v), cNs, cN)
 		}
@@ -271,10 +287,6 @@ func cgroupMemoryMax(root, own string, pid int) (limit int64) {
 	return limit
 }
 
-type noExec struct{}
-
-func (noExec) ReportExecutable(*reporter.ExecutableMetadata) {}
-
 // version is set at build time: -ldflags "-X main.version=v0.1.0".
 var version = "dev"
 
@@ -310,6 +322,11 @@ func defaultNode() string {
 	return h
 }
 
+// intervals: the stacks are read together with the other rings.
+type intervals struct{ *times.Times }
+
+func (intervals) TracePollInterval() time.Duration { return nextRead() }
+
 // newTracer loads the profiler's tracer, with r as its reporter.
 func newTracer(ctx context.Context, r *traceReporter, hz int) (*tracer.Tracer, error) {
 	times.StartRealtimeSync(ctx, 3*time.Minute)
@@ -317,17 +334,18 @@ func newTracer(ctx context.Context, r *traceReporter, hz int) (*tracer.Tracer, e
 	interp.CUDA.Disabled = true
 	// Our probes fire inside a C method (IO#fsync, PG::Connection#exec): native resume would drop every Ruby frame (NOTES.md, Ruby track).
 	interp.Ruby.SkipNativeResume = true
+	processmanager.OpenProgram = openProgram
 	pidns := tracer.PIDNamespaceTranslationModeNone
 	if pidNS() != 0 {
 		pidns = tracer.PIDNamespaceTranslationModeAuto // the same as parca-agent --pid-namespace-translation-mode=auto
 	}
 	trc, err := tracer.NewTracer(ctx, &tracer.Config{
-		ExecutableReporter:          noExec{},
+		ExecutableReporter:          syms,
 		TraceReporter:               r,
 		InterpretersConfig:          interp,
-		Intervals:                   times.New(5*time.Second, 5*time.Second, time.Minute),
-		SamplesPerSecond:            hz, // also sizes the stack ring (8 lost most -lock stacks)
-		FilterErrorFrames:           true,
+		Intervals:                   intervals{times.New(5*time.Second, 5*time.Second, time.Minute)},
+		SamplesPerSecond:            hz,    // also sizes the stack ring (8 lost most -lock stacks)
+		FilterErrorFrames:           false, // true also drops a CPU sample with no other frame: code that Bun, Deno or PyPy compiled while running
 		FilterIdleFrames:            true,
 		KernelVersionCheck:          true,
 		TraceBufferSizeMultiplier:   1,
@@ -374,6 +392,7 @@ func run() int {
 		logf("%v", err)
 		return 2
 	}
+	*server = strings.TrimRight(*server, "/") // Parca redirects //api/..., and no redirect is followed (writer.go)
 	hz, auto, err := cpuFlag(*cpuRate)
 	if err != nil {
 		logf("%v", err)
@@ -407,7 +426,7 @@ func run() int {
 	}
 
 	none := !*doFsync && !*doNet && !*doLock && !*doFileio && !*doRunq && !*doOffCPU && !*doChan && !*doGC && !*doIn && hz == 0 && !*doRubyCPU && len(calls) == 0
-	if none && *doCheck { // what the installs turn on
+	if *doCheck { // what every install turns on
 		*doNet, *doFsync = true, true
 	}
 	h := readHost()
@@ -488,7 +507,7 @@ func run() int {
 	warn = m.warn
 
 	setMemoryLimit()
-	trc, err := newTracer(ctx, r, max(hz, cpuHz))
+	trc, err := newTracer(ctx, r, cmp.Or(hz, cpuHz))
 	if err != nil {
 		logf("load tracer: %v", err)
 		if strings.Contains(err.Error(), "system analysis request was not handled") {
@@ -500,6 +519,21 @@ func run() int {
 	if err := trc.AttachSchedMonitor(); err != nil {
 		logf("sched monitor: %v", err)
 		return 1
+	}
+	var early atomic.Pointer[grpcProbe] // gp, once it is there
+	started := make(chan []string, 16)  // programs to probe now, not at the next scan (below)
+	if err := readStarts(ctx, func(pid libpf.PID, first bool) {
+		if g := early.Load(); g != nil && first {
+			g.started(uint32(pid))
+		}
+		go trc.ForceProcessPID(pid) // it waits while the profiler is busy with others
+	}, func(pids []string) {
+		select {
+		case started <- pids:
+		default: // the next scan finds them
+		}
+	}); err != nil {
+		logf("programs that run for less than a second will miss calls and CPU samples: %v", err)
 	}
 
 	// An optional part that cannot load is logged, skipped and shown in /status as a warning: the others keep running.
@@ -569,6 +603,7 @@ func run() int {
 	}
 	if hz > 0 || *doRubyCPU {
 		r.cpu = newCPUSampler(hz, auto, *doRubyCPU, func() error { // the perf events close with the tracer (trc.Close)
+			trc.BeforeSample = r.cpu.countUnread(ctx, trc.GetEbpfMaps()["pid_page_to_mapping_info"])
 			if err := trc.AttachTracer(nil); err != nil {
 				return err
 			}
@@ -601,6 +636,7 @@ func run() int {
 	if len(kinds) > 0 && can(partGo) {
 		if gp, err = newGrpcProbe(goFuncsOf(kinds...), func(k seriesKey, fs []frame, dur uint64, e uint) {
 			claimNs, claimN := ppsClaim(dur, e)
+			k.Len = lenOf(dur)
 			if !gw.add(k, fs, dur, claimNs, claimN) {
 				r.netCall(k, fs, dur, time.Now().UnixNano()-int64(dur), claimNs, claimN) // sent when the call returns
 			}
@@ -609,6 +645,7 @@ func run() int {
 			gp = nil
 		} else {
 			defer gp.Close()
+			early.Store(gp)
 			gp.scan() // the first scan before tracing; later ones on their own goroutine (below)
 			r.gp = gp // before the trace loop below, which completes the rounds
 		}
@@ -633,7 +670,7 @@ func run() int {
 		m.serve(*metricsAddr)
 	}
 
-	// buffered: the tracer drains its ring into this channel every 250 ms; a slow HandleTrace (a new process
+	// buffered: the tracer drains its ring into this channel every 50 ms; a slow HandleTrace (a new process
 	// to read) then does not leave the ring full
 	traceCh := make(chan *libpf.EbpfTrace, 1024)
 	if err := trc.StartMapMonitors(ctx, traceCh); err != nil {
@@ -641,10 +678,13 @@ func run() int {
 		return 1
 	}
 
+	go r.touch.run(ctx, trc.GetInterpretersForPID)
+
 	// shortcut: 30 windows (5 min at -flush 10s) kept in memory while Parca is down; make it a flag if users need longer.
 	snd := &sender{server: *server, token: token, max: 30, m: m}
 	last, lastStats := time.Now(), time.Now()
 	var idleLogged [2]uint64 // idle futex waits (count, ns) at the last log line: the counters stay totals for /metrics
+	var held []series        // of new containers that have no name yet (addLabels)
 	flush := func(ctx context.Context, final bool) {
 		now := time.Now() // not the ticker's: after a slow write its tick is old, and the window would say less time than it has
 		if r.np != nil {
@@ -670,11 +710,11 @@ func run() int {
 			ss = append(ss, cc.flush(last, now.Sub(last))...)
 		}
 		procs.forget() // after the flush: the processes that exited in this window kept their labels
-		addLabels(ctx, ss, *node, mc)
+		ss, held = addLabels(ctx, append(held, ss...), *node, mc, final)
 		noNames.tell(ctx, mc)
 		m.tally(ss, now)
 		snd.send(ctx, ss)
-		logf("flushed %d series; traces=%d unjoined=%d in_unjoined=%d", len(ss), r.traces.Load(), r.j.unjoined(), r.inj.unjoined())
+		logf("%s; traces=%d unjoined=%d in_unjoined=%d", snd.outcome(len(ss)), r.traces.Load(), r.j.unjoined(), r.inj.unjoined())
 		last = now
 		if now.Sub(lastStats) >= time.Minute {
 			logf("frames (type=total/unnamed; native ones are named at the flush): %s", r.fr.summary())
@@ -696,19 +736,26 @@ func run() int {
 		defer close(flushed)
 		t := time.NewTicker(*every)
 		defer t.Stop()
+		// SIGTERM: the last flush begins writes in the 5 s after it, and every write has 8 s from then, also one that the flush
+		// before it began: given up sooner, Parca may store it all the same, and the last flush would send it again. Docker
+		// kills after 10 s, or as the installs say (15 s), and probes that let go can take up to 3 s more.
+		late, cancel := outlive(ctx, 5*time.Second)
+		defer cancel()
+		end, giveUp := outlive(ctx, 8*time.Second)
+		defer giveUp()
+		snd.end = end
 		for {
 			select {
 			case <-ctx.Done():
-				// SIGTERM: write the current window and the pending ones, within 5 s (Docker kills after 10 s).
-				fctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				flush(fctx, true)
-				cancel()
+				flush(late, true)
 				if n, _ := snd.windows(); n > 0 {
 					logf("stopping: %d windows that Parca has not taken are lost", n)
 				}
 				return
 			case <-t.C:
-				flush(ctx, false)
+				if ctx.Err() == nil { // both can be ready: then the last flush is next
+					flush(ctx, false)
+				}
 			}
 		}
 	}()
@@ -720,7 +767,7 @@ func run() int {
 	}()
 	if r.cpu != nil {
 		go func() {
-			for range time.Tick(time.Minute) {
+			for range time.Tick(10 * time.Second) { // it reads 5 µs per process of the host
 				if err := r.cpu.check(agentRuns()); err != nil {
 					logf("-cpu: %v", err)
 				}
@@ -731,19 +778,21 @@ func run() int {
 	// executables started since the last scan: reading a large one takes seconds, so not in flush, which
 	// would write late
 	go func() {
-		t := time.NewTicker(*every)
+		t := time.NewTicker(min(*every, 10*time.Second))
 		defer t.Stop()
 		for {
+			var pids []string // all
 			select {
 			case <-ctx.Done():
 				return
+			case pids = <-started:
 			case <-t.C:
-				if cc != nil {
-					cc.scan()
-				}
-				if gp != nil {
-					gp.scan()
-				}
+			}
+			if cc != nil {
+				cc.scan(pids...)
+			}
+			if gp != nil {
+				gp.scan(pids...)
 			}
 		}
 	}()
@@ -765,7 +814,7 @@ func run() int {
 			<-flushed
 			return 1
 		case <-ctx.Done():
-			<-flushed // the last window is written (or 5 s passed)
+			<-flushed // the last window is written (or 8 s passed)
 			return 0
 		}
 	}

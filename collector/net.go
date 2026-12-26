@@ -67,6 +67,7 @@ func newNetProbe(server string, onDur func(id uint64, e netEvent, sweep bool), o
 		}
 		cl := []io.Closer{&o.netMaps, o.Listen, o.Send, o.RecvPiece, o.State, o.Connect, o.UDPSend, o.UDPReceive, o.UDPClose}
 		ringLost.add(o.Lost)
+		skipped.add(o.Listen, o.Send, o.RecvPiece, o.State, o.Connect, o.UDPSend, o.UDPReceive, o.UDPClose)
 		go func() { // the server's addresses can change (a container restarted): again every minute, until unloaded
 			for putDests(o.Parca, server) == nil {
 				time.Sleep(time.Minute)
@@ -100,8 +101,10 @@ func newNetProbe(server string, onDur func(id uint64, e netEvent, sweep bool), o
 		}
 		p.maps = o.netMaps
 		if unixRounds {
-			if err := p.attachUnix(); err != nil {
+			if ul, err := p.attachUnix(); err != nil {
 				p.off("calls on Unix sockets are not timed", err)
+			} else {
+				cl = append(cl, ul...)
 			}
 		}
 		rd, err := ringbuf.NewReader(o.Events)
@@ -109,7 +112,7 @@ func newNetProbe(server string, onDur func(id uint64, e netEvent, sweep bool), o
 			return cl, err
 		}
 		cl = append(cl, rd)
-		go readRing(rd, 50*time.Millisecond, "net ringbuf", func(b []byte) {
+		go readRing(rd, "net ringbuf", func(b []byte) {
 			if len(b) < 48 { // struct event: id u64, dur u64, pid u32, dport u16, kind u16, wid u64, start u64, fp u32
 				return
 			}
@@ -157,7 +160,7 @@ func (p *netProbe) followHandoffs(comm string) {
 	})
 }
 
-func (p *netProbe) attachUnix() error {
+func (p *netProbe) attachUnix() ([]io.Closer, error) {
 	var o struct {
 		Send     *ebpf.Program `ebpf:"unix_send_enter"`
 		Recv     *ebpf.Program `ebpf:"unix_recv_enter"`
@@ -165,8 +168,9 @@ func (p *netProbe) attachUnix() error {
 		Close    *ebpf.Program `ebpf:"unix_close_enter"`
 	}
 	if err := p.load(&o); err != nil {
-		return err
+		return nil, err
 	}
+	skipped.add(o.Send, o.Recv, o.RecvExit, o.Close)
 	cl := []io.Closer{o.Send, o.Recv, o.RecvExit, o.Close}
 	for _, h := range []struct {
 		sym string
@@ -178,13 +182,12 @@ func (p *netProbe) attachUnix() error {
 			for _, c := range slices.Backward(cl) {
 				c.Close()
 			}
-			return fmt.Errorf("attach %s: %w", h.sym, err)
+			return nil, fmt.Errorf("attach %s: %w", h.sym, err)
 		}
 		cl = append(cl, l)
 	}
-	p.closers = append(p.closers, cl...)
 	logf("net: Unix stream sockets timed (proto=unix)")
-	return nil
+	return cl, nil
 }
 
 func kprobe(sym string, prg *ebpf.Program) (link.Link, error) { return link.Kprobe(sym, prg, nil) }
@@ -237,7 +240,7 @@ type untimedConn struct {
 	Connections uint64 `json:"connections"`
 }
 
-var untimedWhy = map[uint16]string{1: "http2", 2: "opened-before", 3: "messages", 4: "one-way"} // net.bpf.c UNTIMED_
+var untimedWhy = map[uint16]string{1: "http2", 2: "opened-before", 3: "messages", 4: "one-way", 6: "overlap"} // net.bpf.c UNTIMED_
 
 // untimed lists them, most connections first; those of processes that have exited are dropped.
 func (p *netProbe) untimed() []untimedConn {

@@ -12,7 +12,7 @@ struct lkey {
 // namespace), by listen_enter for servers started later, and by accepted. The collector drops those that have closed.
 struct {
   __uint(type, BPF_MAP_TYPE_LRU_HASH);
-  __uint(max_entries, 16384);
+  __uint(max_entries, 8192); // more on large hosts: probes.go sizeMaps
   __type(key, struct lkey);
   __type(value, __u8);
 } listeners SEC(".maps");

@@ -1,16 +1,27 @@
 package main
 
 import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/ringbuf"
 	"github.com/google/pprof/profile"
 
 	"go.opentelemetry.io/ebpf-profiler/libpf"
+	"go.opentelemetry.io/ebpf-profiler/tracer"
 )
+
+//go:generate go tool bpf2go -target amd64,arm64 -cc clang cpu bpf/cpu.bpf.c -- -Ibpf -O2 -g
 
 // cpuHz is the default of -cpu, and the stock agent's own rate.
 const cpuHz = 19
@@ -20,8 +31,8 @@ func cpuFlag(v string) (hz int, auto bool, err error) {
 	if v == "auto" || v == "" { // empty: an unset variable in a compose file
 		return cpuHz, true, nil
 	}
-	if hz, err = strconv.Atoi(v); err != nil || hz < 0 || hz > 999 {
-		return 0, false, fmt.Errorf("-cpu %q: want auto, or samples per second from 0 (off) to 999", v)
+	if hz, err = strconv.Atoi(v); err != nil || hz < 0 || hz > 1000 {
+		return 0, false, fmt.Errorf("-cpu %q: want auto, or samples per second from 0 (off) to 1000", v)
 	}
 	return hz, false, nil
 }
@@ -40,8 +51,8 @@ type cpuSampler struct {
 
 func newCPUSampler(hz int, auto, ruby bool, attach func() error) *cpuSampler {
 	c := &cpuSampler{all: newAgg("parca_agent", "samples", "count"), hz: hz, auto: auto, attach: attach}
-	c.all.count = ""                                      // the value is the count
-	c.period = int64(time.Second) / int64(max(hz, cpuHz)) // the tracer's own rate (main.go)
+	c.all.count = ""                                         // the value is the count
+	c.period = int64(tracer.SamplePeriod(cmp.Or(hz, cpuHz))) // the tracer's own rate (main.go)
 	if ruby {
 		c.ruby = newAgg("prioby_cpu", "samples", "count")
 	}
@@ -66,6 +77,67 @@ func (c *cpuSampler) check(agent bool) error {
 	err := c.attach()
 	c.attach = nil
 	return err
+}
+
+// unreadSample mirrors struct unread in bpf/cpu.bpf.c.
+type unreadSample struct {
+	PID, Parent uint32
+	Comm        [16]byte
+}
+
+// countUnread is for the tracer's BeforeSample: it puts a program before the tracer's own, which drops the samples of a process that
+// it has not read yet, and counts those. known: the tracer's map of the processes that it has read.
+func (c *cpuSampler) countUnread(ctx context.Context, known *ebpf.Map) func(own *ebpf.Program) *ebpf.Program {
+	return func(own *ebpf.Program) *ebpf.Program {
+		o, rd, err := loadUnread(own, known)
+		if err != nil {
+			logf("the CPU time of processes that live for less than about 50 ms is not counted: %v", err)
+			return own
+		}
+		context.AfterFunc(ctx, func() { _, _ = rd.Close(), o.Close() })
+		go func() { // it waits for each one: the process may end within a millisecond
+			var rec ringbuf.Record
+			for rd.ReadInto(&rec) == nil {
+				var e unreadSample
+				if _, err := binary.Decode(rec.RawSample, binary.NativeEndian, &e); err == nil {
+					c.addUnread(e.PID, e.Parent, string(bytes.TrimRight(e.Comm[:], "\x00")))
+				}
+			}
+		}()
+		return o.Sample
+	}
+}
+
+func loadUnread(own *ebpf.Program, known *ebpf.Map) (*cpuObjects, *ringbuf.Reader, error) {
+	spec, err := loadCpu()
+	if err != nil {
+		return nil, nil, err
+	}
+	m := spec.Maps["pid_page_to_mapping_info"]
+	m.MaxEntries, m.Flags = known.MaxEntries(), known.Flags()
+	var o cpuObjects
+	if err := errors.Join(fit(spec), spec.LoadAndAssign(&o, &ebpf.CollectionOptions{MapReplacements: map[string]*ebpf.Map{"pid_page_to_mapping_info": known}})); err != nil {
+		return nil, nil, err
+	}
+	rd, err := ringbuf.NewReader(o.Unread)
+	if err := errors.Join(err, o.Own.Put(uint32(0), own)); err != nil {
+		_ = o.Close()
+		return nil, nil, err
+	}
+	return &o, rd, nil
+}
+
+// addUnread counts a sample without a stack: at the flush it goes to the stacks of the same process, or to [not unwound].
+func (c *cpuSampler) addUnread(pid, parent uint32, comm string) {
+	if c.agent.Load() {
+		return
+	}
+	procs.born(pid, parent, comm)
+	if strings.HasPrefix(comm, runcComm) { // the process becomes the app, whose stacks these are not
+		c.all.add(procs.of(pid), runcFrames, 1)
+		return
+	}
+	c.all.addRest(seriesKey{PID: int64(pid)}, 1, 1)
 }
 
 // state is who samples the CPU of this host: prioby, parca-agent or nobody (off).
@@ -114,11 +186,21 @@ func (c *cpuSampler) flush(start time.Time, dur time.Duration) []series {
 
 // agentRuns: a stock Parca agent runs on this host.
 func agentRuns() bool {
+	read := func(pid, file string) string {
+		b, _ := os.ReadFile("/proc/" + pid + "/" + file)
+		return string(b)
+	}
 	ps, _ := os.ReadDir("/proc") // not Glob: it also lists the directory of every process
 	for _, p := range ps {
-		if b, _ := os.ReadFile("/proc/" + p.Name() + "/comm"); string(b) == "parca-agent\n" {
+		if read(p.Name(), "comm") == "parca-agent\n" && maySample(read(p.Name(), "status"), read(p.Name(), "uid_map"), read("self", "uid_map")) {
 			return true
 		}
 	}
 	return false
+}
+
+// maySample: a process, by its files in /proc, has the right to sample every process, as an agent has. Any app can call itself
+// parca-agent. One whose user IDs are not this process's (own) is in a user namespace, and has its rights only in there.
+func maySample(status, uidMap, own string) bool {
+	return uidMap == own && (hasCap(status, capPerfmon) || hasCap(status, capSysAdmin))
 }

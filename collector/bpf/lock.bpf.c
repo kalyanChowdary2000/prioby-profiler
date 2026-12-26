@@ -43,7 +43,6 @@ struct {
 } handed SEC(".maps");
 
 // Go processes, learned by the collector from the stacks of idle Go runtime waits (waits.go goIdle).
-// shortcut: a reused pid of a static non-Go binary has its own waits dropped until the LRU evicts it.
 struct {
   __uint(type, BPF_MAP_TYPE_LRU_HASH);
   __uint(max_entries, 4096);
@@ -73,6 +72,15 @@ SEC("kprobe/futex_wait")
 int wait_enter(struct pt_regs *ctx)
 {
   wait_begin(ctx, &lk_start, 0, WAIT_ALONE);
+  return 0;
+}
+
+// A process that starts another program is no longer the Go one it was: secret loaders and the like exec the app they are for.
+SEC("tp_btf/sched_process_exec")
+int new_program(void *ctx)
+{
+  __u32 pid = cur_pid();
+  bpf_map_delete_elem(&go_pids, &pid);
   return 0;
 }
 

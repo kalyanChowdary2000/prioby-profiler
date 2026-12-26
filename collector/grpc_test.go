@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"debug/elf"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
+	"github.com/cilium/ebpf/link"
 )
 
 func TestListenPorts(t *testing.T) {
@@ -262,11 +264,13 @@ func TestReadAfterExec(t *testing.T) {
 		t.Fatal(e, err)
 	}
 	pid := uint32(os.Getpid())
-	wrapper := &goExe{tab: e.tab, funcs: []goFunc{{addr: 0x100, end: 0x200}}, names: map[uint64]frame{}}
+	id := fileID(strconv.Itoa(os.Getpid()))
+	wrapper := &goExe{tab: e.tab, funcs: []goFunc{{addr: 0x100, end: 0x200}}, names: map[uint64][]frame{}}
 	var got seriesKey
 	var stack []frame
 	g := &grpcProbe{
-		exes:   map[string]*goExe{fileID("self"): e},
+		links:  map[string]link.Link{id: nil},
+		exes:   map[string]*goExe{fileOf(id): e},
 		procs:  map[uint32]grpcProc{pid: {exe: wrapper, id: "the wrapper's", key: seriesKey{Comm: "vault-env", PID: int64(pid)}}},
 		onCall: func(k seriesKey, fs []frame, _ uint64, _ uint) { got, stack = k, fs },
 	}
@@ -289,6 +293,9 @@ func TestOpenExe(t *testing.T) {
 	}
 	self := strconv.Itoa(os.Getpid())
 	f, err := openExe(self, fileID(self))
+	if errors.Is(err, os.ErrNotExist) { // no lease on this disk: from now on it has another fileID
+		f, err = openExe(self, fileID(self))
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,21 +340,32 @@ func TestGoWaits(t *testing.T) {
 
 func TestGoEntry(t *testing.T) {
 	for _, c := range []struct {
-		m    elf.Machine
-		code []byte
-		want bool
+		m     elf.Machine
+		code  string
+		want  bool
+		after uint64 // afterStackCheck
 	}{
-		{elf.EM_AARCH64, []byte{0x90, 0x0b, 0x40, 0xf9, 0xf1, 0x43, 0x00, 0xd1}, true},                        // MOVD 16(R28), R16
-		{elf.EM_AARCH64, []byte{0x90, 0x0f, 0x40, 0xf9}, true},                                                // MOVD 24(R28), R16 (system stack)
-		{elf.EM_X86_64, []byte{0x49, 0x3b, 0x66, 0x18, 0x76, 0x20}, true},                                     // CMPQ SP, 0x18(R14)
-		{elf.EM_X86_64, []byte{0x4c, 0x8d, 0x64, 0x24, 0xf0, 0x4d, 0x3b, 0x66, 0x10}, true},                   // LEAQ -0x10(SP), R12; CMPQ R12, 0x10(R14)
-		{elf.EM_X86_64, []byte{0x4c, 0x8d, 0xa4, 0x24, 0xa8, 0xfe, 0xff, 0xff, 0x4d, 0x3b, 0x66, 0x10}, true}, // LEAQ -0x158(SP), R12; ...
-		{elf.EM_X86_64, []byte{0x49, 0x3b, 0x66, 0x10, 0x76, 0x20}, true},                                     // CMPQ SP, 0x10(R14)
-		{elf.EM_X86_64, []byte{0x66, 0x10, 0x90, 0xc3}, false},                                                // 0x120 bytes off: something else
-		{elf.EM_AARCH64, []byte{0xfd, 0x7b, 0xbf, 0xa9}, false},
+		{elf.EM_AARCH64, "900b40f9 f14300d1", true, 0},                                      // MOVD 16(R28), R16; not whole
+		{elf.EM_AARCH64, "900f40f9", true, 0},                                               // MOVD 24(R28), R16 (system stack)
+		{elf.EM_AARCH64, "900b40f9 ff6330eb e90a0054 fe0f1af8", true, 12},                   // ...; CMP R16, RSP; BLS
+		{elf.EM_AARCH64, "900b40f9 1be082d2 f1633beb 23060054 3f0210eb e9050054", true, 24}, // much local data: ...; SUBS R27, RSP, R17; BCC; CMP R16, R17; BLS
+		{elf.EM_X86_64, "493b6618 7620", true, 6},                                           // CMPQ SP, 0x18(R14); JLS
+		{elf.EM_X86_64, "493b6610 7620", true, 6},                                           // CMPQ SP, 0x10(R14); JLS
+		{elf.EM_X86_64, "493b6610 0f8646010000 55", true, 10},                               // the long JLS
+		{elf.EM_X86_64, "4c8d6424f0 4d3b6610", true, 0},                                     // LEAQ -0x10(SP), R12; CMPQ R12, 0x10(R14); not whole
+		{elf.EM_X86_64, "4c8d6424e0 4d3b6610 0f8647060000 55", true, 15},                    // ...; JLS
+		{elf.EM_X86_64, "4c8da424a8feffff 4d3b6610 7620", true, 14},                         // LEAQ -0x158(SP), R12; ...
+		{elf.EM_X86_64, "4989e4 4981ecf8160000 0f8285000000 4d3b6610 767f 55", false, 22},   // much local data: MOVQ SP, R12; SUBQ $0x16f8, R12; JCS; ...
+		{elf.EM_X86_64, "661090c3", false, 0},                                               // 0x120 bytes off: something else
+		{elf.EM_X86_64, "4156 4989fe 4d3b6610 7620", true, 0},                               // C code, which goEntry is not asked about: PUSHQ R14; MOVQ DI, R14; ...
+		{elf.EM_AARCH64, "fd7bbfa9", false, 0},
 	} {
-		if got := goEntry(c.m, c.code); got != c.want {
-			t.Errorf("goEntry(%v, % x) = %v, want %v", c.m, c.code, got, c.want)
+		code, err := hex.DecodeString(strings.ReplaceAll(c.code, " ", ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, after := goEntry(c.m, code), afterStackCheck(c.m, code); got != c.want || after != c.after {
+			t.Errorf("%v %s: a stack check: %v, its end at %d; want %v, %d", c.m, c.code, got, after, c.want, c.after)
 		}
 	}
 }
@@ -395,10 +413,10 @@ func TestParcaDests(t *testing.T) {
 	}
 }
 
-// Without a tail call the kernel may give a uprobe program one stack for all threads of a CPU (bpf/ownstack.h).
+// Without a tail call the kernel may give a uprobe program that uses 64 bytes of stack one for all threads of a CPU (bpf/ownstack.h).
 func TestUprobesKeepTheirStack(t *testing.T) {
 	n := 0
-	for _, load := range []func() (*ebpf.CollectionSpec, error){loadCalls, loadGrpc, loadNet, loadIn, loadFsync, loadLock, loadFileio, loadRunq, loadOffcpu} {
+	for _, load := range []func() (*ebpf.CollectionSpec, error){loadCalls, loadGrpc, loadNet, loadIn, loadFsync, loadLock, loadFileio, loadRunq, loadOffcpu, loadTouch} {
 		spec, err := load()
 		if err != nil {
 			t.Fatal(err)
@@ -408,12 +426,16 @@ func TestUprobesKeepTheirStack(t *testing.T) {
 				continue
 			}
 			n++
-			if !slices.ContainsFunc(p.Instructions, func(i asm.Instruction) bool { return i.IsBuiltinCall() && i.Constant == int64(asm.FnTailCall) }) {
+			tail := slices.ContainsFunc(p.Instructions, func(i asm.Instruction) bool { return i.IsBuiltinCall() && i.Constant == int64(asm.FnTailCall) })
+			deep := slices.ContainsFunc(p.Instructions, func(i asm.Instruction) bool {
+				return (i.Dst == asm.R10 || i.Src == asm.R10) && i.Offset <= -64 || i.OpCode.ALUOp() == asm.Add && i.Constant <= -64
+			})
+			if !tail && (deep || name != "touch") {
 				t.Errorf("%s (%s) has no OWN_STACK", name, p.SectionName)
 			}
 		}
 	}
-	if n != 2 {
-		t.Errorf("%d uprobe programs, want go_call and call_enter", n)
+	if n != 3 {
+		t.Errorf("%d uprobe programs, want go_call, call_enter and touch", n)
 	}
 }
