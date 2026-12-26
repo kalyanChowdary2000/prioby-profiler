@@ -166,7 +166,7 @@ A network wait is charged to the stack that sent the request: the function at th
 <a id="what-it-costs-your-app-next-to-stock-parca"></a>
 What Prioby costs a host and the apps on it, measured on 2026-12-26 with four apps under load at the same time, each held to 0.75 CPU:
 
-| | No profiler | This version | v1.3.0 | v1.2.1 with its Parca agent |
+| | No profiler | v1.3.1 | v1.3.0 | v1.2.1 with its Parca agent |
 |---|---|---|---|---|
 | Go app, requests a second | 259 | 257 (−0.6%) | 255 (−1.4%) | 251 (−2.9%) |
 | Node.js app | 170 | 169 (−0.7%) | 170 (−0.2%) | 168 (−1.5%) |
@@ -182,7 +182,23 @@ The memory in this table is that of the processes alone. With its tables in the 
 
 The median request took 30.6, 37.4, 36.6 and 70.7 ms without a profiler (Go, Node.js, Python, Java), and 30.6, 38.1, 36.5 and 70.9 ms with Prioby. Without a profiler the same app served 1 to 5% more or fewer requests from one round to the next, so a change of 1% is no result.
 
-**With idle apps** the collector took 1.5% of one core, and v1.3.0 2.3%. Between its writes to Parca, which come every 10 seconds, it was about 0.7%, and v1.3.0 1.2%.
+**v1.4.0 costs no more.** It was measured next to v1.3.1 later on the same day, in three rounds of the same test:
+
+| | No profiler | v1.4.0 | v1.3.1 |
+|---|---|---|---|
+| Go app, requests a second | 271 | 267 (−1.3%) | 270 (−0.5%) |
+| Node.js app | 204 | 202 (−0.9%) | 200 (−1.6%) |
+| Python app | 232 | 231 (−0.5%) | 230 (−0.9%) |
+| Java app | 119 | 119 (−0.2%) | 119 (0.0%) |
+| Collector | | 1.3% of one core, 63 MiB | 1.6%, 67 MiB |
+| Inside the kernel | | 1.0% of one core | 1.0% |
+| **In all, without the Parca server** | | **2.3% of one core, 63 MiB** | **2.6%, 67 MiB** |
+
+v1.3.1 took 3.5% in the first table and 2.6% here, on the same virtual machine: compare the columns of one table, not two tables. In a virtual machine that has nested virtualization on, reading the clock takes longer, and Prioby costs more: there the kernel part was 4.9% of one core for both versions, the collector 2.5% (v1.3.1: 3.3%), and the apps served 1 to 2% fewer requests (v1.3.1: 1 to 3%).
+
+**With a Bun app,** whose functions v1.4.0 names from outside, in five rounds with that app alone: 233 requests a second without a profiler, 234 with v1.4.0, 232 with v1.3.1. The collector took 1.2% of one core (v1.3.1: 1.5%), the kernel part 0.3% (0.2%). A Bun app that does little else than wait for the network feels it more: at 1,570 requests a second, each with about 7 network calls, a request took 158 µs of CPU time instead of 145, and 161 with v1.3.1.
+
+**With idle apps** the collector of v1.3.1 took 1.5% of one core, and v1.3.0 2.3%. Between its writes to Parca, which come every 10 seconds, it was about 0.7%, and v1.3.0 1.2%.
 
 These are the defaults: CPU samples, network calls and `fsync`. With six optional probes on at once (`-lock`, `-fileio`, `-runq`, `-in`, `-chan`, `-gc`; not `-off-cpu`, `-unix` and `-calls`), in two more rounds, the apps served 0 to 3% fewer requests (Java 0%, Go 1%, Python 2%, Node.js 3%) and Prioby used 11% of one core. So turn one on to look for a problem, then off again.
 

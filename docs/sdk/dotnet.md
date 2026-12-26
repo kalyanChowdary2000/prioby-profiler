@@ -39,14 +39,14 @@ ENV DOTNET_STARTUP_HOOKS=/opt/prioby/Prioby.dll \
 **3. Start the app and look for this line** in its log:
 
 ```
-prioby: sdk 1.3.1 on, sending to http://parca:7070; hooks: count Priced Repo.Save (the collector names .NET waits); memory: on
+prioby: sdk 1.4.0 on, sending to http://parca:7070; hooks: count Priced Repo.Save (the collector names .NET waits); memory: on
 ```
 
 The data is on the Prioby page about 15 seconds later, on the app's own page. `#/sdk` at the end of the page's address lists all apps with an SDK.
 
 Keep `DOTNET_STARTUP_HOOKS` in the Dockerfile, beside the `COPY`. .NET itself ends every app whose `DOTNET_STARTUP_HOOKS` names a file that is not there (`Startup hook assembly '/opt/prioby/Prioby.dll' failed to load`), so it must not be in deployment settings that other images share. It must be a full path. To switch the SDK off, remove `PRIOBY_SDK_ENABLED`: the hook then does nothing. If another tool uses the variable too, write both: `DOTNET_STARTUP_HOOKS=/other/Tool.dll:/opt/prioby/Prioby.dll`.
 
-From NuGet, once it is published there: `dotnet add package Prioby --version 1.3.1` puts the same folder into the app's build output as `prioby/`, so the variable is `DOTNET_STARTUP_HOOKS=/app/prioby/Prioby.dll` for an app in `/app`. The package adds no dependency to the app.
+From NuGet, once it is published there: `dotnet add package Prioby --version 1.4.0` puts the same folder into the app's build output as `prioby/`, so the variable is `DOTNET_STARTUP_HOOKS=/app/prioby/Prioby.dll` for an app in `/app`. The package adds no dependency to the app.
 
 ### If the log says something else
 

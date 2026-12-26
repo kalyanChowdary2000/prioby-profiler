@@ -70,7 +70,7 @@ What you get:
 
 ## What you need
 
-A Linux server with Docker is enough for a first try. Everything is public: the code on GitHub, the images on ghcr.io and the install files on the v1.3.1 release.
+A Linux server with Docker is enough for a first try. Everything is public: the code on GitHub, the images on ghcr.io and the install files on the v1.4.0 release.
 
 | Item | What is needed |
 | --- | --- |
@@ -79,7 +79,7 @@ A Linux server with Docker is enough for a first try. Everything is public: the 
 | Parca | The open-source server that stores the profiles. The Compose file starts one for you, or Prioby sends to one you already run (tested: v0.30.1) |
 | Privileges | Seven Linux capabilities (BPF, PERFMON, SYS_PTRACE, SYS_RESOURCE, SYSLOG, CHECKPOINT_RESTORE, DAC_READ_SEARCH), a view of all processes on the host, and no AppArmor profile. No `--privileged` |
 | Network | The collector reaches the Parca server on port 7070. The Prioby page listens on port 7171 |
-| Resources per host | About 4% of one CPU core and 130 MiB of memory (74 MiB for the process, the rest for its tables in the kernel), measured with four busy apps on a host with 6 CPUs; more CPUs take more of both. v1.3.0, which costs the same, took 9% of a core when the computer had other work too. The Parca server beside it: 1 to 2% of a core; leave it a few GiB of memory ([why](docs/install.md#parcas-memory-and-retention)) |
+| Resources per host | About 4% of one CPU core and 130 MiB of memory (74 MiB for the process, the rest for its tables in the kernel), measured with four busy apps on a host with 6 CPUs; more CPUs take more of both. That was v1.3.1; next to it v1.4.0 took no more (2.3% of a core, v1.3.1 2.6%). v1.3.0, which costs the same, took 9% of a core when the computer had other work too. The Parca server beside it: 1 to 2% of a core; leave it a few GiB of memory ([why](docs/install.md#parcas-memory-and-retention)) |
 
 To check a host before you start, run `prioby -check` (the command is under Option 1): it prints one line per requirement (`ok`, `warn` or `FAIL`).
 
@@ -93,7 +93,7 @@ This starts the Prioby collector, the Prioby page and a Parca server on the same
 
 ```sh
 mkdir prioby && cd prioby
-curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.1/compose.yml
+curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.0/compose.yml
 echo COMPOSE_PROFILES=parca > .env
 docker compose up -d
 ```
@@ -116,7 +116,7 @@ On every other server, use the same file with the address of that Parca:
 
 ```sh
 mkdir prioby && cd prioby
-curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.1/compose.yml
+curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.0/compose.yml
 echo PARCA=10.0.0.5:7070 > .env
 docker compose up -d
 ```
@@ -133,13 +133,13 @@ Install the Parca server as Parca documents it, then Prioby from the release fil
 
 ```sh
 kubectl apply -f https://github.com/parca-dev/parca/releases/download/v0.30.1/kubernetes-manifest.yaml
-R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.1
+R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.0
 kubectl apply -f $R/prioby.yaml -f $R/ui.yaml
 kubectl -n parca rollout status deploy/prioby-ui
 kubectl -n parca port-forward svc/prioby-ui 7171
 ```
 
-The last command keeps running: open **http://localhost:7171**. If the first command says `namespaces "parca" not found`, run it again. With Helm, `helm install prioby $R/prioby-1.3.1.tgz -n parca` replaces the two `prioby.yaml` and `ui.yaml` files. Kubernetes has been tested in small clusters, [not yet in a managed one](docs/kubernetes.md#status): please tell us how it goes.
+The last command keeps running: open **http://localhost:7171**. If the first command says `namespaces "parca" not found`, run it again. With Helm, `helm install prioby $R/prioby-1.4.0.tgz -n parca` replaces the two `prioby.yaml` and `ui.yaml` files. Kubernetes has been tested in small clusters, [not yet in a managed one](docs/kubernetes.md#status): please tell us how it goes.
 
 ### Option 5: no Docker (systemd)
 
@@ -147,7 +147,7 @@ A single static binary per host, sending to your Parca server:
 
 ```sh
 A=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-for f in prioby-linux-$A prioby.service SHA256SUMS; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.1/$f; done
+for f in prioby-linux-$A prioby.service SHA256SUMS; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.0/$f; done
 sha256sum --ignore-missing -c SHA256SUMS
 sudo install -m 0755 prioby-linux-$A /usr/local/bin/prioby
 sudo install -m 0644 prioby.service /etc/systemd/system/prioby.service
@@ -216,7 +216,7 @@ PRIOBY_SERVICE=checkout
 PRIOBY_VERSION=1.4.2
 ```
 
-The app must be able to reach `PRIOBY_SERVER`: with the Parca of Option 1, an app in a container joins the Docker network `prioby_default` and uses `http://parca:7070` ([which address](docs/sdk/README.md#reaching-the-parca-server)). `PRIOBY_SERVICE` is your name for the app, `PRIOBY_VERSION` its build, to compare before and after. At start the app prints one line, for example `prioby: sdk 1.3.1 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on`. No line means it did not load. If anything fails, the SDK switches itself off and the app runs on unchanged.
+The app must be able to reach `PRIOBY_SERVER`: with the Parca of Option 1, an app in a container joins the Docker network `prioby_default` and uses `http://parca:7070` ([which address](docs/sdk/README.md#reaching-the-parca-server)). `PRIOBY_SERVICE` is your name for the app, `PRIOBY_VERSION` its build, to compare before and after. At start the app prints one line, for example `prioby: sdk 1.4.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on`. No line means it did not load. If anything fails, the SDK switches itself off and the app runs on unchanged.
 
 A timed call costs the app about 0.1 to 3 µs of CPU, depending on the language. Memory costs more in Python, Ruby and .NET, so it is off there unless `PRIOBY_MEMORY=1`. Steps, settings and measured cost per language: [SDK guide](docs/sdk/README.md).
 
@@ -240,7 +240,7 @@ It exits 0 when nothing got slower, 1 when a function did, and 2 when it could n
 
 ## Cost, safety and privacy
 
-**Cost.** On a host with 6 CPUs and four busy apps, Prioby used about 3.5% of one CPU core in all: 2.3% in the collector and 1.2% in the kernel. The apps, each held to 0.75 CPU, served at most 1% fewer requests, less than they vary by themselves. On the same computer with other work beside it, the same test took 9% of one core with v1.3.0, which costs the same, and the apps served 0 to 5% fewer requests. The last version that needed a Parca agent (v1.2.1) used 20% and 52%. How it was measured, and what to expect on your host: [overhead](docs/numbers.md#overhead). The collector times every wait in the kernel but reads the stack of only a few of them, about 2 a second on each CPU for each kind, so a busier app does not make it much more expensive. The probes that cost more (locks, file reads and writes, CPU queue) are off by default; with six of them on, Prioby used 11% of one core and the apps served 0 to 3% fewer requests (v1.3.0 with other work on the computer: 31%, and 6 to 20% fewer).
+**Cost.** On a host with 6 CPUs and four busy apps, v1.4.0 used about 2.3% of one CPU core in all: 1.3% in the collector and 1.0% in the kernel. v1.3.1 took 2.6% next to it, and 3.5% in a test earlier that day. The apps, each held to 0.75 CPU, served at most 1.3% fewer requests, no more than they vary by themselves. On the same computer with other work beside it, the same test took 9% of one core with v1.3.0, which costs the same, and the apps served 0 to 5% fewer requests. The last version that needed a Parca agent (v1.2.1) used 20% and 52%. How it was measured, and what to expect on your host: [overhead](docs/numbers.md#overhead). The collector times every wait in the kernel but reads the stack of only a few of them, about 2 a second on each CPU for each kind, so a busier app does not make it much more expensive. The probes that cost more (locks, file reads and writes, CPU queue) are off by default; with six of them on, Prioby used 11% of one core and the apps served 0 to 3% fewer requests (v1.3.0 with other work on the computer: 31%, and 6 to 20% fewer).
 
 **What it can access.** The collector runs without `--privileged`, with seven named capabilities, every other one dropped, and a read-only file system; [SECURITY.md](SECURITY.md) says what each is for. It sees every process on the host. It reads the Docker socket read-only for container names; remove that mount and containers show under the first 12 digits of their ID.
 

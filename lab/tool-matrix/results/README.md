@@ -5,6 +5,7 @@ What the test scripts wrote, kept so that a number in the docs can be checked.
 | Files | What they hold | Used in |
 |---|---|---|
 | [`overhead-2026-12-26/`](overhead-2026-12-26) | What this version costs four apps under load, next to v1.3.0, to v1.2.1 and to no profiler; its CPU time with idle apps, and its memory ([below](#overhead-2026-12-26)) | [What Prioby costs](../../../docs/numbers.md#overhead), the README |
+| [`overhead-2026-12-26-v1.4.0/`](overhead-2026-12-26-v1.4.0) | Three rounds of the same test: v1.4.0 (`new`), v1.3.1 (`v131`) and no profiler (`off`), on the same virtual machine; `rounds-nested.jsonl`: the same with nested virtualization on; `bun.jsonl`: five rounds with a Bun app alone | the same section |
 | [`overhead-2026-12-25/`](overhead-2026-12-25) | The same for v1.3.0, on a day when other work ran on the computer ([below](#overhead-2026-12-25)) | the same section |
 | `judge-2026-12-14*.json` | Pyroscope, Parca and Coroot's node agent against each app's own timings. For each app the newest file counts. The script, `judge.mjs`, was removed later: `git show fa6b1b61^:lab/tool-matrix/judge.mjs` prints it | [Compared with other tools](../../../docs/overview.md#compared-with-other-tools) |
 | `obi-2026-12-14*.json` | The same for OBI (`obi-judge.mjs`) | the same section |
@@ -20,7 +21,7 @@ Four test apps, each held to 0.75 CPU and all under load at the same time, on a 
 
 | File | What it holds |
 |---|---|
-| `rounds.jsonl` | Three rounds, one line per run. `mode`: `off` is no profiler, `new` is this version (the code of 2026-12-26), `v130` is v1.3.0, `old` is v1.2.1 with its Parca agent. Per app: requests a second, median and 99th percentile in ms, errors. Per container: CPU in % of one core, anonymous memory in MiB. `ebpf`: the time inside the eBPF programs |
+| `rounds.jsonl` | Three rounds, one line per run. `mode`: `off` is no profiler, `new` is v1.3.1 (the code of 2026-12-26), `v130` is v1.3.0, `old` is v1.2.1 with its Parca agent. Per app: requests a second, median and 99th percentile in ms, errors. Per container: CPU in % of one core, anonymous memory in MiB. `ebpf`: the time inside the eBPF programs |
 | `rounds-every-probe.jsonl` | Two rounds: `off`, and `all`, which is `new` with `-lock -fileio -runq -in -chan -gc` on |
 | `per-event.txt` | `new` in round 3: the ten eBPF programs that took the most time: how often each ran, and its mean time |
 | `idle.txt` | The collector's CPU time per half second while the apps get no request, three times for v1.3.0 and for this version (`new57`) |

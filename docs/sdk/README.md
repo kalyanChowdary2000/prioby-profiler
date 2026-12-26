@@ -15,14 +15,14 @@ Go and Rust have no SDK: their memory comes from their own pprof endpoints, whic
 
 **HTTP/2 and gRPC** carry many calls at once on one connection, so the collector does not time them from outside ([what it leaves out](../numbers.md#what-is-not-timed)). An SDK times the call of the library, whatever the protocol: `fetch` and `undici` (Node.js, Bun), `httpx` (Python), `HttpClient` (Java), and gRPC's unary calls in Node.js and Python. gRPC clients in Java, .NET and Ruby are not timed. Go's are, by the collector (kernel 6.6+).
 
-**Status:** version 1.3.1, named `prioby` on npm, PyPI and RubyGems, `Prioby` on NuGet and `io.github.kalyanchowdary2000:prioby` on Maven Central. The Node.js and Bun SDK is on npm (`npm install prioby`); the others are not published yet, install them from this repository. No SDK has a runtime dependency except .NET (three MIT libraries: two from Microsoft and Harmony, listed in `sdk/dotnet/THIRD-PARTY-NOTICES.txt`). Each SDK folder has the Apache-2.0 `LICENSE`.
+**Status:** version 1.4.0, named `prioby` on npm, PyPI and RubyGems, `Prioby` on NuGet and `io.github.kalyanchowdary2000:prioby` on Maven Central. The Node.js and Bun SDK is on npm (`npm install prioby`); the others are not published yet, install them from this repository. No SDK has a runtime dependency except .NET (three MIT libraries: two from Microsoft and Harmony, listed in `sdk/dotnet/THIRD-PARTY-NOTICES.txt`). Each SDK folder has the Apache-2.0 `LICENSE`.
 
 ## Is it on?
 
 Each SDK prints one line to the app's error output (stderr) when it starts:
 
 ```
-prioby: sdk 1.3.1 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on
+prioby: sdk 1.4.0 on, sending to http://parca:7070; hooks: pg, fetch, http, https, fs; memory: on
 ```
 
 `hooks` lists the libraries the SDK found and attached to in this process; a library the app does not have is not listed. A copy bundled into the app's own file is out of reach, even when the package is installed too and therefore listed. Node's and Bun's line comes a second after the start and lists what the app has loaded by then; a library that is loaded later has a line of its own, `prioby: also hooked: …`. Worker threads print none. No line means the SDK was not loaded or `PRIOBY_SDK_ENABLED` is not `1`. `prioby: not started: …` means the SDK hit an error at start and switched itself off; the app runs on unchanged.

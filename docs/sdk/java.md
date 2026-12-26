@@ -13,7 +13,7 @@ cp sdk/java/build/prioby.jar /path/to/your/app/
 
 The script says when the jar is ready. The rest of its time (a few minutes) are checks on Java 25, 21 and 17; the first time it also pulls four Java images.
 
-From a registry, once the release workflow has published it: the same jar is `io.github.kalyanchowdary2000:prioby:1.3.1` on Maven Central, for example `mvn dependency:copy -Dartifact=io.github.kalyanchowdary2000:prioby:1.3.1 -DoutputDirectory=/opt/prioby` (it is saved as `prioby-1.3.1.jar`). It is an agent, not a library: do not add it to the app's dependencies.
+From a registry, once the release workflow has published it: the same jar is `io.github.kalyanchowdary2000:prioby:1.4.0` on Maven Central, for example `mvn dependency:copy -Dartifact=io.github.kalyanchowdary2000:prioby:1.4.0 -DoutputDirectory=/opt/prioby` (it is saved as `prioby-1.4.0.jar`). It is an agent, not a library: do not add it to the app's dependencies.
 
 ## 2. Turn it on
 
@@ -44,7 +44,7 @@ Without an image, set the same three `PRIOBY_` variables and add the jar to the 
 The app's error output has this line at the start:
 
 ```
-prioby: sdk 1.3.1 on, sending to http://parca:7070; hooks: HttpClient, JDBC; memory: on
+prioby: sdk 1.4.0 on, sending to http://parca:7070; hooks: HttpClient, JDBC; memory: on
 ```
 
 About 20 seconds later the calls are on the Prioby page: on the app's own page, and for all apps with an SDK at `/#/sdk`. While all is well the SDK writes nothing more. Otherwise:

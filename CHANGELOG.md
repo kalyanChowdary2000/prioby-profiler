@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## v1.4.0 — 2026-12-26
 
 **Bun apps show their functions, with nothing in the app.** The collector names the JavaScript and TypeScript functions of a Bun app from outside: no package, no `--preload`, no setting. CPU time per function needs Bun 1.2.23 or newer; database, Redis and HTTP waits per function need Bun 1.3.6 or newer and Linux 6.6 or newer. [How it works and what is missing](docs/overview.md#how-bun-is-profiled).
 
 - If you loaded the SDK under Bun for this, you can take it out: `BUN_OPTIONS=--preload=…`, `PRIOBY_SDK_ENABLED` and the two `BUN_JSC_…` variables. It still works, and still adds callbacks, disk flushes and the heap's size.
 - It is on by default and needs no new rights. The collector reads the memory of Bun processes and their source files for the names ([security](SECURITY.md)).
+- It costs no more than v1.3.1 did: in three rounds next to each other, with four busy apps, it took 2.3% of one core in all, v1.3.1 2.6% ([overhead](docs/numbers.md#overhead)).
 
 ## v1.3.1 — 2026-12-26
 

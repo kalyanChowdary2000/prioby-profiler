@@ -21,7 +21,7 @@ This page is for Docker. Other ways in: [Kubernetes](kubernetes.md), [no Docker 
 
 ```sh
 mkdir prioby && cd prioby
-curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.1/compose.yml
+curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.0/compose.yml
 echo COMPOSE_PROFILES=parca > .env
 docker compose up -d
 ```
@@ -32,7 +32,7 @@ This starts a Parca server on this machine too. Open **http://localhost:7171** (
 
 ```sh
 mkdir prioby && cd prioby
-curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.1/compose.yml
+curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.0/compose.yml
 echo PARCA=10.0.0.5:7070 > .env
 docker compose up -d
 ```
@@ -114,11 +114,11 @@ docker run -d --name prioby --restart unless-stopped --stop-timeout 15 --network
   -v /sys/kernel/debug:/sys/kernel/debug \
   -v /sys/fs/cgroup:/sys/fs/cgroup:ro \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
-  ghcr.io/kalyanchowdary2000/prioby:v1.3.1 -server http://<parca-host>:7070 -fsync -net -metrics :9464
+  ghcr.io/kalyanchowdary2000/prioby:v1.4.0 -server http://<parca-host>:7070 -fsync -net -metrics :9464
 docker run -d --name prioby-ui --restart unless-stopped --network prioby -p 127.0.0.1:7171:7171 \
   --read-only --security-opt no-new-privileges --cap-drop ALL \
   -e PARCA=http://<parca-host>:7070 -e PRIOBY_STATUS=prioby:9464 \
-  ghcr.io/kalyanchowdary2000/prioby-ui:v1.3.1
+  ghcr.io/kalyanchowdary2000/prioby-ui:v1.4.0
 ```
 
 If the Parca server runs in Docker on the same host, `docker network connect prioby <its container>` and use its container name for `<parca-host>`.
@@ -132,8 +132,8 @@ Remove: `docker rm -f prioby prioby-ui && docker network rm prioby`; if you conn
 This repository's release workflow signs both images, without a key that could be stolen: the signature names the workflow file and the tag it ran for. With [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3:
 
 ```sh
-cosign verify ghcr.io/kalyanchowdary2000/prioby:v1.3.1 \
-  --certificate-identity https://github.com/kalyanChowdary2000/prioby-profiler/.github/workflows/release.yml@refs/tags/v1.3.1 \
+cosign verify ghcr.io/kalyanchowdary2000/prioby:v1.4.0 \
+  --certificate-identity https://github.com/kalyanChowdary2000/prioby-profiler/.github/workflows/release.yml@refs/tags/v1.4.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -142,9 +142,9 @@ It says that the certificate was verified, and exits with 0. An image that anyth
 In releases after v1.3.0 the checksums of the other files (binaries, `compose.yml`, manifests, chart) are signed too. Check their list (`Verified OK`), then the files you downloaded against it:
 
 ```sh
-for f in SHA256SUMS SHA256SUMS.sigstore.json; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.1/$f; done
+for f in SHA256SUMS SHA256SUMS.sigstore.json; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.0/$f; done
 cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity https://github.com/kalyanChowdary2000/prioby-profiler/.github/workflows/release.yml@refs/tags/v1.3.1 \
+  --certificate-identity https://github.com/kalyanChowdary2000/prioby-profiler/.github/workflows/release.yml@refs/tags/v1.4.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 sha256sum --ignore-missing -c SHA256SUMS
 ```
@@ -250,7 +250,7 @@ Parca v0.30.1 has no login: anyone who reaches its port can read every profile a
 On the server that holds Parca, in the folder with `compose.yml` and `COMPOSE_PROFILES=parca` in its `.env`:
 
 ```sh
-for f in compose.parca-secure.yml parca-proxy.Caddyfile; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.1/$f; done
+for f in compose.parca-secure.yml parca-proxy.Caddyfile; do curl -fsSLO https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.0/$f; done
 cat >> .env <<END
 COMPOSE_FILE=compose.yml:compose.parca-secure.yml
 PARCA_TOKEN=$(openssl rand -hex 32)

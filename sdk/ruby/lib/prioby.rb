@@ -32,7 +32,7 @@ if __FILE__ != "<internal:prioby>" && !defined?(Prioby) # it may come twice: fro
 end
 
 module Prioby
-  VERSION = "1.3.1"
+  VERSION = "1.4.0"
   TRACE_S = 0.2 # allocation tracing on for this long per flush interval
   UPLOAD_S = 30 # an upload's time limit: most of it can be the wait for the app's threads (gzip, below)
   EXIT_S = 2 # the last upload at exit: a finished program waits at most this long

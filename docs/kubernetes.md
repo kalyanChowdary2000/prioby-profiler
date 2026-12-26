@@ -23,7 +23,7 @@ The manifest creates the namespace after the objects in it: if the command says 
 ## 2. The collector
 
 ```sh
-R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.1
+R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.0
 kubectl apply -f $R/prioby.yaml
 kubectl -n parca rollout status daemonset/prioby --timeout=2m
 ```
@@ -76,8 +76,8 @@ kubectl -n parca rollout restart deploy/prioby-ui
 The chart installs the same objects as steps 2 to 4, in the release's namespace. Beside Parca's own manifest (step 1):
 
 ```sh
-R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.1
-helm install prioby $R/prioby-1.3.1.tgz -n parca
+R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.0
+helm install prioby $R/prioby-1.4.0.tgz -n parca
 ```
 
 From a copy of the repository, the chart is the folder `deploy/helm/prioby`.
@@ -85,17 +85,17 @@ From a copy of the repository, the chart is the folder `deploy/helm/prioby`.
 **With a Parca server elsewhere** the cluster has no namespace for it yet. Make one that lets the collector have its [rights](#what-the-manifest-asks-for):
 
 ```sh
-R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.1
+R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.0
 kubectl create namespace prioby
 kubectl label namespace prioby pod-security.kubernetes.io/enforce=privileged
-helm install prioby $R/prioby-1.3.1.tgz -n prioby --set parca=http://<parca-host>:7070
+helm install prioby $R/prioby-1.4.0.tgz -n prioby --set parca=http://<parca-host>:7070
 ```
 
 Step 3 is then `kubectl -n prioby …` with your Parca server's address after `-server`. Of step 4 you need only `rollout status` and `port-forward`, with `-n prioby`: the chart has installed the page (for its login, name the secret in the value `ui.loginSecret`). If that Parca is behind a [proxy with TLS and a token](install.md#tls-and-a-token), put the token and the proxy's CA certificate (`root.crt`) into a secret, and name it in the values:
 
 ```sh
 kubectl -n prioby create secret generic prioby --from-literal=token=<the PARCA_TOKEN> --from-file=ca.crt=root.crt
-helm upgrade --install prioby $R/prioby-1.3.1.tgz -n prioby --set parca=https://<PROXY_NAME>:7443,tokenSecret=prioby,caSecret=prioby
+helm upgrade --install prioby $R/prioby-1.4.0.tgz -n prioby --set parca=https://<PROXY_NAME>:7443,tokenSecret=prioby,caSecret=prioby
 ```
 
 | Value | What it does |
@@ -132,7 +132,7 @@ What runs on a node outside pods, such as the kubelet, shows under its systemd s
 - **Host paths:** `/sys/kernel/debug` and `/sys/fs/cgroup` (read-only).
 - **The API:** a ClusterRole with `get` and `list` on pods and `get` on nodes. The collector asks for the pods of its own node only (`spec.nodeName`, which the manifest gives it as `NODE_NAME`; with another name it finds no pod, and says so).
 - **Nodes:** every Linux node, tainted ones included.
-- **Resources:** 50m CPU and 512 MiB requested, 1 GiB limit. What it uses on a node with 6 CPUs: about 4% of one core and 130 MiB (74 MiB for the process, the rest for its tables in the kernel) with four busy apps ([overhead](numbers.md#overhead)), and about 210 MiB after 26 minutes on a host that started 18,000 programs a minute. Optional probes take more CPU, and nodes with many CPUs more CPU time and memory. The collector finds its limit by itself and holds its own heap to 3/4 of it (`memory: Go heap held to 768 MiB` in its log); if pods still restart with `OOMKilled`, raise the limit.
+- **Resources:** 50m CPU and 512 MiB requested, 1 GiB limit. What it uses on a node with 6 CPUs: about 4% of one core and 130 MiB (74 MiB for the process, the rest for its tables in the kernel) with four busy apps (v1.3.1; next to it v1.4.0 took no more, 2.3% and 2.6%: [overhead](numbers.md#overhead)), and about 210 MiB after 26 minutes on a host that started 18,000 programs a minute. Optional probes take more CPU, and nodes with many CPUs more CPU time and memory. The collector finds its limit by itself and holds its own heap to 3/4 of it (`memory: Go heap held to 768 MiB` in its log); if pods still restart with `OOMKilled`, raise the limit.
 - **No priority class.** `priorityClassName: system-node-critical` keeps the collector from being evicted first under memory pressure, but outside `kube-system` GKE and clusters that limit the critical classes with a ResourceQuota then start no pods: add a ResourceQuota with a `scopeSelector` for that class in the namespace, or your own PriorityClass, first.
 - **Two probes** of the collector's own `/status` (port 9464). Readiness: a node counts as done once the collector there has attached its probes, so an update stops at the first node where it cannot run. Liveness: a collector that no longer answers is restarted. Neither writes to Parca: a Parca outage must not restart every collector and lose the windows they keep to resend. Whether Parca can be reached shows on the page's **Health** view and in `/metrics` ([alerts](install.md#alerts)).
 
@@ -205,7 +205,7 @@ GKE Autopilot, Fargate and other platforms that forbid `hostPID` or added capabi
 ## Remove
 
 ```sh
-R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.3.1
+R=https://github.com/kalyanChowdary2000/prioby-profiler/releases/download/v1.4.0
 kubectl delete -f $R/ui.yaml -f $R/prioby.yaml
 kubectl -n parca delete secret prioby prioby-ui --ignore-not-found
 ```
