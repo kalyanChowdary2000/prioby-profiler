@@ -22,9 +22,8 @@ import { readFileSync } from "node:fs"
 import v8 from "node:v8"
 import { lookup } from "node:dns/promises"
 import { gzipSync } from "node:zlib"
-import { pathToFileURL } from "node:url"
 import { AsyncLocalStorage } from "node:async_hooks"
-import { parcaClient, collect, compare, compareApp, fnTotals, parseProfile, flameTree, neighbours, stepOf, CPU, JS_CPU, CALLS, SLOW, WAITS, IDLE, MARKER, OWN_FILES, SRC, matcher, typeQuery, esc } from "../tools/compare/compare.mjs"
+import { parcaClient, collect, compare, compareApp, fnTotals, parseProfile, flameTree, neighbours, stepOf, CPU, JS_CPU, CALLS, SLOW, WAITS, IDLE, MARKER, OWN_FILES, SRC, OWN, NATIVE, appName, matcher, typeQuery, esc, isMain } from "../tools/compare/compare.mjs"
 
 // A pattern that backtracks a lot on one name goes on in V8's linear-time engine, which finds the same matches: `.*.*x`
 // held the only thread for 40 s over 2,000 names, now for 0.7 s. The rest of the bounds: regex() below.
@@ -41,12 +40,17 @@ const OFF_CPU = Number(process.env.OFF_CPU || 0.1)
 const request = new AsyncLocalStorage()
 const DEADLINE = 60e3
 // at most 8 queries at a time: Parca serves the page with the same CPU that takes in the data
-const p = parcaClient(PARCA, undefined, { max: 8, signal: () => request.getStore()?.signal })
+const p = parcaClient(PARCA, undefined, { max: 8, signal: () => request.getStore()?.signal, later: () => request.getStore()?.later })
 const merge = p.pprof
 p.pprof = (query, r, by = []) => {
   const memo = request.getStore()?.memo, k = [query, ...r, ...by].join("\u0000")
-  if (!memo) return merge(query, r, by)
-  if (!memo.has(k)) memo.set(k, merge(query, r, by))
+  const merged = async () => {
+    const b = await merge(query, r, by)
+    if (b?.[0] === 0x1f && b.readUInt32LE(b.length - 4) > BIG) throw new Bad("This profile is too large for the memory of this page. Pick a shorter time range, filter it to one app, or give the page more memory.", 413) // gzip ends with the size
+    return b
+  }
+  if (!memo) return merged()
+  if (!memo.has(k)) memo.set(k, merged())
   return memo.get(k)
 }
 // the page's files, read once: a fixed list, so no path from a request reaches the file system
@@ -64,6 +68,11 @@ const logins = (e = process.env) => [
 const same = (a, b) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest())
 // a response that is not JSON: a download, or Prometheus text
 class Raw { constructor(type, body, headers = {}) { Object.assign(this, { type, body, headers }) } }
+// The largest profile read, in bytes once unpacked; past the heap's limit the process ends. In a container of 512 MiB (a heap of 259)
+// four requests at once were fine with profiles of 7.4 MB, and an app page with three of 13 MB ended it. Above a
+// --max-old-space-size, the limit V8 gives has up to 192 MiB for short-lived objects only.
+const OLD = /max[-_]old[-_]space[-_]size=(\d+)/.exec([process.env.NODE_OPTIONS, ...process.execArgv].join(" "))?.[1] * 2 ** 20
+const BIG = (OLD || v8.getHeapStatistics().heap_size_limit) / 50
 class Bad extends Error { constructor(m, code = 400) { super(m); this.code = code } }
 // the time range: from/to (epoch ms, a range picked on a chart), else the last `since`; at most 7 days, the page's
 // longest, so one request cannot ask Parca for months
@@ -121,7 +130,7 @@ function slicesOf([from, to], n) {
 }
 // a query with one more label matcher: prioby_net:...{container_id=~"a"} + dport="5432"
 const withLabel = (query, name, value) => { const m = /^([^{]+)\{(.*)\}$/.exec(query); return `${m[1]}{${[m[2], `${name}="${value}"`].filter(Boolean).join(",")}}` }
-const samplesOf = async (query, r) => { const b = await p.pprof(query, r); return b ? parseProfile(b) : [] }
+const samplesOf = async (query, r, by) => { const b = await p.pprof(query, r, by); return b ? parseProfile(b) : [] }
 // rootOf: a function's namespace, with the pattern that matches its functions and its language. Go: the package path
 // (net/http, main); Java as the agent names it ("void com.shop.Cart.add(int)"): the package, the first two parts for
 // com/org/io/net/dev; Rust (and C++): the crate, the first path segment (restate_worker in restate_worker::x::y or
@@ -138,8 +147,7 @@ const rootOf = (f) => {
   const root = go ? go[0] : /^[A-Za-z_]\w*\./.test(f) && !/\.(constprop|isra|part|cold|llvm)\./.test(f) ? dotted(f) : null // not kernel, C, Python, JavaScript names (C compiler clones: x.isra.0), [markers], 0x addresses
   return root && { root, lang: go ? "go" : null, pattern: `^${reEsc(root)}[./]` }
 }
-// the runtime and common libraries of Java and Rust: never the app's own code
-const JAVA_LIBS = /^(?:java|javax|jdk|sun|com\.sun|kotlin|kotlinx|scala|org\.springframework|org\.apache|io\.grpc|io\.netty|com\.google|org\.slf4j|ch\.qos|com\.fasterxml|io\.micrometer|io\.opentelemetry|io\.prometheus|reactor|org\.eclipse|org\.hibernate|org\.jboss|io\.undertow|io\.vertx|io\.quarkus|com\.zaxxer|org\.postgresql|com\.mysql|io\.lettuce|redis|okhttp3|okio|org\.junit|org\.glassfish|com\.oracle|jakarta)$/
+// Rust's runtime and common libraries: never the app's own code
 const RUST_LIBS = /^(?:std|core|alloc|tokio\w*|hyper\w*|h2|http\w*|tower\w*|tonic\w*|axum\w*|futures\w*|mio|tracing\w*|serde\w*|bytes|rustls\w*|ring|parking_lot\w*|crossbeam\w*|rayon\w*|reqwest|prost\w*|sqlx\w*|backtrace|libc|async_trait|pin_project\w*|regex\w*|hashbrown|indexmap|anyhow|log|opentelemetry\w*|rocksdb|librocksdb_sys|datafusion\w*|arrow\w*|gimli|addr2line|object|miniz_oxide|memchr|aho_corasick|once_cell|dashmap|metrics\w*|quinn\w*|socket2|want|flume|async_\w+|event_listener\w*|smallvec|chrono|uuid|rand\w*|sha2|base64|prometheus\w*|\w*jemalloc\w*|mimalloc|zstd\w*|lz4\w*|snap|crc32fast|tikv_\w+)$/
 function rootsOf(totals) {
   const by = new Map()
@@ -149,30 +157,24 @@ function rootsOf(totals) {
   }
   return [...by.values()].sort((x, y) => y.share - x.share)
 }
-// The app's own code by its file, for names with no namespace (JavaScript, Bun, Python, Ruby): a source file of the
-// app, not a package (node_modules, site-packages, gems), the runtime (node:, bun:, [native code]) or the standard
-// library. match=own-files picks it; it is tested on a function's name and file, like compare()'s match.
-// Which functions a page lists: match=auto picks the app's own code (Go's package main, else a namespace named like
-// the container: cartservice in ob-cartservice, else Java's package or Rust's crate with the most time that is not the
-// runtime or a common library, else its own source files), else every function; any other match is
-// a regular expression.
+// Which functions a page lists: match=auto picks the app's own code, by the rule the gate names a cause with (compare.mjs, OWN and
+// NATIVE: by a function's file, or its Java name). A Rust or C++ program without line tables has no files: there it is the crate
+// or namespace named like the app, else the crate with the most time that is no common library. With neither, every function;
+// any other match is a regular expression, or own-files (the app's JavaScript, TypeScript, Python and Ruby files).
+const OWN_CODE = { "own-code": OWN, "own-native": NATIVE, "own-files": OWN_FILES }
 export function scopeOf(q, sides) {
   const totals = sides.flatMap((A) => [A.cpu, ...Object.values(A.waits).map((w) => w.wait)])
   const auto = q.get("match") === "auto", roots = rootsOf(totals)
+  const share = (code) => { let top = 0; for (const t of totals) for (const [f, v] of Object.entries(t.fns)) if (v > top * t.total && code.test(f, t.files?.[f])) top = v / t.total; return top }
+  const mine = ["own-code", "own-native"].map((pattern) => ({ root: "your code", pattern, share: share(OWN_CODE[pattern]) })).find((x) => x.share >= 0.01)
   const words = q.get("container").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4)
-  // a Go main that is runc's (a health check run inside a C or Rust app's container) is not the app's own code
-  const main = roots.find((r) => r.root === "main"), runc = roots.find((r) => r.root.startsWith("github.com/opencontainers/runc"))
-  const filesShare = Math.max(0, ...totals.map((t) => Math.max(0, ...Object.entries(t.fns).filter(([f]) => OWN_FILES.test(f, t.files?.[f])).map(([, v]) => t.total ? v / t.total : 0))))
-  const files = filesShare >= 0.01 ? { root: "your files", pattern: OWN_FILES.source, share: filesShare } : null
-  // Java and Rust: the package or crate with the most time that is not the runtime or a common library
-  const lib = (lang, libs) => roots.find((r) => r.lang === lang && r.share >= 0.01 && !libs.test(r.root))
-  const own = auto ? (main && !(runc && runc.share * 2 >= main.share) ? main : null) ?? roots.find((r) => words.includes(r.root.toLowerCase())) ?? lib("java", JAVA_LIBS) ?? lib("rust", RUST_LIBS) ?? files : null
-  return { own, roots: files ? [files, ...roots] : roots, match: own ? regex(own.pattern) : auto ? null : regex(q.get("match")) }
+  const found = mine ?? roots.find((r) => words.includes(r.root.toLowerCase())) ?? roots.find((r) => r.lang === "rust" && r.share >= 0.01 && !RUST_LIBS.test(r.root)) ?? null, own = auto ? found : null
+  return { found, own, roots: [...(mine ? [mine] : []), ...roots], match: own ? regex(own.pattern) : auto ? null : regex(q.get("match")) }
 }
-// the frames a wait can be charged to: named, and not one of the collector's placeholders
-const named = (fr) => !fr.address && !MARKER.test(fr.fn)
+// the frames a wait can be charged to: named, not the kernel's, and not one of the collector's placeholders
+const named = (fr) => !fr.address && fr.file !== "vmlinux" && !MARKER.test(fr.fn)
 // the function a stack is charged to: the deepest frame in scope (re); with none, the deepest with a source file (not
-// the kernel's or libc's), else the deepest named one
+// libc's), else the deepest named one
 const ownFrame = (s, re) => re ? s.frames.find((fr) => named(fr) && re.test(fr.fn, fr.file)) : s.frames.find((fr) => named(fr) && fr.file && fr.file !== "?") ?? s.frames.find(named)
 // the process of a series: Node.js 24 calls its own "MainThread"
 const commOf = (labels) => labels.comm === "MainThread" ? "node" : labels.comm ?? ""
@@ -200,14 +202,14 @@ async function hotOf(queries, re, r) {
   }))
   return { hot: [...by.values()].sort((a, b) => b.ns - a.ns).slice(0, 5), self }
 }
-// A pattern from the page (match, hide): own-files, or a regular expression of at most 200 characters with no
+// A pattern from the page (match, hide): one of OWN_CODE, or a regular expression of at most 200 characters with no
 // quantifier on a group ((a+)+, ((.+))+x), back-reference, look-around or large count: the server has one thread, and
 // such a pattern can hold it for minutes (the linear-time engine does not take the last three). A function-name filter
 // has no need for them; `(a|b)?` is allowed. All names of a request together: MATCHING.
 const MATCHING = 2e3 // ms
 const regex = (s, name = "match") => {
   if (!s) return null
-  if (s === OWN_FILES.source) return OWN_FILES
+  if (Object.hasOwn(OWN_CODE, s)) return { source: s, test: OWN_CODE[s].test }
   if (s.length > 200 || /\)[+*{]|\\[1-9]|\(\?<?[=!]|\{[\d,]*\d\d/.test(s)) throw new Bad(`${name}: want a pattern of at most 200 characters, with no quantifier on a group ((a+)+), look-around, count above 9 or back-reference`)
   let m, spent = 0
   try { m = matcher(s) } catch (e) { throw new Bad(`${name}: ${e.message}`) }
@@ -217,9 +219,20 @@ const regex = (s, name = "match") => {
     return hit
   } }
 }
-const exact = (s) => { if (!s) throw new Bad("container is required"); return "^" + s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$" }
+const exact = (s) => { if (!s) throw new Bad("container is required"); return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") }
+// What belongs to a container: by its id, or for an SDK in a Kubernetes pod that cannot see its own (cgroup v2) by the pod and
+// container it sends, and the namespace when it could read that
+function joiner() {
+  const by = new Map(), key = (l, ns = l.namespace ?? "") => `${ns}\u0000${l.pod}\u0000${l.container}`
+  // a pod's containers one after the other (a restart, a new build) are one app; its name in two namespaces: whose it is, nobody knows
+  const set = (k, v) => { const had = by.get(k); by.set(k, by.has(k) && (had?.container !== v.container || had.namespace !== v.namespace) ? null : v) }
+  return { set(l, v) { if (l.container_id) by.set(l.container_id, v); if (l.pod) { set(key(l), v); if (l.namespace) set(key(l, ""), v) } }, get: (l) => by.get(l.container_id || key(l)) }
+}
 const WALL = "parca_agent:wallclock:nanoseconds:samples:count:delta" // a stock agent's off-CPU (and on-CPU) samples
 const OFF = ["prioby_offcpu:offcpu_wait:nanoseconds:calls:count:delta", "prioby_offcpu:calls:count:calls:count:delta"] // the collector's (-off-cpu): each wait, timed
+// The runtimes whose own functions nobody can name from outside (docs/support.md), by the name of the process; Bun's have names once
+// its SDK sends them.
+const BLIND = { bun: "Bun", bunx: "Bun", deno: "Deno", pypy: "PyPy", pypy3: "PyPy", "pypy3.10": "PyPy", "pypy3.11": "PyPy" }
 const NET = WAITS[0], FSYNC = WAITS[1], NETSEL = `{${NET[3].slice(1)}}` // the rounds that got a reply
 
 const api = {
@@ -301,39 +314,42 @@ const api = {
   // "go": a Go app's own heap, inuse_space of Parca's scrape of its net/http/pprof with a container label), allocBytes (Java, .NET: bytes allocated over the range), runtime (the
   // SDK's process name: node, python, bun...). dataFrom: the first CPU data in the range (Parca keeps no more).
   async apps(q) {
-    const r = range(q), by = ["container", "version", "namespace"], { step: secs, n: BUCKETS } = sparkSlices(r), step = `${secs}s`
+    const r = range(q), by = ["container", "workload", "version", "namespace"], { step: secs, n: BUCKETS } = sparkSlices(r), step = `${secs}s`
     const all = await types(), memTypes = all.filter((t) => t.name === "prioby_memory")
     const asyncType = all.find((t) => t.name === "prioby_async" && t.sampleType === "calls"), jsCpuType = all.find((t) => t.id === JS_CPU)
     const goHeapType = all.find((t) => t.name === "memory" && t.sampleType === "inuse_space") // Parca's scrape of a Go app's net/http/pprof
     // the collector's series by container_id, the one container label it sets itself (container and version come from
     // the Docker socket or the pod, which a host may not give it), joined to the apps through the ids on the CPU samples
-    const sdkBy = ["container_id", "comm"], idBy = ["container_id"]
-    const [cpu, net, netCalls, fs, fsCalls, colNodes, sdkCalls, jsCpu, goHeap, ...mem] = await Promise.all([
-      p.series(CPU + "{}", r, [...by, "node", "container_id"], step), p.series(NET[1] + NETSEL, r, idBy, step), p.series(NET[2] + NETSEL, r, idBy, step),
+    const sdkBy = ["container_id", "pod", "container", "namespace", "comm"], idBy = ["container_id"]
+    const [cpu, recent, net, netCalls, fs, fsCalls, colNodes, sdkCalls, jsCpu, goHeap, ...mem] = await Promise.all([
+      p.series(CPU + "{}", r, [...by, "node", "container_id", "pod"], step),
+      p.series(CPU + "{}", [Math.max(r[0], r[1] - 3e5), r[1]], idBy, "10s"), // when each last sent: Parca stamps a value with the start of its step, up to 70 minutes ago over 7 days
+      p.series(NET[1] + NETSEL, r, idBy, step), p.series(NET[2] + NETSEL, r, idBy, step),
       p.series(FSYNC[1] + "{}", r, idBy, step), p.series(FSYNC[2] + "{}", r, idBy, step), p.series(NET[2] + "{}", r, ["node", "container_id"], step),
       asyncType ? p.series(asyncType.id + "{}", r, sdkBy, step) : [],
       jsCpuType ? p.series(jsCpuType.id + "{}", r, [...sdkBy, "sdk_version"], step) : [],
-      goHeapType ? p.series(goHeapType.id + "{}", r, ["container", "namespace"], step) : [],
+      goHeapType ? p.series(goHeapType.id + "{}", r, ["container", "workload", "namespace"], step) : [],
       ...memTypes.map((t) => p.series(t.id + "{}", r, sdkBy, step)),
     ])
-    const apps = new Map(), key = (l) => `${l.container}\u0000${l.version ?? ""}\u0000${l.namespace ?? ""}`, byId = new Map()
+    const apps = new Map(), key = (l) => `${appName(l)}\u0000${l.version ?? ""}\u0000${l.namespace ?? ""}`, joined = joiner()
     const bucket = (t) => Math.min(BUCKETS - 1, Math.max(0, Math.floor((t - r[0]) / (r[1] - r[0]) * BUCKETS)))
     const add = (a, field, s) => { a[field] += s.total; for (const [t, v] of s.points) a.spark[field][bucket(t)] += v }
-    for (const s of cpu) {
+    for (const s of cpu.sort((x, y) => x.last - y.last)) { // the latest last: what a pod's SDK sends is its present build's
       if (!s.labels.container) continue // kernel threads, and an own agent's processes outside containers
-      const a = apps.get(key(s.labels)) ?? { container: s.labels.container, version: s.labels.version ?? "", namespace: s.labels.namespace ?? "", unit: s.labels.container_id === s.labels.container, nodes: [], cpuNs: 0, last: 0, netNs: 0, netCalls: 0, fsyncNs: 0, fsyncCalls: 0,
+      const a = apps.get(key(s.labels)) ?? { container: appName(s.labels), version: s.labels.version ?? "", namespace: s.labels.namespace ?? "", unit: s.labels.container_id === s.labels.container, nodes: [], cpuNs: 0, last: 0, netNs: 0, netCalls: 0, fsyncNs: 0, fsyncCalls: 0,
         collector: false, memBytes: null, memKind: null, allocBytes: null, runtime: null, sdk: false,
         spark: Object.fromEntries(["cpuNs", "netNs", "netCalls", "fsyncNs", "fsyncCalls"].map((f) => [f, new Array(BUCKETS).fill(0)])) }
       if (s.labels.node && !a.nodes.includes(s.labels.node)) a.nodes.push(s.labels.node)
-      if (s.labels.container_id) byId.set(s.labels.container_id, a)
+      joined.set(s.labels, a)
       add(a, "cpuNs", s); a.last = Math.max(a.last, s.last)
       apps.set(key(s.labels), a)
     }
+    for (const s of recent) { const a = joined.get(s.labels); if (a) a.last = Math.max(a.last, s.last) }
     for (const [list, field] of [[net, "netNs"], [netCalls, "netCalls"], [fs, "fsyncNs"], [fsCalls, "fsyncCalls"]])
-      for (const s of list) { const a = byId.get(s.labels.container_id); if (a) add(a, field, s) }
+      for (const s of list) { const a = joined.get(s.labels); if (a) add(a, field, s) }
     // inuse_space is a snapshot: take each container's latest one, summed over the app's containers; alloc_space a total
     memTypes.forEach((t, i) => { for (const s of mem[i]) {
-      const a = byId.get(s.labels.container_id), lastV = s.points.at(-1)?.[1]
+      const a = joined.get(s.labels), lastV = s.points.at(-1)?.[1]
       if (!a || lastV == null) continue
       a.sdk = true; a.runtime ??= commOf(s.labels) || null
       if (t.delta) a.allocBytes = (a.allocBytes ?? 0) + s.total
@@ -342,39 +358,42 @@ const api = {
     // Go's heap: scraped by container label (docs/install.md, "Go's own profiles"), not container id; the latest snapshot, on the
     // container's most recent build only, so builds added up do not count it twice
     for (const s of goHeap) {
-      const lastV = s.points.at(-1)?.[1], a = [...apps.values()].filter((x) => x.container === s.labels.container && (!s.labels.namespace || x.namespace === s.labels.namespace)).sort((x, y) => y.last - x.last)[0]
-      if (a && lastV != null && a.memBytes == null) Object.assign(a, { memBytes: lastV, memKind: "go" })
+      const lastV = s.points.at(-1)?.[1], found = [...apps.values()].filter((x) => (x.container === appName(s.labels) || (!s.labels.workload && x.container.endsWith(`/${s.labels.container}`))) && (!s.labels.namespace || x.namespace === s.labels.namespace)).sort((x, y) => y.last - x.last)
+      const a = found[0], apart = new Set(found.map((x) => x.container)).size > 1 // several workloads with a container of that name: nobody knows whose heap it is
+      if (a && !apart && lastV != null && a.memBytes == null) Object.assign(a, { memBytes: lastV, memKind: "go" })
     }
     // prioby_cpu from the collector's -ruby-cpu (no sdk_version) is not SDK data
-    for (const s of [...sdkCalls, ...jsCpu.filter((x) => x.labels.sdk_version)]) { const a = byId.get(s.labels.container_id); if (a && s.total) { a.sdk = true; a.runtime ??= commOf(s.labels) || null } } // sdk: the app sends SDK data (layer L3)
+    for (const s of [...sdkCalls, ...jsCpu.filter((x) => x.labels.sdk_version)]) { const a = joined.get(s.labels); if (a && s.total) { a.sdk = true; a.runtime ??= commOf(s.labels) || null } } // sdk: the app sends SDK data (layer L3)
     // measured: the collector wrote any call of the app's (DNS and connects too), or wrote from its host
     const measured = new Set(colNodes.map((s) => s.labels.node))
-    for (const s of colNodes) { const a = byId.get(s.labels.container_id); if (a) a.collector = true }
+    for (const s of colNodes) { const a = joined.get(s.labels); if (a) a.collector = true }
     for (const a of apps.values()) {
       a.collector ||= a.fsyncCalls > 0 || a.nodes.some((n) => measured.has(n))
       if (!a.collector) Object.assign(a, { netNs: null, netCalls: null, fsyncNs: null, fsyncCalls: null })
     }
-    const first = Math.min(...cpu.map((s) => s.points[0]?.[0] ?? Infinity))
+    // where Parca's data starts, to 10 s: the page's rates are over the time since
+    const start = (list) => Math.min(...list.map((s) => s.points[0]?.[0] ?? Infinity)), step0 = start(cpu)
+    const first = secs > 10 && step0 >= r[0] && step0 < Infinity ? start(await p.series(CPU + "{}", [step0, step0 + secs * 1e3], [], "10s")) : step0
     return { from: r[0], to: r[1], dataFrom: Number.isFinite(first) ? first : null, buckets: BUCKETS,
       apps: [...apps.values()].sort((x, y) => x.container.localeCompare(y.container) || x.version.localeCompare(y.version) || x.namespace.localeCompare(y.namespace)) }
   },
 
   // One app: per function, its waits, CPU, and SDK data, in one time range. roots: the code namespaces seen, most
-  // time first, to narrow to with one click. match=auto picks the app's own code: Go's package main, else a
-  // namespace named like the container (cartservice in ob-cartservice), else Java's package or Rust's crate, else its own source files; otherwise every
-  // function. offCpu: the time per function off the CPU, whatever for: the collector's (-off-cpu), timed, with its calls;
-  // without it a stock agent's samples, scaled by 1/OFF_CPU (it records that share).
+  // time first, to narrow to with one click. match=auto picks the app's own code (scopeOf). offCpu: the time
+  // per function off the CPU, whatever for: the collector's (-off-cpu), timed, with its calls; without it a stock agent's
+  // samples, scaled by 1/OFF_CPU (it records that share). blind: the runtime, when its own functions are not in the data (BLIND).
   async app(q) {
     if (q.get("match") !== "auto") regex(q.get("match")) // a bad pattern is a 400 before any query
     const r = range(q), A = await collect(p, exact(q.get("container")), q.get("version") || null, r, q.get("namespace") || null)
     if (!A.side.containerIds.length) throw new Bad(`no CPU profiles for ${q.get("container")} in this time range`, 404)
-    const { match, own, roots } = scopeOf(q, [A])
+    const { match, found, own, roots } = scopeOf(q, [A]), ran = [A.side.from, A.side.to].map(Date.parse) // the range, or the build's own time in it (side.cut)
     const out = compare(A, A, { match, top: Number(q.get("top") || 15) })
+    const blind = found || A.side.jsCpu ? null : (await p.labelValues(A.agent.query, r, ["comm"])).comm.map((c) => BLIND[c]).find(Boolean) ?? null
     const known = new Set((await types()).map((t) => t.id)), callsOf = (id) => known.has(id) ? A.queries.calls.replace(CALLS, id) : null // null: nobody counts calls (or no slow call was kept), so the page asks for none
-    const offOf = async (id) => known.has(id) ? await p.profile(A.agent.query.replace(CPU, id), r) : null
+    const offOf = async (id) => known.has(id) ? await p.profile(A.agent.query.replace(CPU, id), ran) : null
     const [timed, times] = await Promise.all(OFF.map(offOf)), exactOff = timed?.total > 0, wall = exactOff ? timed : await offOf(WALL)
     const offRows = wall ? Object.entries(wall.fns).filter(([f]) => !MARKER.test(f) && wall.files[f] !== "vmlinux" && (!match || match.test(f, wall.files[f]))).sort((x, y) => y[1] - x[1]).slice(0, 15) : []
-    return { ...out, queries: { ...A.queries, calls: callsOf(CALLS), callTime: callsOf(CALL_TIME), slow: callsOf(SLOW) }, match: own?.pattern ?? null, roots: roots.slice(0, 8), ...(await hotOf(A.queries, match, r)),
+    return { ...out, queries: { ...A.queries, calls: callsOf(CALLS), callTime: callsOf(CALL_TIME), slow: callsOf(SLOW) }, match: own?.pattern ?? null, blind, roots: roots.slice(0, 8), ...(await hotOf(A.queries, match, ran)),
       offCpu: !offRows.length ? null : exactOff ? { query: A.agent.query.replace(CPU, OFF[0]), rows: offRows.map(([fn, ns]) => ({ fn, ns, calls: times.fns[fn] ?? 0 })) }
         : { threshold: OFF_CPU, query: A.agent.query.replace(CPU, WALL), rows: offRows.map(([fn, v]) => ({ fn, ns: v / OFF_CPU })) } }
   },
@@ -398,18 +417,15 @@ const api = {
 
   // One function's waits per value of a label: network per destination port (dport; Go gRPC rounds carry none,
   // dport=""), or the SDK's db calls per operation (label=operation). Each
-  // with its rounds and wait: the database apart from the other services. One merge per port and type: Parca drops
-  // sample labels when it merges.
+  // with its rounds and wait: the database apart from the other services. One merge per type, kept apart
+  // by the label.
   async dests(q) {
     const { query } = await expr(q), calls = await expr(q, "calls", true), fn = q.get("fn")
     if (!fn) throw new Bad("fn: want a function name")
     const r = range(q), label = q.get("label") ?? "dport" // dport (network), operation (the SDK's db calls: "SELECT orders")
     if (!["dport", "operation", "reply", "op"].includes(label)) throw new Bad("label: want dport, operation, reply or op")
-    const values = (await p.series(query, r, [label])).sort((a, b) => b.total - a.total).slice(0, 8).map((s) => s.labels[label] ?? "").filter((x) => label !== "dport" || /^\d*$/.test(x))
-    const dests = await pool(values.map((value) => async () => {
-      const [ns, n] = await Promise.all([samplesOf(withLabel(query, label, esc(value)), r), calls ? samplesOf(withLabel(calls.query, label, esc(value)), r) : null])
-      return { value, port: value, ns: neighbours(ns, fn).total, calls: n ? neighbours(n, fn).total : null }
-    }))
+    const [ns, n] = await Promise.all([samplesOf(query, r, [label]), calls ? samplesOf(calls.query, r, [label]) : null]), of = (list, v) => neighbours(list.filter((s) => (s.labels?.[label] ?? "") === v), fn).total
+    const dests = [...new Set(ns.map((s) => s.labels?.[label] ?? ""))].map((value) => ({ value, port: value, ns: of(ns, value), calls: n ? of(n, value) : null })).sort((a, b) => b.ns - a.ns).slice(0, 8)
     return { dests: dests.filter((d) => d.ns > 0).sort((a, b) => b.ns - a.ns) }
   },
 
@@ -418,11 +434,9 @@ const api = {
   async latency(q) {
     const { query } = await expr(q), calls = await expr(q, "calls"), fn = q.get("fn")
     if (!fn) throw new Bad("fn: want a function name")
-    const r = range(q), les = (await p.series(calls.query, r, ["le"])).map((s) => s.labels.le).filter((v) => /^(\d+|\+Inf)$/.test(v ?? ""))
-    const buckets = (await pool(les.map((le) => async () => {
-      const [n, ns] = await Promise.all([samplesOf(withLabel(calls.query, "le", le), r), samplesOf(withLabel(query, "le", le), r)])
-      return { le: le === "+Inf" ? null : Number(le), calls: neighbours(n, fn).total, ns: neighbours(ns, fn).total }
-    }))).filter((b) => b.calls > 0).sort((a, b) => (a.le ?? Infinity) - (b.le ?? Infinity))
+    const r = range(q), [n, ns] = await Promise.all([samplesOf(calls.query, r, ["le"]), samplesOf(query, r, ["le"])]), of = (list, le) => neighbours(list.filter((s) => s.labels?.le === le), fn).total
+    const buckets = [...new Set(n.map((s) => s.labels?.le))].filter((v) => /^(\d+|\+Inf)$/.test(v ?? "")).map((le) => ({ le: le === "+Inf" ? null : Number(le), calls: of(n, le), ns: of(ns, le) }))
+      .filter((b) => b.calls > 0).sort((a, b) => (a.le ?? Infinity) - (b.le ?? Infinity))
     const total = buckets.reduce((t, b) => t + b.calls, 0)
     const at = (x) => { let c = 0; for (const b of buckets) { c += b.calls; if (c >= x * total) return b.le } return null }
     return { fn, calls: total, buckets, p50: total ? at(0.5) : null, p95: total ? at(0.95) : null, p99: total ? at(0.99) : null }
@@ -451,14 +465,15 @@ const api = {
 
   // The slowest single calls (prioby_slow: the slowest per program in a container and 10 s window, 1 by default: the collector's -slow), each with its start, duration,
   // port and kind, and the function it was charged to: the deepest frame matching match (or fn, when given: only the
-  // calls whose stack passes through it). One merge per call, for the 40 slowest.
+  // calls whose stack passes through it). One merge for the 40 slowest, kept apart by their start.
   async slow(q) {
     const { query } = await expr(q), fn = q.get("fn"), re = regex(q.get("match"))
     const r = range(q), L = ["start", "duration", "dport", "phase", "proto", "reply"]
     const top = (await p.series(query, r, L)).map((s) => s.labels).filter((l) => /^\d+$/.test(l.start ?? "") && /^\d+$/.test(l.duration ?? ""))
       .sort((a, b) => b.duration - a.duration).slice(0, 40)
+    const all = top.length ? await samplesOf(query.replace(/\}$/, `,start=~"^(${top.map((l) => l.start).join("|")})$"}`).replace("{,", "{"), r, ["start"]) : []
     const calls = await pool(top.map((l) => async () => {
-      const s = (await samplesOf(withLabel(query, "start", l.start), r))[0] ?? { frames: [] }
+      const s = all.find((x) => x.labels?.start === l.start) ?? { frames: [] }
       if (fn && !s.frames.some((f) => f.fn === fn)) return null
       return { start: Number(l.start) / 1e6, ns: Number(l.duration), dport: l.dport ?? "", phase: l.phase ?? "", proto: l.proto ?? "", reply: l.reply ?? "", fn: (ownFrame(s, re) ?? ownFrame(s, null))?.fn ?? null }
     }))
@@ -489,27 +504,28 @@ const api = {
       if (!from && !to && !version) throw new Bad(`${w}: pick a version, or a time window (${w}From, ${w}To)`)
       try { return { version, range: from || to ? range(new URLSearchParams({ from: from ?? "", to: to ?? "" })) : r } } catch (e) { throw new Bad(`${w}From, ${w}To: ${e.message.replace(/^[^:]*: /, "")}`) }
     })
-    try { return await compareApp(p, { container, namespace: q.get("namespace") || null, a, b, match, every: !match && !auto, top: Number(q.get("top") || 15), failOver }) } catch (e) { throw e.noData ? new Bad(e.message, 404) : e }
+    return compareApp(p, { container, namespace: q.get("namespace") || null, a, b, match, every: !match && !auto, top: Number(q.get("top") || 15), failOver })
   },
 
-  // Apps that send SDK data, joined to their container by the container_id on the CPU samples. jsCpuNs: the Bun SDK's JS CPU.
+  // Apps that send SDK data, joined to their container through the CPU samples (joiner). jsCpuNs: the Bun SDK's JS CPU.
   async sdk(q) {
     const r = range(q)
     const types = await p.types()
-    const by = ["container_id", "service", "sdk_version", "comm", "version"]
+    const by = ["container_id", "pod", "container", "namespace", "service", "sdk_version", "comm", "version"]
     const want = [
       ...types.filter((t) => t.name === "prioby_async").map((t) => [t.sampleType === "calls" ? "calls" : "wait", typeQuery(t)]),
       ...types.filter((t) => t.name === "prioby_memory").map((t) => [`memory ${t.sampleType}`, typeQuery(t)]),
       ...types.filter((t) => typeQuery(t) === JS_CPU).map((t) => ["cpu", typeQuery(t)]), // the Bun SDK's JS CPU (its second type is the same data)
     ]
-    const [names, ...got] = await Promise.all([p.series(CPU + "{}", r, ["container_id", "container"]), ...want.map(([, t]) => p.series(t + "{}", r, [...by, "kind"]))])
-    const container = new Map(names.map((s) => [s.labels.container_id, s.labels.container]))
+    const [names, ...got] = await Promise.all([p.series(CPU + "{}", r, ["container_id", "container", "workload", "pod", "namespace"]), ...want.map(([, t]) => p.series(t + "{}", r, [...by, "kind"]))])
+    const joined = joiner()
+    for (const { labels: l } of names) if (l.container) joined.set(l, { container: appName(l), namespace: l.namespace ?? "" })
     const rows = new Map()
     want.forEach(([what], i) => {
       for (const s of got[i]) {
         const l = s.labels, k = by.map((n) => l[n] ?? "").join("\u0000")
         if (what === "cpu" && !l.sdk_version) continue // the collector's -ruby-cpu, not an SDK
-        const row = rows.get(k) ?? { ...Object.fromEntries(by.map((n) => [n, l[n] ?? ""])), comm: commOf(l), container: container.get(l.container_id) ?? "", db: { calls: 0, ns: 0 }, http: { calls: 0, ns: 0 }, grpc: { calls: 0, ns: 0 }, jsCpuNs: 0, memory: [], last: 0 }
+        const row = rows.get(k) ?? { ...Object.fromEntries(by.map((n) => [n, l[n] ?? ""])), comm: commOf(l), ...joined.get(l), db: { calls: 0, ns: 0 }, http: { calls: 0, ns: 0 }, grpc: { calls: 0, ns: 0 }, jsCpuNs: 0, memory: [], last: 0 }
         if (what === "calls" || what === "wait") { const kind = row[l.kind] ?? (row[l.kind] = { calls: 0, ns: 0 }); kind[what === "calls" ? "calls" : "ns"] += s.total }
         else if (what === "cpu") row.jsCpuNs += s.total
         else if (!row.memory.includes(what.slice(7))) row.memory.push(what.slice(7))
@@ -553,7 +569,7 @@ const api = {
   async pprof(q) {
     const { query, type } = await expr(q), r = range(q)
     const b = await p.pprof(query, r)
-    if (!b) throw new Bad("no data for this query in this time range", 404)
+    if (!b || !parseProfile(b).length) throw new Bad("no data for this query in this time range", 404)
     const name = `${type.name}-${type.sampleType}-${new Date(r[0]).toISOString().replace(/[:.]/g, "-")}.pb.gz`
     return new Raw("application/vnd.google.protobuf", b[0] === 0x1f && b[1] === 0x8b ? b : gzipSync(b), { "Content-Disposition": `attachment; filename="${name}"` })
   },
@@ -568,7 +584,7 @@ const KINDS = ["network", "fsync", "db", "http", "grpc", "fs", "connect", "dns",
 const metricsCache = { at: 0, text: null, running: null }
 async function metrics() {
   if (Date.now() - metricsCache.at > 60e3)
-    metricsCache.running ??= request.exit(buildMetrics).then((text) => Object.assign(metricsCache, { at: Date.now(), text })).finally(() => { metricsCache.running = null })
+    metricsCache.running ??= request.run({ later: true, memo: new Map() }, buildMetrics).then((text) => Object.assign(metricsCache, { at: Date.now(), text })).finally(() => { metricsCache.running = null })
   const run = metricsCache.running
   if (metricsCache.text == null || Date.now() - metricsCache.at > 300e3) await run
   else run?.catch(() => {}) // a failed refresh is tried again at the next scrape
@@ -578,7 +594,7 @@ async function buildMetrics() {
   const { apps } = await api.apps(new URLSearchParams({ since: "5m" }))
   // shortcut: the 50 apps with the most wait; raise it if one Prometheus watches more apps through one page
   const top = apps.sort((a, b) => b.netNs + b.fsyncNs - a.netNs - a.fsyncNs).slice(0, 50) // null (no collector): 0
-  const hot = await pool(top.map((a) => () => request.run({ memo: new Map() }, () => api.app(new URLSearchParams({ container: a.container, version: a.version, namespace: a.namespace, match: "auto", since: "5m" }))).then((x) => x.hot, () => [])))
+  const hot = await pool(top.map((a) => () => request.run({ later: true, memo: new Map() }, () => api.app(new URLSearchParams({ container: a.container, version: a.version, namespace: a.namespace, match: "auto", since: "5m" }))).then((x) => x.hot, (e) => { console.error(`/metrics: no functions of ${a.container}: ${failure(e)[1]}`); return [] })))
   const lbl = (o) => `{${Object.entries(o).map(([k, v]) => `${k}="${String(v).replace(/[\\"]/g, "\\$&").replace(/\n/g, "\\n")}"`).join(",")}}`
   const m = {
     prioby_app_wait_seconds: ["Seconds the app waited in the last 5 minutes, by kind (network: database and other services; fsync: disk flushes).", []],
@@ -587,13 +603,13 @@ async function buildMetrics() {
     prioby_function_calls: ["Calls in the last 5 minutes of the functions in prioby_function_wait_seconds.", []],
   }
   top.forEach((a, i) => {
-    const app = { container: a.container, version: a.version, ...(a.namespace ? { namespace: a.namespace } : {}) }
+    const [container, workload] = a.container.split("/").reverse(), app = { container, ...(workload && { workload }), version: a.version, ...(a.namespace && { namespace: a.namespace }) }
     if (a.collector) for (const [kind, ns, calls] of [["network", a.netNs, a.netCalls], ["fsync", a.fsyncNs, a.fsyncCalls]]) {
       m.prioby_app_wait_seconds[1].push(lbl({ ...app, kind }) + " " + ns / 1e9)
       m.prioby_app_calls[1].push(lbl({ ...app, kind }) + " " + calls)
     }
     for (const h of hot[i]) {
-      const l = lbl({ ...app, ...(a.namespace ? { namespace: a.namespace } : {}), kind: KINDS[WAITS.findIndex((w) => w[0] === h.kind)], function: h.fn })
+      const l = lbl({ ...app, kind: KINDS[WAITS.findIndex((w) => w[0] === h.kind)], function: h.fn })
       m.prioby_function_wait_seconds[1].push(l + " " + h.ns / 1e9)
       m.prioby_function_calls[1].push(l + " " + h.calls)
     }
@@ -604,7 +620,7 @@ async function buildMetrics() {
 // The answers of the costliest endpoints, by URL: one still running is shared by every reader who asks for it (Live
 // mode, a reload, a second reader, however slow Parca is), and kept 10 s after it arrives. They run outside the
 // request's signal, so a reader who leaves cancels no one's; the DEADLINE still holds.
-const CACHED = new Set(["/api/app", "/api/apps", "/api/compare", "/api/sdk", "/api/fnseries", "/api/slow"]), answers = new Map()
+const CACHED = new Set(["/api/app", "/api/apps", "/api/compare", "/api/sdk", "/api/fnseries", "/api/slow", "/api/function", "/api/steps", "/api/dests", "/api/latency"]), answers = new Map()
 function cached(key, f) {
   for (const [k, e] of answers) if (e.done && Date.now() - e.done > 10e3) answers.delete(k)
   let e = answers.get(key)
@@ -618,6 +634,7 @@ function cached(key, f) {
 // A failed request in words: what is wrong, and what to do
 function failure(e) {
   if (e instanceof Bad) return [e.code, e.message]
+  if (e?.noData) return [404, e.message]
   if (e?.name === "TimeoutError") return [504, `Parca took longer than ${DEADLINE / 1e3} s to answer: it is busy, or this time range holds a lot of data. Pick a shorter time range, or try again in a minute.`]
   const c = e?.cause, why = c ? ` (${[c.code, c.message].filter(Boolean).join(": ")})` : ""
   if (e?.message === "fetch failed") return [502, `Parca at ${PARCA} did not answer${why}. Check that it is running and that PARCA is its address; if it just restarted, try again in a minute.`]
@@ -665,11 +682,12 @@ async function handle(req, res) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   const e = process.env
   if (!e.UI_USER !== !e.UI_PASSWORD) { console.error("UI_USER and UI_PASSWORD: set both, or neither"); process.exit(2) }
   if (users().some((u) => !/^[^:]+:./.test(u))) { console.error("UI_USERS: want user:password pairs, comma-separated"); process.exit(2) }
   const names = [e.UI_USER, ...users().map((u) => u.split(":")[0])].filter(Boolean)
   const login = [names.length && `basic auth for ${names.join(", ")}`, e.UI_TOKEN && "bearer token (UI_TOKEN)"].filter(Boolean).join(" or ")
+  process.on("SIGTERM", () => process.exit(0)) // as a container's first process it would run on until it is killed, and an upgrade waits for that
   server.listen(PORT, () => console.log(`prioby ui on :${PORT}, reading ${PARCA}${STATUS.length ? `, collectors ${STATUS.join(", ")}` : ""}; ${login ? `login: ${login}` : "no login (UI_USER/UI_PASSWORD or UI_TOKEN unset): open to anyone who can reach this port"}`))
 }

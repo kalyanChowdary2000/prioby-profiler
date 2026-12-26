@@ -1,7 +1,7 @@
 // The page's pure logic (ui/views.js), without a browser: node --test ui/views.test.mjs
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { compareRows, dataStart, rangeOf, timeOf, toLocalInput, sortValue, groupApps, healthLine, nodeMismatch, gettingStarted, compareWindows, compareCommand, buildsOf, chartTable } from "./views.js"
+import { compareRows, dataStart, rangeOf, timeOf, toLocalInput, sortValue, groupApps, healthLine, nodeMismatch, gettingStarted, compareWindows, compareCommand, buildsOf, fullName, chartTable, estimateRuns, waitTotals, ranFor } from "./views.js"
 import { WAITS } from "../tools/compare/compare.mjs"
 
 const side = (calls, nsPerCall) => ({ calls, ns: calls * nsPerCall, nsPerCall })
@@ -20,6 +20,11 @@ test("compareRows: every wait kind of compare.mjs has a row, past the kinds with
   // a route is no function: the page makes no link of it
   const [get] = compareRows({ waits: { [WAITS.at(-1)[0]]: [row("GET /", side(20, 1e6), side(20, 1e6), { route: true })] }, cpu: [] }, () => null, [])
   assert.deepEqual([get.route, get.what], [true, "per request"])
+})
+
+test("ranFor: an app that started a moment ago ran for the slices with data of it, not for the whole range", () => {
+  assert.equal(ranFor([[0, 0, 0, 2, 0], [0, 0, 0, 0, 7], [0, 0, 0, 0, 0]], 60e3), 120e3)
+  assert.equal(ranFor([[0, 0], [0, 0], [0, 0]], 60e3), 60e3) // all of it in the slice that is still filling
 })
 
 test("compareRows: what the gate said of each row, what got slower first", () => {
@@ -44,6 +49,12 @@ test("buildsOf: each build once, oldest first; a canary after the build it runs 
   const at = (version, namespace, last, cpuNs) => ({ container: "api", version, namespace, last, spark: { cpuNs } })
   const apps = [at("7", "staging", 50e5, [1, 1, 1, 1]), at("7", "prod", 99e5 + 1e4, [1, 1, 1, 1]), at("9", "prod", 99e5, [0, 0, 1, 1]), at("8", "prod", 60e5, [0, 1, 0, 0]), { ...at("1", "prod", 1e5, [1, 0, 0, 0]), container: "db" }]
   assert.deepEqual(buildsOf(apps, "api"), ["8", "7", "9"]); assert.deepEqual(buildsOf(apps, "api", "staging"), ["7"]); assert.deepEqual(buildsOf(apps, "shop"), [])
+})
+
+test("fullName: a link of v1.3.0 has a Kubernetes container's name alone", () => {
+  const apps = ["orders/app", "billing/web", "crm/web", "shop"].map((container) => ({ container, namespace: container.split("/")[0] }))
+  assert.deepEqual(["app", "shop", "orders/app", "web", "none", "pp"].map((x) => fullName(apps, x)), ["orders/app", "shop", "orders/app", "web", "none", "pp"])
+  assert.deepEqual([fullName(apps, "web", "crm"), fullName(apps, "web", "orders")], ["crm/web", "web"])
 })
 
 test("dataStart: the first slice with data, the server's dataFrom when given", () => {
@@ -120,4 +131,17 @@ test("compare by time: the windows from the URL, else the range and the period b
 test("chartTable: a row per time, a column per line, — for a gap", () => {
   const html = chartTable([{ name: "calls", points: [[0, 1], [10e3, 2]] }, { name: "per <call>", points: [[10e3, null]] }], (v) => `${v}/s`)
   assert.equal((html.match(/<tr>/g) ?? []).length, 3); assert.match(html, /per &lt;call&gt;/); assert.match(html, /<td class="n">2\/s<\/td><td class="n">—<\/td>/)
+})
+
+test("a function's share is of the app's own waits; without a function of its own, of all that was measured", () => {
+  const out = { waits: { Network: [], Disk: [] }, self: { Network: { getUser: 3, getOrders: 4 } }, unnamed: { Network: { a: { total: 200 } }, Disk: { a: { total: 5 } } } }
+  assert.deepEqual([waitTotals({ ...out, match: "own-code" }), waitTotals({ ...out, match: null })], [{ Network: 7, Disk: 0 }, { Network: 200, Disk: 5 }])
+})
+
+test("a function's runs, estimated from its steps: a connect and a DNS lookup come once per connection, not once per run", () => {
+  const part = (k, ...steps) => ({ sig: { k }, steps: steps.map(([fn, calls]) => ({ fn, calls })) })
+  assert.equal(estimateRuns([part("cpu", ["request", null]), part("net", ["request", 393]), part("connect", ["request", 1]), part("dns", ["request", 1])]), 393)
+  assert.equal(estimateRuns([part("connect", ["dial", 50])]), 50) // a function that only connects
+  assert.equal(estimateRuns([part("net", ["query", 100], ["call", 98]), part("disk", ["(itself)", 700])]), 100)
+  assert.equal(estimateRuns([part("net", ["query", 100], ["loop", 700])]), null)
 })

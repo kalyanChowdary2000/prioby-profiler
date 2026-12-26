@@ -2,8 +2,8 @@
 // No library: plain DOM and SVG.
 
 export const H = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c])
-export const fmt = (x, d = 1) => x == null || !isFinite(x) ? "—" : Number(x).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d })
-export const int = (x) => x == null ? "—" : Math.round(x).toLocaleString()
+export const fmt = (x, d = 1) => x == null || !isFinite(x) ? "—" : Number(x).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d })
+export const int = (x) => x == null ? "—" : Math.round(x).toLocaleString("en-US")
 export const pct = (x) => x == null || !isFinite(x) ? "—" : fmt(100 * x, 1) + "%"
 
 // ---------- time ----------
@@ -33,6 +33,8 @@ export function dataStart({ apps, from, to, buckets, dataFrom }) {
 export const ago = (t, now = Date.now()) => { if (!t) return "never"; const s = Math.round((now - t) / 1000); return s < 90 ? `${s} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago` }
 
 // ---------- apps ----------
+// how long an app ran in the range, in ms: the slices in which one of its lines has a value, at least one of them
+export const ranFor = (lines, slice) => slice * Math.max(1, lines[0].filter((_, i) => lines.some((l) => l[i])).length)
 const addNull = (x, y) => x == null && y == null ? null : (x ?? 0) + (y ?? 0) // null: not measured on any of them
 // Several /api/apps rows (builds of one app) as one, onto seed: totals and activity added, the latest data, every host
 export const mergeApps = (rows, seed) => rows.reduce((x, a) => ({ ...x, cpuNs: x.cpuNs + a.cpuNs, netNs: addNull(x.netNs, a.netNs), netCalls: addNull(x.netCalls, a.netCalls),
@@ -68,7 +70,7 @@ export function nodeMismatch(h) {
 export function healthLine(h, now = Date.now()) {
   if (h.parcaError) return { state: "bad", text: "Parca unreachable" }
   const n = h.nodes.length, fresh = (t) => t > 0 && now - t < FRESH
-  if (!n) return { state: "bad", text: "no data in Parca in the last hour" }
+  if (!n) return { state: "bad", text: "no collector data in Parca in the last hour" }
   const cpu = h.nodes.filter((x) => fresh(x.agent)).length, cols = h.nodes.filter((x) => fresh(x.collector)).length, down = h.collectors.filter((c) => c.error).length
   const last = Math.max(0, ...h.nodes.flatMap((x) => [x.agent, x.collector])), differ = nodeMismatch(h)
   return { state: !cpu ? "bad" : down || differ || cpu < n ? "warn" : "good",
@@ -111,6 +113,13 @@ export function compareCommand({ container, namespace, a, b, since, match, top, 
 }
 
 // An app's builds, oldest first: by their last data and, of two that still run (a canary), by which one started first
+// An app by the name in a link. Up to v1.3.0 a Kubernetes app had its container's name alone: app is orders/app now, when no other in the
+// link's namespace has it
+export function fullName(apps, name, namespace) {
+  const all = [...new Set(apps.filter((a) => !namespace || a.namespace === namespace).map((a) => a.container))], longer = all.filter((c) => c.endsWith(`/${name}`))
+  return !all.includes(name) && longer.length === 1 ? longer[0] : name
+}
+
 export function buildsOf(apps, container, namespace) {
   const by = new Map()
   for (const a of apps) if (a.container === container && a.version && (!namespace || a.namespace === namespace)) {
@@ -254,7 +263,8 @@ export function timeChart(el, { series, format = (v) => fmt(v), from, to, onRang
   const vmax = Math.max(...pts.map((p) => p[1])) || 1
   const L = Math.max(48, 12 + 7 * Math.max(...[0, 0.5, 1].map((f) => format(f * vmax).length))) // room for the longest axis label
   const x = (t) => L + ((t - t0) / Math.max(t1 - t0, 1)) * (W - L - R), y = (v) => T + (1 - v / vmax) * (Hh - T - B)
-  const ticks = [0, 0.5, 1].map((f) => f * vmax), times = Array.from({ length: 5 }, (_, i) => t0 + (i / 4) * (t1 - t0))
+  const ticks = [0, 0.5, 1].map((f) => f * vmax), parts = Math.max(1, Math.min(4, Math.floor((W - L - R) / (12 + 10 * timeOf(t0, t1 - t0).length)))) // as many times as fit: a letter takes 6 px, the last time stands left of its point
+  const times = Array.from({ length: parts + 1 }, (_, i) => t0 + (i / parts) * (t1 - t0))
   const path = (s) => {
     let d = "", pen = false
     for (const [t, v] of s.points) { if (v == null || !isFinite(v)) { pen = false; continue } d += `${pen ? "L" : "M"}${x(t).toFixed(1)},${y(v).toFixed(1)}`; pen = true }
@@ -266,7 +276,7 @@ export function timeChart(el, { series, format = (v) => fmt(v), from, to, onRang
   el.innerHTML = `<div class="chart-title small muted">${H(title)}${onRange ? " · drag across the chart to pick a time range" : ""}</div>
     <svg width="${W}" height="${Hh}" class="chart" role="img" aria-label="${H(title)}">
     ${ticks.map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" class="grid"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" class="axis">${H(format(v))}</text>`).join("")}
-    ${times.map((t) => `<text x="${x(t)}" y="${Hh - 6}" text-anchor="middle" class="axis">${timeOf(t, t1 - t0)}</text>`).join("")}
+    ${times.map((t, i) => `<text x="${x(t)}" y="${Hh - 6}" text-anchor="${i < parts ? "middle" : "end"}" class="axis">${timeOf(t, t1 - t0)}</text>`).join("")}
     ${shown.map((s, i) => `<path d="${path(s)}" fill="none" style="stroke:${s.color}" stroke-width="1.6"/>${dots(s, i)}`).join("")}
     <line class="cursor" y1="${T}" y2="${Hh - B}" visibility="hidden"/><rect class="sel" y="${T}" height="${Hh - T - B}" visibility="hidden"/>
     <rect class="hit" x="${L}" y="${T}" width="${W - L - R}" height="${Hh - T - B}" fill="transparent"/></svg>
@@ -332,3 +342,20 @@ export function sortValue(text) {
 }
 // numbers before text in either direction (text is mostly "—": nothing there)
 export const bySortValue = (dir) => (a, b) => typeof a === typeof b ? dir * (typeof a === "number" ? a - b : a.localeCompare(b)) : typeof a === "number" ? -1 : 1
+
+// the time waited per kind that a function's share is of: in the app's own code, each wait once, in its deepest own function
+// (idle threads and other waits outside your code are left out); when no function of the app's own is known, all that was measured
+export const waitTotals = (out) => Object.fromEntries(Object.keys(out.waits).map((t) => [t, out.match ? Object.values(out.self?.[t] ?? {}).reduce((x, y) => x + y, 0) : out.unnamed?.[t]?.a.total ?? 0]))
+
+// runs estimated from the steps: the call count most of its direct steps share (each within 5%); a function that
+// calls Postgres once and a service once per run has 2 round trips per run, and both steps count its runs
+export function estimateRuns(parts) {
+  // a connect and a DNS lookup come once per connection, not once per run: they count only for a function that does nothing else
+  const kinds = parts.filter((p) => p.sig.k !== "cpu"), often = kinds.filter((p) => p.sig.k !== "connect" && p.sig.k !== "dns")
+  const counts = (often.length ? often : kinds).flatMap((p) => p.steps.filter((s) => s.fn !== "(itself)" && s.calls > 0).map((s) => s.calls))
+  let best = null, votes = 0
+  for (const c of counts) { const n = counts.filter((x) => Math.abs(x - c) <= 0.05 * c).length; if (n > votes || (n === votes && c > best)) { best = c; votes = n } }
+  // one step, or steps that agree; steps that each run a different number of times (a loop running whatever it is
+  // given) say nothing about its runs
+  return counts.length === 1 || votes >= 2 ? best : null
+}

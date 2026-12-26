@@ -25,7 +25,10 @@ export function profileOf(stacks) {
 const WINDOW = 1e4, SAMPLE_NS = 1e9 / 19
 const TYPES = { net: "net_wait", fsync: "fsync_wait", async: "async_wait", lock: "lock_wait", in: "request_time" }
 const typesOf = (kind) => { const count = kind === "in" ? "requests" : "calls"; return [`prioby_${kind}:${TYPES[kind]}:nanoseconds:${count}:count:delta`, `prioby_${kind}:${count}:count:${count}:count:delta`] }
-const holds = (labels, [, k, op, v]) => { const x = v.replace(/\\(.)/g, "$1"); return op === "=~" ? k in labels && new RegExp(x).test(labels[k]) : ((labels[k] ?? "") === x) === (op === "=") }
+const holds = (labels, [, k, op, v]) => {
+  const x = v.replace(/\\(.)/g, "$1"), fits = () => new RegExp(x.replace("(?i)", ""), x.startsWith("(?i)") ? "i" : "").test(labels[k] ?? "")
+  return op === "=~" ? k in labels && fits() : op === "!~" ? !fits() : ((labels[k] ?? "") === x) === (op === "=")
+}
 export class FakeParca {
   data = [] // { type, labels, t, stacks }
   put(type, labels, t, stacks) { this.data.push({ type, labels, t, stacks }) }
@@ -44,7 +47,7 @@ export class FakeParca {
     return this
   }
   pick(query, from, to) {
-    const [, type, sel] = /^([^{]+)\{(.*)\}$/s.exec(query), ms = [...sel.matchAll(/(\w+)(=~|!=|=)"((?:[^"\\]|\\.)*)"/g)]
+    const [, type, sel] = /^([^{]+)\{(.*)\}$/s.exec(query), ms = [...sel.matchAll(/(\w+)(=~|!~|!=|=)"((?:[^"\\]|\\.)*)"/g)]
     return this.data.filter((x) => x.type === type && x.t >= Date.parse(from) && x.t <= Date.parse(to) && ms.every((m) => holds(x.labels, m)))
   }
   // [status, headers, body] of a request
@@ -54,6 +57,7 @@ export class FakeParca {
     const keep = (labels, names) => Object.fromEntries(names.filter((k) => labels[k] != null).map((k) => [k, labels[k]]))
     let out = null
     if (path === "types") out = { types: [...new Set(this.data.map((x) => x.type))].map((t) => { const [name, sampleType, sampleUnit, periodType, periodUnit, delta] = t.split(":"); return { name, sampleType, sampleUnit, periodType, periodUnit, delta: delta === "delta" } }) }
+    if (path === "labels") out = { labelNames: [...new Set(this.data.flatMap((x) => Object.keys(x.labels)))].sort() }
     if (path === "query_range") {
       const by = new Map(), step = parseInt(q.get("step")) * 1e3
       for (const x of this.pick(q.get("query"), q.get("start"), q.get("end"))) {

@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Prioby</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%231f6fd6'/%3E%3Cpath d='M4 12V8M8 12V4M12 12v-2' stroke='%23fff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
 <script>document.documentElement.dataset.theme = localStorage.getItem("prioby.theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")</script>
 <style>
   /* Theme: neutral surfaces, one blue accent. Metric colors are the validated reference slots (dataviz skill):
@@ -60,7 +61,7 @@
   h2 { font-size: 16px; margin: 28px 0 10px; letter-spacing: -.1px; }
   h3 { font-size: 12px; margin: 14px 0 6px; color: var(--mute); text-transform: uppercase; letter-spacing: .5px; }
   p.lead { color: var(--mute); margin: 0 0 16px; max-width: 90ch; }
-  .muted { color: var(--mute); } .small { font-size: 12.5px; } .mono, td.fn { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
+  .muted { color: var(--mute); } .small { font-size: 12.5px; } .mono, td.fn { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; } .mono { overflow-wrap: break-word; }
   td.fn { word-break: break-all; }
   .err { color: var(--bad); }
   .loading { color: var(--mute); padding: 18px 0; }
@@ -226,7 +227,7 @@
   h1.fnh { font-size: 20px; word-break: break-all; }
   .meta { color: var(--mute); font-size: 13px; margin: 2px 0 16px; }
   @media (max-width: 1100px) { .hero { grid-template-columns: 1fr; } }
-  @media (max-width: 900px) { .charts, .charts.three, .grid2, .steps { grid-template-columns: 1fr; } nav a { padding: 6px 8px; } }
+  @media (max-width: 900px) { .charts, .charts.three, .grid2, .steps { grid-template-columns: 1fr; } nav a { padding: 6px 8px; } header { height: auto; flex-wrap: wrap; gap: 8px 14px; padding: 8px 24px; } .seg, .hctl, .frow { flex-wrap: wrap; } }
 </style>
 <script type="module" src="app.js"></script>
 </head>

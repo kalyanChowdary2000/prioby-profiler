@@ -5,11 +5,11 @@ import assert from "node:assert/strict"
 import { gzipSync } from "node:zlib"
 import { createServer } from "node:http"
 import { execFile, spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { fnTotals, parseProfile, flameTree, neighbours, collect, compare, compareApp, report, cut, parcaClient, parseArgs, fnNames, matcher, noData, CPU, JS_CPU, WAITS, OWN, OWN_FILES, FOR_WORK } from "./compare.mjs"
+import { fnTotals, parseProfile, flameTree, neighbours, collect, compare, compareApp, report, cut, parcaClient, parseArgs, fnNames, matcher, noData, CPU, JS_CPU, WAITS, OWN, NATIVE, OWN_FILES, FOR_WORK, PROBE } from "./compare.mjs"
 import { FakeParca, profileOf, field, msg, packed, sample, str } from "./fake-parca.mjs"
 
 // strings: 0 "", 1 main, 2 handle, 3 score (inlined into handle), 4 query, 5 shop.go
@@ -34,8 +34,8 @@ test("each sample counts once per function, inlined functions included", () => {
   }
 })
 
-test("skipKernel leaves out the leaf frames with no file and no address", () => {
-  // strings: 1 tcp_sendmsg (no file), 2 listProducts (shop.go); a stack of kernel frames only keeps them
+test("bare leaves out the leaf frames with no file and no address, the kernel's up to v1.2.1", () => {
+  // strings: 1 tcp_sendmsg (no file), 2 listProducts (shop.go); a stack of such frames only keeps them
   const st = ["", "tcp_sendmsg", "listProducts", "shop.go"]
   const k = Buffer.from(msg(
     sample([1, 2], 30), sample([1], 5),
@@ -44,17 +44,20 @@ test("skipKernel leaves out the leaf frames with no file and no address", () => 
     ...st.map((s) => field(6, str(s))),
   ))
   assert.deepEqual({ ...fnTotals(k).fns }, { tcp_sendmsg: 35, listProducts: 30 })
-  assert.deepEqual({ ...fnTotals(k, { skipKernel: true }).fns }, { tcp_sendmsg: 5, listProducts: 30 })
+  assert.deepEqual({ ...fnTotals(k, { skipKernel: true }).fns }, { tcp_sendmsg: 35, listProducts: 30 }) // CPU: a C function of the program can have no file
+  assert.deepEqual({ ...fnTotals(k, { skipKernel: true, bare: true }).fns }, { tcp_sendmsg: 5, listProducts: 30 })
 })
 
 test("the collector's names: kernel functions have the file vmlinux; [libc.so.6] is native code with no name", () => {
   const st = ["", "tcp_sendmsg", "vmlinux", "[libc.so.6]", "?", "listProducts", "shop.go", "[not unwound]"]
   const one = (id, name, file) => [field(5, msg(field(1, id), field(2, name), ...(file ? [field(4, file)] : []))), field(4, msg(field(1, id), field(4, msg(field(1, id)))))]
-  const k = Buffer.from(msg(sample([1, 2, 3], 30), sample([1, 2], 7), sample([4], 2),
+  const k = Buffer.from(msg(sample([1, 2, 3], 30), sample([1, 2], 7), sample([1], 3), sample([4], 2),
     ...one(1, 1, 2), ...one(2, 3, 4), ...one(3, 5, 6), ...one(4, 7), ...st.map((s) => field(6, str(s)))))
-  const t = fnTotals(k, { skipKernel: true })
-  assert.deepEqual({ ...t.fns }, { listProducts: 30, "[not unwound]": 2 })
-  assert.equal(t.unnamed, 7)
+  for (const bare of [false, true]) {
+    const t = fnTotals(k, { skipKernel: true, bare })
+    assert.deepEqual({ ...t.fns }, { listProducts: 30, "[not unwound]": 2 })
+    assert.equal(t.unnamed, 10) // also the stack of the kernel alone
+  }
 })
 
 test("flame tree: root first, inlined frames below their caller, recursion as its own level, small nodes merged", () => {
@@ -74,6 +77,11 @@ test("flame tree: root first, inlined frames below their caller, recursion as it
   assert.equal(flameTree(parseProfile(p), 0).c.find((c) => c.n === "0x1f40").v, 5)
 })
 
+test("flame tree: what is under a node too small to draw is never opened, so a profile of many small stacks fits in the page's memory", () => {
+  const deep = [{ get fn() { throw new Error("opened") } }, { fn: "small", file: "" }]
+  assert.deepEqual(flameTree([{ value: 1e6, frames: [{ fn: "big", file: "" }] }, { value: 1, frames: deep }]).c.map((c) => [c.n, c.v]), [["big", 1e6], ["1 more under 0.1%", 1]])
+})
+
 test("callers and callees: each sample once, recursion not double counted", () => {
   const n = neighbours(parseProfile(p), "handle")
   assert.equal(n.total, 7e10 + 100)
@@ -81,6 +89,10 @@ test("callers and callees: each sample once, recursion not double counted", () =
   assert.deepEqual(n.callees, [["score", 7e10 + 100]]) // innermost handle calls score (inlined) in both samples
   assert.equal(n.file, "shop.go")
   assert.deepEqual(neighbours(parseProfile(p), "query").callees, [["(itself)", 7e10]])
+  // code without a name (Alpine's C library, a stripped one) is no step: what it calls is, and the kernel under it is not
+  const musl = ["[ld-musl-aarch64.so.1]", "?"], c = (f) => [f, "/src/a.c", 1], kernel = ["el0t_64_sync", "vmlinux"]
+  const alpine = parseProfile(profileOf([[[musl, c("main"), c("sort"), musl, musl, c("less")], 3], [[musl, c("main"), c("sort"), musl, kernel], 2]])), sort = neighbours(alpine, "sort")
+  assert.deepEqual([sort.callers, sort.callees, neighbours(alpine, "less").callers, neighbours(alpine, "main").callers], [[["main", 5]], [["less", 3], ["(itself)", 2]], [["sort", 3]], [["(root)", 5]]])
 })
 
 test("collect: a Bun app's JS CPU from the SDK replaces the agent's per function; other apps keep the agent's", async () => {
@@ -99,21 +111,21 @@ test("collect: a Bun app's JS CPU from the SDK replaces the agent's per function
     types: async () => types.map((name) => ({ name })),
     profile: async (q) => q.startsWith(JS_CPU) && sdk ? fnTotals(bun) : q.startsWith(CPU) ? { total: 100, fns: { el0_svc: 100 } } : { total: 0, fns: {} },
   })
-  const A = await collect(fake(["parca_agent", "prioby_cpu"], true), "^app$", null, [0, 1])
-  assert.equal(A.side.jsCpu, true); assert.equal(A.side.cpuFrom, "bun-sdk"); assert.equal(A.queries.cpu, `${JS_CPU}{container_id=~"ccc"}`)
-  assert.equal((await collect(fake(["parca_agent", "prioby_cpu"], true, true), "^app$", null, [0, 1])).side.cpuFrom, "ruby-collector")
+  const A = await collect(fake(["parca_agent", "prioby_cpu"], true), "app", null, [0, 1])
+  assert.equal(A.side.jsCpu, true); assert.equal(A.side.cpuFrom, "bun-sdk"); assert.equal(A.queries.cpu, `${JS_CPU}{container_id=~"^(?:ccc)$"}`)
+  assert.equal((await collect(fake(["parca_agent", "prioby_cpu"], true, true), "app", null, [0, 1])).side.cpuFrom, "ruby-collector")
   assert.equal(A.cpu.total, 40); assert.deepEqual({ ...A.cpu.fns }, { handleOrder: 40, priceOrder: 30, tax: 30, fib: 10 }); assert.equal(A.cpu.files.tax, "/w/app.ts")
   const tax = neighbours(parseProfile(bun), "tax")
   assert.equal(tax.file, "/w/app.ts"); assert.deepEqual(tax.lines, [[4, 30]]); assert.deepEqual(tax.callers, [["priceOrder", 30]])
   // a Node or Go app: no prioby_cpu type at all, or the type is there (a Bun app elsewhere) but not for this app
   for (const p of [fake(["parca_agent"], false), fake(["parca_agent", "prioby_cpu"], false)]) {
-    const B = await collect(p, "^app$", null, [0, 1])
-    assert.equal(B.side.jsCpu, false); assert.equal(B.queries.cpu, `${CPU}{container=~"^app$"}`); assert.deepEqual({ ...B.cpu.fns }, { el0_svc: 100 })
+    const B = await collect(p, "app", null, [0, 1])
+    assert.equal(B.side.jsCpu, false); assert.equal(B.queries.cpu, `${CPU}{container="app"}`); assert.deepEqual({ ...B.cpu.fns }, { el0_svc: 100 })
   }
   // an SDK build against one without: both sides on the agent's CPU, so the rows and the gate compare one measure
-  const [X, Y] = await Promise.all([collect(fake(["parca_agent", "prioby_cpu"], true), "^app$", null, [0, 1]), collect(fake(["parca_agent"], false), "^app$", null, [0, 1])])
+  const [X, Y] = await Promise.all([collect(fake(["parca_agent", "prioby_cpu"], true), "app", null, [0, 1]), collect(fake(["parca_agent"], false), "app", null, [0, 1])])
   const mixed = compare(X, Y)
-  assert.equal(mixed.sides.a.jsCpu, false); assert.equal(X.queries.cpu, `${CPU}{container=~"^app$"}`)
+  assert.equal(mixed.sides.a.jsCpu, false); assert.equal(X.queries.cpu, `${CPU}{container="app"}`)
   assert.deepEqual(mixed.cpuTotalNs, { a: 100, b: 100 }); assert.deepEqual(mixed.cpu.map((r) => [r.fn, r.a.share, r.b.share]), [["el0_svc", 1, 1]])
 })
 
@@ -159,20 +171,21 @@ test("compare: placeholders and unnamed stacks are reported apart, not ranked", 
   const none = fnTotals(null), title = WAITS[0][0], X = { side: { jsCpu: false }, cpu: none, calls: none, memory: {}, waits: Object.fromEntries(WAITS.map(([t]) => [t, { wait: t === title ? fnTotals(net) : none, calls: t === title ? { total: 40, fns: { "main.get": 20, "[not unwound]": 20 } } : none }])) }
   const out = compare(X, X)
   assert.deepEqual(out.waits[title].map((r) => r.fn), ["main.get"])
-  assert.deepEqual(out.unnamed[title].a, { total: 100, unnamed: 60, runtime: 0, notUnwound: 30 })
+  assert.deepEqual(out.unnamed[title].a, { total: 100, unnamed: 60, runtime: 0, runc: 0, notUnwound: 30 })
 })
 
-test("libc frames (no line info) are never rows; a stack named only by them is counted as runtime", () => {
+test("libc frames (no line info) and runc are never rows; a stack named only by them is counted apart", () => {
   // DNS from Bun: getaddrinfo > __res_context_send under an address; a Go call through libc recv keeps its Go row
   const b = profileOf([
     [[[0x3100947], ["getaddrinfo", "?"], ["__res_context_send", "?"], [0x10bfd7]], 40],
     [[["main.get", "main.go"], ["recv", "?"]], 10],
     [[["pg_main", "?"], ["epoll_wait"]], 5], // a C app's own function with no line info stays a row
     [[["main.get", "main.go"], ["?", "encoding/binary/binary.go", 117]], 7], [[["?", "?"]], 3], // Parca's name for one it could not name
+    [[["[runc]", "?"]], 6], // a health check starts
   ])
   const t = fnTotals(b)
   assert.deepEqual({ ...t.fns }, { "main.get": 17, pg_main: 5 })
-  assert.equal(t.runtime, 40); assert.equal(t.unnamed, 3)
+  assert.equal(t.runtime, 40); assert.equal(t.unnamed, 3); assert.equal(t.runc, 6)
 })
 
 // --- the gate, on two sides of ten minutes that Parca holds; every function changes by what its test says, no more
@@ -190,7 +203,7 @@ async function through(parca, f) {
   try { return await f(parcaClient("http://parca")) } finally { globalThis.fetch = real }
 }
 const WINDOWS = { a: { range: [A0, A0 + 10 * MIN - 1] }, b: { range: [B0, B0 + 10 * MIN - 1] } }
-const gated = (a, b, opts = {}, also = () => {}) => { const p = new FakeParca().side({ from: A0, ...a }).side({ from: B0, ...b }); also(p); return through(p, (c) => compareApp(c, { container: "^shop$", ...WINDOWS, ...opts })) }
+const gated = (a, b, opts = {}, also = () => {}) => { const p = new FakeParca().side({ from: A0, ...a }).side({ from: B0, ...b }); also(p); return through(p, (c) => compareApp(c, { container: "shop", ...WINDOWS, ...opts })) }
 const named = (out) => out.gate.slower.map((c) => c.fn)
 
 test("cut: parts of the same amount of work; a stretch without calls is no part of its own", () => {
@@ -303,6 +316,13 @@ test("gate: CPU for the same work: a function that had most of it already, a new
   assert.ok(Math.abs(fresh.cpu.find((r) => r.fn === "main.rest").ratio - 1) < 0.01)
 })
 
+test("gate: a kernel function is never what got slower: the program's function that called it is, or nobody by name", async () => {
+  const kernel = [["tcp_sendmsg", "vmlinux", 0], ["el0_svc", "vmlinux", 0]], c = (...fns) => [...kernel, ...fns.map((f) => [f, "?", 0])], cpu = (stack, n) => ({ cpu: [[stack, n], [c("parse_query"), 100]], net: [[c("read_reply"), 200, 5]] })
+  assert.deepEqual(named(await gated(cpu(c("send_reply"), 20), cpu(c("send_reply"), 200))), ["send_reply"])
+  const bare = await gated(cpu(kernel, 20), cpu(kernel, 200))
+  assert.deepEqual(named(bare), ["(no function of yours)"]); assert.ok(bare.cpu.every((r) => r.fn !== "tcp_sendmsg"))
+})
+
 test("gate: locks that are held longer; a disk that is slower is not the code", async () => {
   const lock = (ms) => ({ ...SAME, lock: [[own("main.locked"), 100, ms]] }), disk = (ms) => ({ ...SAME, fsync: [[own("main.save"), 100, ms]] })
   assert.deepEqual((await gated(lock(2), lock(20))).regressions, ["main.locked: 10 times the waiting for locks for the same work"])
@@ -325,6 +345,63 @@ test("gate: -in counts requests: an N+1 in the app's only calls, a slower route,
   // without it, nobody can tell an N+1 from more traffic
   const out = await gated(plain(10), plain(1000))
   assert.equal(out.gate.result, "unknown"); assert.match(out.gate.why[0], /^B made 100 times the calls of A for the same CPU, and nothing tells whether that is other traffic/)
+})
+
+test("gate: requests in a part of a side only (-in turned on or off, a start, nobody called): the same verdicts, and a note", async () => {
+  const shop = (ms, stock = 10, render = 1) => ({ cpu: [[own("main.orders", "main.render"), 30 * render], [own("main.orders"), 10]], net: [[db("main.orders"), 10, ms], [db("main.stock"), stock, 5, { dport: "8080" }]] }), asked = (n) => ({ in: [[own("main.orders"), n, 30, { route: "GET /orders", status: "2xx" }]] })
+  for (const [what, off, on, n = 10, len = 60] of [["on after a tenth", [0, 6], [6, 54]], ["on after 0.3", [0, 18], [18, 42]], ["on after half", [0, 30], [30, 30]], ["on after three quarters", [0, 45], [45, 15]], ["off after a quarter", [15, 45], [0, 15]], ["on for the last minute, 10 requests a call", [0, 54], [54, 6], 100], ["70 s, the first 10 off", [0, 1], [1, 6], 20, 7]]) {
+    const run = (b) => { const p = new FakeParca(); for (const [[from, k], more] of [[off, {}], [on, asked(n)]]) p.side({ from: A0 + from * 1e4, n: k, ...shop(10), ...more }); return through(p.side({ from: B0, n: len, ...b, ...asked(n) }), (c) => compareApp(c, { container: "shop", a: { range: [A0, A0 + len * 1e4 - 1] }, b: { range: [B0, B0 + len * 1e4 - 1] } })) }
+    for (const [change, b, want] of [["same", shop(10), []], ["slower query", shop(16), ["main.orders"]], ["N+1", shop(10, 40), ["main.stock"]], ["CPU", shop(10, 10, 3), ["main.render"]]]) {
+      const out = await run(b), told = out.gate.notes.filter((x) => /^(?:Requests were counted in only a part of the work of A|Too few requests were counted in A) \(was -in off/.test(x))
+      assert.deepEqual([out.gate.result, named(out), out.gate.why], [want.length ? "slower" : "pass", want, []], `${what}: ${change}`)
+      assert.equal(told.length, what === "on after a tenth" || len < 60 ? 0 : 1, `${what}: ${change}`)
+    }
+  }
+  // the CPU of a row is that of the time compared, not of the whole side
+  const p = new FakeParca().side({ from: A0, n: 30, ...shop(10) }).side({ from: A0 + 3e5, n: 30, ...shop(10), ...asked(10) }).side({ from: B0, ...shop(10), ...asked(10) })
+  const { cpu } = await through(p, (c) => compareApp(c, { container: "shop", ...WINDOWS })), r = cpu.find((x) => x.fn === "main.render"); assert.ok(Math.abs(r.ratio - 1) < 0.05, `${r.ratio}`)
+})
+
+test("gate: health checks are no measure of the work of a service whose requests are not counted (gRPC, HTTPS)", async () => {
+  const service = (k, render = 1) => ({ cpu: [[own("main.orders", "main.render"), 30 * k * render], [own("main.orders"), 10 * k]], net: [["main.user", 5], ["main.stock", 8], ["main.cart", 3]].map(([fn, ms], i) => [db("main.orders", fn), 20 * k, ms, { dport: `${8000 + i}` }]), in: [[own("main.healthz"), 2, 1, { route: "GET /healthz", status: "2xx" }]] })
+  for (const [k, render, want] of [[2, 1, []], [1, 1, []], [0.5, 1, []], [1, 3, ["main.render"]], [2, 3, ["main.render"]], [0.5, 3, ["main.render"]]]) assert.deepEqual(named(await gated(service(1), service(k, render))), want, `${k} times the traffic, render x${render}`)
+  const only = await gated({ ...service(1), net: [] }, { ...service(2), net: [] })
+  assert.deepEqual([only.gate.result, only.gate.why.length], ["unknown", 1]); assert.match(only.gate.why[0], /-in saw only health checks and metrics pages: requests over HTTPS, HTTP\/2 and gRPC are not counted\.$/)
+  // idle time after a load test is no part of it, however often the health check comes then
+  const idle = { cpu: [[[["main.loop", "/src/app/shop.go", 9]], 1]], in: service(1).in.map(([s, , ...x]) => [s, 10, ...x]) }, tested = (render) => gated({ ...service(1, 1), n: 30 }, { ...service(1, render), n: 30 }, { a: { range: [A0, A0 + 20 * MIN - 1] }, b: { range: [B0, B0 + 20 * MIN - 1] } }, (p) => { for (const from of [A0, B0]) p.side({ from: from + 3e5, n: 90, ...idle }) })
+  assert.deepEqual([named(await tested(1)), named(await tested(3))], [[], ["main.render"]])
+  const probes = ["/healthz", "/healthz/", "/health", "/api/health", "/orders/health", "/actuator/health/liveness", "/health/db", "/actuator/prometheus", "/-/healthy", "/-/ready", "/_health", "/health-check", "/health_checks", "/readiness_check", "/__heartbeat__", "/api/v1/ping", "/_ping", "/metrics", "/livez", "/live", "/up"].map((x) => `GET ${x}`)
+  for (const x of [...probes, "HEAD /ping"]) assert.ok(PROBE.test(x), x)
+  for (const x of ["HEAD /", "GET /", "GET /healthcare", "GET /patients/:id/health", "GET /orders/:id", "GET /orders/ready", "GET /matches/live", "GET /live-scores", "POST /ready-meals", "POST /v1/metrics", "GET /metrics/:id", "GET /shipping", "GET /signup", "other"]) assert.ok(!PROBE.test(x), x)
+})
+
+test("gate: with -in, a job beside steady requests is judged: one that runs for a moment once a minute, and one that runs for 20 minutes of an hour", async () => {
+  // one run a minute, in ten minutes; the time with its calls would be a part of its own if they decided where to cut
+  const app = (jobCalls) => (p, from) => { const steady = { cpu: [[own("main.orders"), 30]], net: [[db("main.orders"), 50, 10], [db("main.user"), 50, 3]], in: [[own("main.orders"), 50, 30, { route: "GET /orders", status: "2xx" }]] }; for (let k = 0; k < 10; k++) p.side({ from: from + k * MIN, n: 5, ...steady }).side({ from: from + k * MIN + 5e4, n: 1, ...steady, net: [...steady.net, [[["main.loadItem", "/src/app/job.go", 7], ...db().slice(1)], jobCalls, 4]] }) }
+  const run = (a, b) => { const p = new FakeParca(); app(a)(p, A0); app(b)(p, B0); return through(p, (c) => compareApp(c, { container: "shop", ...WINDOWS })) }
+  for (const [a, b, want] of [[20, 20, []], [20, 200, ["main.loadItem"]], [20, 2000, ["main.loadItem"]]]) assert.deepEqual(named(await run(a, b)), want, `${a} -> ${b}`)
+  // and a job for a third of the time: that time is cut finer, or too few parts would have its query
+  const hour = { a: { range: [A0, A0 + 60 * MIN - 1] }, b: { range: [B0, B0 + 60 * MIN - 1] } }, shop = { cpu: [[own("main.orders"), 30]], net: [[db("main.orders"), 20, 5], [db("main.user"), 20, 3]], in: [[own("main.orders"), 40, 20, { route: "GET /orders", status: "2xx" }]] }
+  const nightly = (ms) => (p, from) => p.side({ from, n: 90, ...shop }).side({ from: from + 15 * MIN, n: 120, ...shop, net: [...shop.net, [db("main.export"), 100, ms]] }).side({ from: from + 35 * MIN, n: 150, ...shop })
+  for (const [ms, want] of [[8, []], [40, ["main.export"]]]) { const p = new FakeParca(); nightly(8)(p, A0); nightly(ms)(p, B0); assert.deepEqual(named(await through(p, (c) => compareApp(c, { container: "shop", ...hour }))), want, `${ms} ms`) }
+  // a function that A ran only in its start, before the first request, and B in every request: no number says how much more that is
+  const loads = (cpu) => (p, from) => p.side({ from, n: 18, cpu: [[[["main.loadConfig", "/src/app/shop.go", 7]], 30]], net: [[[["main.loadConfig", "/src/app/shop.go", 7], ...db().slice(1)], 100, 4]] }).side({ from: from + 3 * MIN, n: 60, ...shop, cpu: [...shop.cpu, ...cpu] })
+  { const p = new FakeParca(); loads([])(p, A0); loads([[own("main.orders", "main.loadConfig"), 15]])(p, B0); const o = await through(p, (c) => compareApp(c, { container: "shop", a: { range: [A0, A0 + 13 * MIN - 1] }, b: { range: [B0, B0 + 13 * MIN - 1] } })); assert.match(o.gate.slower[0].text, /^many times the CPU per request/); assert.ok(!/Infinity/.test(report("shop", { container: "shop", ...o }))) }
+  // few calls in all, requests all the time: none of it is "only a part"
+  const quiet = { cpu: [[own("main.orders"), 30]], in: [[own("main.orders"), 100, 5, { route: "GET /orders", status: "2xx" }]] }, once = { from: A0 + 3e5, n: 1, net: [[db("main.settings"), 1, 5]] }
+  const few = await gated(quiet, quiet, {}, (p) => p.side(once).side({ ...once, from: B0 + 3e5 }).side({ ...once, from: B0 }))
+  assert.deepEqual([few.gate.result, few.gate.notes.filter((x) => /only a part/.test(x))], ["pass", []])
+})
+
+test("gate: with -in, a loop or a timer that calls and computes the same while B gets fewer requests is not slower, a handler that needs twice the CPU is", async () => {
+  const refresh = [["main.refresh", "/src/app/shop.go", 42]]
+  // main.settings: read from the database every 10 s, by the request that finds them too old. Go sends a small answer when the handler has returned
+  const app = (k, render, answer) => ({ cpu: [[own("main.orders", "main.render"), 30 * k * render], [own("main.orders"), 10 * k], [refresh, 6]],
+    net: [[db("main.orders"), 20 * k, 5], [db("main.orders", "main.settings"), 1, 5], [[...refresh, ...db().slice(1)], 10, 8, { dport: "6379" }]], in: [[answer, 20 * k, 30, { route: "GET /orders", status: "2xx" }]] })
+  for (const answer of [own("main.orders"), own()]) for (const k of [0.75, 0.5, 0.33]) for (const [render, want] of [[1, ["pass", []]], [2, ["slower", ["main.render"]]]]) {
+    const out = await gated(app(1, 1, answer), app(k, render, answer))
+    assert.deepEqual([out.gate.result, named(out)], want, `${k} times the requests, render x${render}`)
+  }
 })
 
 test("gate: what cannot be compared is no pass, and says why in a sentence", async () => {
@@ -355,8 +432,8 @@ test("gate: what cannot be compared is no pass, and says why in a sentence", asy
 
 test("a side without data, or a filter that matches nothing, is an error that says what there is", async () => {
   const v = (version) => ({ ...SAME, labels: { version, container_id: version } })
-  await assert.rejects(gated(v("1.0"), v("2.0"), { a: { version: "9", range: WINDOWS.a.range } }), /^Error: A: no data for container shop in version 9 between .*\. It has data then in version 1\.0\.$/)
-  await assert.rejects(gated(SAME, SAME, { container: "^shp$" }), /^Error: A: no data for container shp between .*\. Containers with data then: shop\.$/)
+  await assert.rejects(gated(v("1.0"), v("2.0"), { a: { version: "9", range: WINDOWS.a.range } }), /^Error: A: no data for app shop in version 9 between .*\. It has data then in version 1\.0\.$/)
+  await assert.rejects(gated(SAME, SAME, { container: "shp" }), /^Error: A: no data for app shp between .*\. Apps with data then: shop\.$/)
   await assert.rejects(gated(SAME, SAME, { match: matcher("^shop\\.") }), /no function on either side matches '\^shop\\\.'\. Copy the name/)
   await assert.rejects(gated(SAME, SAME, { fns: ["main.getUzer"] }), /no data on either side for main\.getUzer/)
 })
@@ -373,6 +450,29 @@ test("Parca's answers: no series is no data, and one that broke off, a login pag
   await assert.rejects(gated(SAME, SAME, {}, (p) => { const answer = p.answer.bind(p); p.answer = (url) => { if (url.pathname.endsWith("/query") && ++merges === 5) p.data = []; return answer(url) } }), /Parca dropped data while it was read/)
 })
 
+test("two builds in one Kubernetes pod (a StatefulSet's keeps its name): each has the SDK data of its own time", async () => {
+  const p = new FakeParca(), pod = { pod: "shop-0", namespace: "prod" }, range = [A0, B0 + 10 * MIN], side = (version) => ({ version, range })
+  for (const [from, version, ms] of [[A0, "1", 5], [B0, "2", 50]]) p.side({ from, cpu: CPUS, labels: { ...pod, version, container_id: "c" + version } }).side({ from, async: [[own("main.getUser"), 100, ms, { kind: "db" }]], labels: { ...pod, container_id: undefined } })
+  const { gate, waits } = await through(p, (c) => compareApp(c, { container: "shop", a: side("1"), b: side("2") })), [row] = waits["Async database calls (SDK)"]
+  assert.equal(gate.result, "slower"); assert.deepEqual([row.a, row.b].map((x) => Math.round(x.nsPerCall / 1e6)), [5, 50])
+})
+
+test("a StatefulSet's builds are told apart to 10 s in a range of a day; after a rollback a side is the time since", async () => {
+  const p = new FakeParca(), pod = { pod: "shop-0", namespace: "prod" }, day = [B0 - 864e5, B0], ago = (min) => B0 - min * MIN
+  for (const [from, to, version, id] of [[90, 20, "1", "a"], [20, 15, "2", "b"], [15, 5, "1", "c"], [5, 0, "3", "d"]]) for (const labels of [{ version, container_id: id }, { container_id: undefined }]) p.side({ from: ago(from), n: (from - to) * 6, labels: { ...pod, ...labels }, ...(labels.version ? { cpu: CPUS } : { async: [[own("main.getUser"), 100, 5, { kind: "db" }]] }) })
+  await through(p, async (c) => {
+    for (const [version, from, to] of [["1", 15, 5], ["2", 20, 15], ["3", 5, 0]]) {
+      const { side } = await collect(c, "shop", version, day)
+      assert.ok(side.cut && [[side.from, from], [side.to, to]].every(([at, min]) => Math.abs(Date.parse(at) - ago(min)) <= 10e3), `${version}: ${side.from} to ${side.to}`)
+    }
+    assert.ok(!(await collect(c, "shop", null, day)).side.cut)
+    // two pods, and version 2 beside another one all of its time
+    for (const [from, to, version, id] of [[90, 18, "1", "e"], [18, 0, "3", "f"]]) p.side({ from: ago(from), n: (from - to) * 6, cpu: CPUS, labels: { ...pod, pod: "shop-1", version, container_id: id } })
+    p.side({ from: ago(20), n: 12, cpu: CPUS, labels: { ...pod, pod: "shop-1", version: "2", container_id: "g" } })
+    await assert.rejects(collect(c, "shop", "2", [ago(20), ago(16)]), /version 2 of shop never ran alone in its pods/)
+  })
+})
+
 test("SDK data of a Kubernetes pod joins by pod and container when it has no container id", async () => {
   const sdk = (from, ms, l) => (p) => { p.side({ from, cpu: CPUS, labels: { pod: "shop-1", namespace: "prod" } }); p.side({ from, async: [[own("main.getUser"), 100, ms, { kind: "db" }], [own("main.getOrders"), 100, 8, { kind: "db" }], [own("main.list"), 100, 8, { kind: "db" }]], labels: { pod: "shop-1", container_id: undefined, ...l } }) }
   for (const l of [{ namespace: "prod" }, {}]) assert.deepEqual(named(await gated({}, {}, {}, (p) => { sdk(A0, 5, l)(p); sdk(B0, 25, l)(p) })), ["main.getUser"], JSON.stringify(l))
@@ -381,9 +481,11 @@ test("SDK data of a Kubernetes pod joins by pod and container when it has no con
 })
 
 test("the app's own code, by name and file, and library calls that wait for work", () => {
-  for (const [fn, file] of [["main.handle", "/src/shop.go"], ["getUser", "/app/src/users.ts"], ["void com.shop.Cart.add(int)", "Cart.java"], ["price", "/$bunfs/root/shop"], ["Orders#index", "/app/orders.rb"]]) assert.ok(OWN.test(fn, file), fn)
-  for (const [fn, file] of [["net/http.(*conn).serve", GO + "net/http/server.go"], ["net/http.(*conn).serve", "net/http/server.go"], ["main.parseSignal", "github.com/opencontainers/runc/kill.go"], ["github.com/opencontainers/runc/libcontainer.verifyCwd", "errors/errors.go"], ["_.goready.func1", "/opt/homebrew/Cellar/go/1.27.4/libexec/src/runtime/chan.go"], ["query", "/app/node_modules/pg/client.js"], ["processTicksAndRejections", "node:internal/process/task_queues"], ["void java.lang.Thread.run()", "Thread.java"],
-    ["execute", "/usr/lib/python3/site-packages/psycopg/cursor.py"], ["github.com/lib/pq.(*conn).query", "/go/pkg/mod/github.com/lib/pq@v1.10.9/conn.go"], ["tcp_recvmsg", ""], ["Npgsql.NpgsqlCommand.ExecuteReader", "Npgsql.dll"]]) assert.ok(!OWN.test(fn, file), fn)
+  for (const [fn, file] of [["main.handle", "/src/shop.go"], ["getUser", "/app/src/users.ts"], ["void com.shop.Cart.add(int)", "Cart.java"], ["price", "/$bunfs/root/shop"], ["Orders#index", "/app/orders.rb"], ["serve", "app.py"], ["main.queryInventory", GO + "database/sql/sql.go"]]) assert.ok(OWN.test(fn, file), fn)
+  for (const [fn, file] of [["net/http.(*conn).serve", GO + "net/http/server.go"], ["net/http.(*conn).serve", "net/http/server.go"], ["main.parseSignal", "github.com/opencontainers/runc/kill.go"], ["main.init.0", GO + "os/file.go"], ["github.com/opencontainers/runc/libcontainer.verifyCwd", "errors/errors.go"], ["_.goready.func1", "/opt/homebrew/Cellar/go/1.27.4/libexec/src/runtime/chan.go"], ["query", "/app/node_modules/pg/client.js"], ["processTicksAndRejections", "node:internal/process/task_queues"], ["void java.lang.Thread.run()", "Thread.java"],
+    ["execute", "/usr/lib/python3/site-packages/psycopg/cursor.py"], ["_run_module_as_main", "runpy.py"], ["_find_and_load", "_bootstrap.py"], ["github.com/lib/pq.(*conn).query", "/go/pkg/mod/github.com/lib/pq@v1.10.9/conn.go"], ["tcp_recvmsg", ""], ["Npgsql.NpgsqlCommand.ExecuteReader", "Npgsql.dll"],
+    ["capture", "/opt/prioby/index.cjs"], ["call", "/opt/prioby/prioby.rb"], ["<module>", "/opt/prioby/prioby/autoload/sitecustomize.py"], ["void prioby.Agent.send()", "Agent.java"], ["Prioby.Hooks.Send", "Prioby.dll"]]) assert.ok(!OWN.test(fn, file), fn)
+  assert.ok(NATIVE.test("Cart::total(int)", "/src/cart.cc") && !NATIVE.test("uv__run_timers", "/home/iojs/build/ws/deps/uv/src/timer.c"))
   for (const s of ["BLPOP", "github.com/redis/go-redis/v9.cmdable.BRPop", "bzpopmin", "XREADGROUP", "github.com/redis/go-redis/v9.cmdable.XReadGroup", "org.apache.kafka.clients.consumer.KafkaConsumer.poll(java.time.Duration)", "github.com/segmentio/kafka-go.(*reader).read", "(*Client).ReceiveMessage", "PollWorkflowTaskQueue", "drain_events", "Sidekiq::BasicFetch#retrieve_work"]) assert.ok(FOR_WORK.test(s), s)
   for (const s of ["GET", "SELECT orders", "net/http.(*http2muxReader).Read", "void java.util.ArrayList.forEach(java.util.function.Consumer)", "database/sql.(*DB).QueryContext", "publish", "(*Conn).ReadMessage"]) assert.ok(!FOR_WORK.test(s), s)
 })
@@ -420,9 +522,17 @@ test("command line: exit 0, 1 and 2, a whole container name, and a report withou
     assert.equal(slow, 1); assert.match(text, /1 container \(shop\)/); assert.equal(says, "shop got slower:\nmain.getUser: a network call to :5432 takes 25 ms, was 5.0 ms (5.0 times)\n"); assert.equal(same, 0); assert.match(good, /\nshop-worker did not get slower \(6 functions judged\)\n$/)
     assert.equal(recent, 2); const [from, to] = /between (\S+) and (\S+)\./.exec(empty).slice(1).map(Date.parse); assert.equal(to - from, 30 * MIN); assert.ok(Math.abs(Date.now() - to - 30 * MIN) < MIN)
     assert.equal(report, 0); assert.match(open, /\*\*More than 25% slower for the same work\.\*\* Report only: no --fail-over was given\.\n/)
-    assert.equal(none, 2); assert.match(why, /^could not compare: A: no data for container sho /)
+    assert.equal(none, 2); assert.match(why, /^could not compare: A: no data for app sho /)
     assert.equal(down, 2); assert.match(refused, /^could not compare: Parca at 127\.0\.0\.1:9 gave no complete answer \([^)]+\)/)
   })
+})
+
+test("started through a link, the gate and the page run: a gate that did nothing would pass", async () => {
+  const dir = temp(), link = (name, file) => { symlinkSync(fileURLToPath(new URL(file, import.meta.url)), join(dir, name)); return join(dir, name) }
+  const [[code, , says], [page, , wants]] = await Promise.all([run(process.execPath, [link("gate.mjs", "compare.mjs"), "--container", "shop", "--a", "60m/30m", "--b", "30m/now", "--parca", "127.0.0.1:9"]), run(process.execPath, [link("page.mjs", "../../ui/server.mjs")], { UI_USER: "a" })])
+  assert.equal(code, 2); assert.match(says, /^could not compare: Parca at 127\.0\.0\.1:9 gave no complete answer/); assert.equal(page, 2); assert.match(wants, /set both, or neither/)
+  const piped = spawnSync(process.execPath, ["--input-type=module", "-", "--container", "shop", "--a", "60m/30m", "--b", "30m/now", "--parca", "127.0.0.1:9"], { input: readFileSync(new URL("compare.mjs", import.meta.url)), encoding: "utf8" }) // curl ... | node -
+  assert.equal(piped.status, 2); assert.match(piped.stderr, /^could not compare: Parca at 127\.0\.0\.1:9/)
 })
 
 // The Action's three steps (compare, comment, fail), run by bash as GitHub runs them. gh is a stand-in that keeps the
@@ -459,7 +569,7 @@ test("the GitHub Action: result, one comment per app, the reason when it fails",
     assert.deepEqual([open.result, open.code], ["slower", "0"]); assert.match(list()[3].body, / Report only: no --fail-over was given\./)
     // no data, or a Node that ends with exit code 1, is no verdict; a comment that cannot be written fails nothing
     const none = await use({ CONTAINER: "shp" }); writeFileSync(join(bin, "node"), readFileSync(join(bin, "crash")), { mode: 0o755 }); const crash = await use({ CONTAINER: "quiet", FORK: "1" })
-    assert.deepEqual([none.result, none.code, none.fail[0]], ["error", "2", 2]); assert.match(list()[4].body, /### Prioby could not compare `shp`\n\n    could not compare: A: no data for container shp /)
+    assert.deepEqual([none.result, none.code, none.fail[0]], ["error", "2", 2]); assert.match(list()[4].body, /### Prioby could not compare `shp`\n\n    could not compare: A: no data for app shp /)
     assert.deepEqual([crash.result, crash.code, crash.comment[0]], ["error", "2", 0]); assert.match(crash.comment[1], /^::warning title=Prioby::Could not write the comment .*HTTP 403/); assert.match(readFileSync(crash.report, "utf8"), /    node: out of memory/)
   })
 })

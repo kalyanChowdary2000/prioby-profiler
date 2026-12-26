@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Compare one app before and after a change (two builds, or two time windows), per function, and say if it got slower:
-//   CPU (stock agent): CPU time, share of the app's CPU; with the collector's -calls (prioby_calls) also calls and
+//   CPU (collector):   CPU time, share of the app's CPU; with the collector's -calls (prioby_calls) also calls and
 //                      CPU per call
 //   waits (collector): database and other services (prioby_net), disk flushes (prioby_fsync): calls, time,
 //                      time per call
@@ -11,13 +11,14 @@
 //   <side>        version=<v>      the app's build, by its version label (searched in the last --since)
 //                 <from>/<to>      a time window: 60m/30m (minutes ago), 30m/now, ISO times (2026-12-16T14:46:40Z)
 //                                  or epoch ms
-//   --container   the app's container name, as the page's Apps list shows it: the whole name, or a regular expression
-//                 for it that takes several (replicas: 'shop-.*')
+//   --container   the app's name as the page's Apps list shows it: the whole name (a container's; in Kubernetes the
+//                 workload's too where it differs: orders/app), or a regular expression for it that takes several
+//                 (replicas: 'shop-.*')
 //   --namespace   only this Kubernetes namespace (the same container name in staging and prod)
 //   --since       how far back version sides look (default 1h; s, m, h, d)
 //   --fail-over N exit 1 if a function takes more than N percent longer for the same work (time per call, CPU, lock
-//                 waits), makes half more calls for it, or fails twice as often; 25 needs no tuning (25% works too).
-//                 Without it: the same report, judged at 25, and exit 0
+//                 waits), makes half more calls for it (three times as many when it is not sure of the traffic), or fails twice as often; 25 needs no tuning (25% works too).
+//                 Without it: the same report, judged at 25, and exit 0 (2 when Parca has nothing at all of a side)
 //   --match re    judge and show only the functions whose name matches this regular expression, e.g. '^main\.' (Go), or
 //                 own-files (the app's own JavaScript, TypeScript, Python and Ruby files). Seldom needed: without it
 //                 the whole app is judged, and the tables show its own code
@@ -31,10 +32,10 @@
 // Exit codes: 0 nothing got slower, 1 something did, 2 could not compare (a side without data or with too little, sides
 // measured by two versions of Prioby, a bad option); it says why.
 // With a Parca agent of your own: it needs the relabel rules of deploy/parca-agent.yaml (container, container_id, version).
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { gunzipSync } from "node:zlib"
-import { fileURLToPath, pathToFileURL } from "node:url"
+import { fileURLToPath } from "node:url"
 
 // --- pprof (the format Parca returns), decoded with no library ---
 function varint(b, i) { let x = 0, m = 1, c; do { c = b[i++]; x += (c & 0x7f) * m; m *= 128 } while (c & 0x80); return [x, i] }
@@ -63,8 +64,9 @@ const GENERIC = /^(?:<anonymous>|\(anonymous\)|anonymous|<lambda>|<module>|<list
 const JS_GENERIC = /\.\.\.\)|^(?:<anonymous> in .*|\(module\)|fetch|GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/
 const keyed = (f) => f.file && (GENERIC.test(f.fn) || (JS.test(f.file) && JS_GENERIC.test(f.fn))) ? { ...f, fn: `${f.fn} (${f.file.split("/").filter(Boolean).slice(-3).join("/")})` } : f
 // match=own-files: the app's own JavaScript, TypeScript, Python and Ruby files, not dependencies or the runtime (by the
-// frame's file; used as a pattern with test(fn, file)). The page and this CLI judge the same functions with it.
-export const SRC = /\.(?:[cm]?[jt]sx?|py|rb)$|^\/\$bunfs\//, DEP = /node_modules\/|site-packages\/|dist-packages\/|\/gems\/|\/lib\/(?:python\d|ruby\/)|^(?:node|internal|bun):|^<frozen /
+// frame's file; used as a pattern with test(fn, file)). The page and this CLI judge the same functions with it. The bare
+// names at the end of DEP are Python's frozen modules: the profiler gives <frozen runpy> as runpy.py, with no folder.
+export const SRC = /\.(?:[cm]?[jt]sx?|py|rb)$|^\/\$bunfs\//, DEP = /node_modules\/|\/prioby\/(?:index\.cjs|prioby\.rb|prioby\/)|site-packages\/|dist-packages\/|\/gems\/|\/lib\/(?:python\d|ruby\/)|^(?:node|internal|bun):|^(?:<frozen .*|(?:_bootstrap|_bootstrap_external|zipimport|runpy|abc|codecs|io|_collections_abc|_sitebuiltins|genericpath|posixpath|os|site|stat)\.py)$/
 export const OWN_FILES = { source: "own-files", test: (fn, file) => SRC.test(file ?? "") && !DEP.test(file) }
 // A pattern typed for function names: a regular expression, or the plain text of a name, which may read as one: app.get("/orders", ...)
 export const matcher = (s) => {
@@ -120,58 +122,53 @@ export function parseProfile(gz) {
 
 // Per function: the value of the samples whose stack holds it, each sample once (inlined functions included: every
 // line of a location counts). Also the profile total.
-// skipKernel: Prioby's wait stacks start (leaf first) with kernel frames, named with the file vmlinux (none up to v1.2.1);
-// they are never the app's code, so they are left out (a stack with nothing else keeps them).
+// skipKernel: the kernel's functions (file vmlinux) are never the app's code, so they are no rows. bare: up to v1.2.1 they had no
+// file in Prioby's wait stacks, which start (leaf first) with them; a stack with nothing else keeps those.
 // unnamed: the value of the samples with no named frame (only addresses: JIT code, a binary with no symbols);
 // runtime: of the samples named only by libc frames (getaddrinfo, epoll_wait, pthread_*), which are never rows
+// runc: of Docker starting the container, a health check or a docker exec in it, which the collector writes as [runc]
 // gz null: no data
 export const fnTotals = (gz, opts) => totals(gz ? parseProfile(gz) : [], opts)
-function totals(samples, { skipKernel = false } = {}) {
+function totals(samples, { skipKernel = false, bare = false } = {}) {
   const fns = Object.create(null), files = Object.create(null) // a function may be called toString or constructor
-  let total = 0, unnamed = 0, runtime = 0
+  let total = 0, unnamed = 0, runtime = 0, runc = 0
   for (const s of samples) {
     total += s.value
-    const names = new Set(), i = skipKernel ? s.frames.findIndex((f) => (f.file && f.file !== "vmlinux") || f.address) : 0
+    const names = new Set(), i = bare ? s.frames.findIndex((f) => (f.file && f.file !== "vmlinux") || f.address) : 0
     let lib = false
-    for (const fr of i > 0 ? s.frames.slice(i) : s.frames) if (libc(fr)) lib = true; else if (!fr.address) { names.add(fr.fn); if (fr.file) files[fr.fn] = fr.file }
+    for (const fr of i > 0 ? s.frames.slice(i) : s.frames) if (libc(fr)) lib = true; else if (!fr.address && !(skipKernel && fr.file === "vmlinux")) { names.add(fr.fn); if (fr.file) files[fr.fn] = fr.file }
     for (const n of names) fns[n] = (fns[n] ?? 0) + s.value
     if (names.size) continue
-    if (lib) runtime += s.value; else unnamed += s.value
+    if (lib) runtime += s.value; else if (s.frames[0]?.fn === "[runc]") runc += s.value; else unnamed += s.value
   }
-  return { total, fns, files, unnamed, runtime }
+  return { total, fns, files, unnamed, runtime, runc }
 }
 
 // The flame graph: a tree from the root, children merged by function name, each node with its total, its own
 // (self) value, its file and its busiest lines. Children under minShare of the total are merged into one node
-// that says how many it holds.
+// that says how many it holds; they are never opened, so the memory follows what is drawn and not the number of different stacks.
 export function flameTree(samples, minShare = 0.001) {
-  const root = { n: "all", v: 0, s: 0, f: "", l: new Map(), c: new Map() }
-  for (const { frames, value } of samples) {
-    root.v += value
-    let node = root
-    for (let i = frames.length - 1; i >= 0; i--) {
-      const fr = frames[i]
-      let ch = node.c.get(fr.fn)
-      if (!ch) node.c.set(fr.fn, ch = { n: fr.fn, v: 0, s: 0, f: fr.file, l: new Map(), c: new Map() })
-      ch.v += value
-      if (fr.line) ch.l.set(fr.line, (ch.l.get(fr.line) ?? 0) + value)
-      node = ch
+  const value = (list) => list.reduce((t, s) => t + s.value, 0), min = value(samples) * minShare
+  const node = (n, through, depth) => { // through: the samples whose stack has it, as its depth-th frame from the root
+    const kids = new Map(), lines = new Map(), at = ({ frames }, d) => frames[frames.length - d], file = at(through[0] ?? { frames: [] }, depth)?.file
+    let self = 0
+    for (const s of through) {
+      const line = at(s, depth)?.line, below = at(s, depth + 1)
+      if (line) lines.set(line, (lines.get(line) ?? 0) + s.value)
+      if (!below) self += s.value
+      else if (kids.has(below.fn)) kids.get(below.fn).push(s)
+      else kids.set(below.fn, [s])
     }
-    node.s += value
-  }
-  const min = root.v * minShare
-  const plain = (node) => {
-    const kids = [...node.c.values()].sort((a, b) => b.v - a.v), small = kids.filter((k) => k.v < min)
-    const c = kids.filter((k) => k.v >= min).map(plain)
+    const sized = [...kids].map(([fn, list]) => ({ fn, list, v: value(list) })).sort((a, b) => b.v - a.v), small = sized.filter((k) => k.v < min), c = []
+    for (const k of sized) if (k.v >= min) c.push(node(k.fn, k.list, depth + 1))
     if (small.length) c.push({ n: `${small.length} more under ${100 * minShare}%`, v: small.reduce((t, k) => t + k.v, 0), s: 0, other: true, c: [] })
-    const out = { n: node.n, v: node.v, s: node.s, c }
-    if (node.f) out.f = node.f
-    if (node.l.size) out.l = [...node.l].sort((a, b) => b[1] - a[1]).slice(0, 5)
-    return out
+    return { n, v: value(through), s: self, c, ...(file && { f: file }), ...(lines.size && { l: [...lines].sort((a, b) => b[1] - a[1]).slice(0, 5) }) }
   }
-  return plain(root)
+  return node("all", samples, 0)
 }
 
+// the next function up or down a stack, past code without a name (Alpine's C library, a stripped one); the kernel below such code is none
+const next = (frames, from, d) => { let i = from + d; while (frames[i]?.address) i += d; return i !== from + d && frames[i]?.file === "vmlinux" ? undefined : frames[i]?.fn }
 // Who called a function and what it called, each sample once: the caller of its outermost frame, the callee of
 // its innermost one ("(itself)": the sample ends in the function). Functions with one name in several files are one here:
 // file is the one with the most time, lines are its lines.
@@ -183,7 +180,7 @@ export function neighbours(samples, fn) {
     frames.forEach((fr, i) => { if (fr.fn === fn) { if (inner < 0) inner = i; outer = i; const f = files.get(fr.file) ?? { v: 0, lines: new Map() }; files.set(fr.file, f); f.v += value; if (fr.line) f.lines.set(fr.line, (f.lines.get(fr.line) ?? 0) + value) } })
     if (outer < 0) continue
     total += value
-    const up = frames[outer + 1]?.fn ?? "(root)", down = inner > 0 ? frames[inner - 1].fn : "(itself)"
+    const up = next(frames, outer, 1) ?? "(root)", down = next(frames, inner, -1) ?? "(itself)"
     callers.set(up, (callers.get(up) ?? 0) + value)
     callees.set(down, (callees.get(down) ?? 0) + value)
   }
@@ -198,20 +195,22 @@ const iso = (ms) => new Date(ms).toISOString()
 export const stepOf = ([from, to]) => Math.max(10, Math.ceil((to - from) / 150e3 / 10) * 10)
 // A client for one Parca server (the Prioby UI uses this too). At most `max` queries at a time; signal(): the
 // AbortSignal of the request a query is for (the UI's: the browser went away), or none.
-export function parcaClient(server = "http://localhost:7070", token = process.env.PRIOBY_TOKEN, { max = 16, signal = () => null } = {}) {
+export function parcaClient(server = "http://localhost:7070", token = process.env.PRIOBY_TOKEN, { max = 4, signal = () => null, later = () => false } = {}) {
   const base = (/^https?:\/\//.test(server) ? server : `http://${server}`).replace(/\/$/, "")
   let active = 0
-  const waiting = []
+  const waiting = [], last = [] // last: a background job's queries, after every reader's
   async function get(path, params = {}) {
     const q = new URLSearchParams()
     for (const [k, v] of Object.entries(params)) for (const x of [v].flat()) q.append(k, x)
     const headers = token ? { Authorization: `Bearer ${token}` } : {}
-    const s = signal(), sig = s ? AbortSignal.any([s, AbortSignal.timeout(120000)]) : AbortSignal.timeout(120000)
     if (active < max) active++
-    else await new Promise((r) => waiting.push(r)) // the slot is handed over by the query that ends
+    else await new Promise((r) => (later() ? last : waiting).push(r)) // the slot is handed over by the query that ends
     try {
+      const s = signal(), limit = AbortSignal.timeout(120000), sig = s ? AbortSignal.any([s, limit]) : limit // from here on: a gate's queries wait minutes for their slot
       sig.throwIfAborted()
-      const r = await fetch(`${base}/api${path}?${q}`, { headers, signal: sig })
+      // a long list of containers goes as a form: a proxy may refuse an address over 8 KB, and Parca's gateway takes both
+      // (before Parca 0.30 only under exactly this type; fetch's own names the charset too)
+      const r = await (`${q}`.length > 4e3 ? fetch(`${base}/api${path}`, { method: "POST", body: `${q}`, headers: { ...headers, "Content-Type": "application/x-www-form-urlencoded" }, signal: sig }) : fetch(`${base}/api${path}?${q}`, { headers, signal: sig }))
       const text = await r.text()
       // no series for a query: Parca's API says NotFound, and its web server answers that with its own page and a 200
       if (r.ok && r.headers.get("grpc-metadata-content-type") && text.startsWith("<")) return null
@@ -221,7 +220,7 @@ export function parcaClient(server = "http://localhost:7070", token = process.en
       if (r.ok) return body
       if (/no data found|no profiles|not found/i.test(body.message ?? "")) return null
       throw new Error(`${path}: ${r.status} ${body.message ?? (r.status === 401 || r.status === 403 ? "PRIOBY_TOKEN is missing or wrong" : "")}`)
-    } finally { const next = waiting.shift(); if (next) next(); else active-- }
+    } finally { const next = waiting.shift() ?? last.shift(); if (next) next(); else active-- }
   }
   // Parca's profile types, kept a minute: the union of its answers (a busy Parca can answer with part of the list), and
   // an empty or failed answer is not kept. With a list in hand, the refresh runs in the background; fresh: wait for
@@ -300,35 +299,63 @@ export const typeQuery = (t) => `${t.name}:${t.sampleType}:${t.sampleUnit}:${t.p
 const uniq = (xs) => [...new Set(xs.filter(Boolean))].sort(), sum = (xs) => xs.reduce((t, x) => t + x, 0)
 const anyOf = (xs) => esc(`^(?:${xs.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})$`)
 
-// One side: what Parca holds for one app (container regex, optional version and Kubernetes namespace) in a time range.
-// Without CPU profiles for it, only the side's description comes back (no containerIds).
+// An app's name, as the page lists it. In Kubernetes many containers are called app or web, so there it is the workload's
+// (Deployment, StatefulSet ...) and the container's name, unless they are the same: orders/app, billing/app, shop.
+export const appName = ({ workload, container }) => workload && workload !== container ? `${workload}/${container}` : container
+// The containers of the app a pattern names, out of the series of a query. A container's name alone does too, for the one app that has it.
+function pick(series, app) {
+  const re = new RegExp(`^(?:${app})$`), all = series.filter((s) => s.labels.container), named = all.filter((s) => re.test(appName(s.labels)))
+  return named.length ? named : all.filter((s) => re.test(s.labels.container))
+}
+// the name that a pattern without wildcards is
+const plainName = (app) => /^(?:[^\\.*+?^${}()|[\]]|\\\W)*$/.test(app) ? app.replace(/\\(.)/g, "$1") : null
+
+// One side: what Parca holds for one app (its name as a regular expression, optional version and Kubernetes namespace) in a
+// time range. Without CPU profiles for it, only the side's description comes back (no containerIds).
 // n: for the gate, the same data in n parts of time (parts, and idle: the time before and after them); without it, one
 // merge per table.
-export async function collect(p, container, version, range, namespace = null, n = 0) {
-  const agentSel = `{container=~"${esc(container)}"${version != null ? `,version="${esc(version)}"` : ""}${namespace ? `,namespace="${esc(namespace)}"` : ""}}`
-  const [seen, all] = await Promise.all([p.series(CPU + agentSel, range, ["container_id", "version", "container", "pod", "namespace", "node", "prioby_version"]), p.types()])
-  const values = (name) => uniq(seen.map((s) => s.labels[name]))
-  const side = { from: iso(range[0]), to: iso(range[1]), version: version ?? null, versions: values("version"), containers: values("container"), containerIds: values("container_id"), nodes: values("node"), cpuBy: uniq(seen.map((s) => s.labels.prioby_version ? `Prioby ${s.labels.prioby_version}` : "the Parca agent")) }
+export async function collect(p, app, version, range, namespace = null, n = 0) {
+  const only = [version != null && `version="${esc(version)}"`, namespace && `namespace="${esc(namespace)}"`].filter(Boolean)
+  const name = plainName(app), [container, workload] = name?.split("/").reverse() ?? [] // Parca picks one name; a pattern of names is matched here
+  const by = [container && `container="${esc(container)}"`, workload && `workload="${esc(workload)}"`, ...only].filter(Boolean)
+  const [rows, all] = await Promise.all([p.series(`${CPU}{${by.join(",")}}`, range, ["container_id", "version", "container", "workload", "pod", "namespace", "node", "prioby_version"]), p.types()])
+  const seen = pick(rows, app), values = (name) => uniq(seen.map((s) => s.labels[name])), apps = uniq(seen.map((s) => appName(s.labels)))
+  if (name && apps.length > 1) throw Object.assign(new Error(`${name} is the name of a container in several apps: ${apps.join(", ")}. Give one of these names`), { noData: true })
+  const agentSel = `{${(name && seen.length === rows.length ? by : [`container_id=~"${anyOf(values("container_id"))}"`, ...only]).join(",")}}`
+  const side = { from: iso(range[0]), to: iso(range[1]), version: version ?? null, versions: values("version"), containers: apps, containerIds: values("container_id"), nodes: values("node"), cpuBy: uniq(seen.map((s) => s.labels.prioby_version ? `Prioby ${s.labels.prioby_version}` : "the Parca agent")) }
   if (!side.containerIds.length) return { side }
   // collector and SDK series carry container_id: select them by the ids the agent saw. In a Kubernetes pod on cgroup v2
   // an app cannot see its container id: its SDK sends pod, container and, when it can read it, namespace instead
-  const pods = values("pod"), podSel = `container_id="",pod=~"${anyOf(pods)}",container=~"${anyOf(side.containers)}"`
+  const pods = values("pod"), podSel = `container_id="",pod=~"${anyOf(pods)}",container=~"${anyOf(values("container"))}"`
   const byPod = Object.fromEntries(await Promise.all(["prioby_async", "prioby_memory", "prioby_cpu"].map(async (name) => {
     const t = pods.length && all.find((x) => x.name === name)
     const spaces = t ? (await p.series(`${typeQuery(t)}{${podSel}}`, range, ["namespace"])).map((s) => s.labels.namespace ?? "") : [], ours = uniq(spaces).filter((x) => values("namespace").includes(x))
     return [name, ours.length ? `${podSel},namespace=~"${anyOf(ours)}"` : spaces.includes("") ? `${podSel},namespace=""` : null]
   })))
-  const sel = (type, extra = "") => `${type}{${byPod[type.split(":")[0]] ?? `container_id=~"${side.containerIds.join("|")}"`}${extra}}`
+  const asked = range, long = stepOf(range) * 1e3, ranOf = (s) => [Math.min(...s.points.map(([t]) => t)), s.last + long] // when a container ran
+  // a StatefulSet's pod keeps its name from build to build, and that is all its SDK's data says: this side then is the
+  // time in which its pods ran no other build, the latest such time (after a rollback, the time since). cut: say so
+  if (version != null && Object.values(byPod).some(Boolean)) {
+    const step = stepIn(range, pods.length), start = (s) => Math.min(...s.points.map(([t]) => t))
+    const runs = await p.series(`${CPU}{pod=~"${anyOf(pods)}",container=~"${anyOf(values("container"))}"}`, range, ["container_id", "version", "container", "pod", "namespace"], `${step}s`)
+    for (const s of runs) if (s.labels.version !== version) {
+      const ours = runs.filter((x) => x.labels.version === version && ["container", "pod", "namespace"].every((k) => x.labels[k] === s.labels[k]))
+      if (ours.length) range = ours.every((x) => start(x) < start(s)) ? [range[0], Math.min(range[1], start(s) - 1)] : [Math.max(range[0], s.last + step * 1e3), range[1]]
+    }
+    if (range[0] >= range[1]) throw Object.assign(new Error(`version ${version} of ${apps.join(", ")} never ran alone in its pods: a StatefulSet's pods keep their names from build to build, and the SDK's data names only the pod, so nothing tells which calls were this version's`), { noData: true })
+    if (range !== asked) Object.assign(side, { from: iso(range[0]), to: iso(range[1]), cut: true })
+  }
+  const sel = (type, extra = "") => `${type}{${byPod[type.split(":")[0]] ?? `container_id=~"${anyOf(side.containerIds)}"`}${extra}}`
   const types = all.filter((t) => t.name === "prioby_memory")
   const queries = { cpu: CPU + agentSel, calls: sel(CALLS), slow: sel(SLOW) }
   if (all.some((t) => t.name === "prioby_cpu")) queries.jsCpu = sel(JS_CPU)
   for (const [title, waitT, callsT, extra] of WAITS) { queries[title] = sel(waitT, extra); queries[title + " calls"] = sel(callsT, extra) }
   for (const t of types) queries["memory " + t.sampleType] = sel(typeQuery(t))
-  const parts = n ? await inParts(p, { cpu: queries.cpu, sel, seen, range, n }) : null, busy = parts?.filter((x) => !x.idle)
+  const parts = n ? await inParts(p, { cpu: queries.cpu, sel, ran: seen.map(ranOf), range, n }) : null, busy = parts?.filter((x) => !x.idle)
   if (busy?.length) Object.assign(side, { from: iso(busy[0].from), to: iso(busy.at(-1).to + 1) }) // the time compared: a build ran in a part of --since, and Parca may hold less
   // slow is the page's own query (its list of slowest calls), no table here
   const got = Object.fromEntries(await Promise.all(Object.entries(queries).filter(([k]) => k !== "slow").map(async ([k, q]) => {
-    const opts = { skipKernel: /^prioby_(net|fsync|lock|fileio|runq|chan|gc|in):/.test(q) }
+    const opts = { skipKernel: true, bare: /^prioby_(net|fsync|lock|fileio|runq|chan|gc|in):/.test(q) }
     return [k, parts && !SHOWN.test(q) ? totals(parts.flatMap((x) => x[k] ?? []), opts) : await p.profile(q, range, opts)]
   })))
   side.jsCpu = got.jsCpu?.total > 0
@@ -351,22 +378,44 @@ export async function collect(p, container, version, range, namespace = null, n 
 const SHOWN = /^prioby_(?:memory|runq|chan|gc):/ // types that are never judged: no parts, one merge for the tables
 const WINDOW = 10, MIN_WORK = 50, WORK_TYPES = /^prioby_(?:net|async|fsync|fileio|in|calls):(?:calls|requests):/ // the agent and the collector write every 10 s
 const LABELS = ["phase", "proto", "reply", "dport", "kind", "operation", "route", "status", "prioby_version", "sdk_version"]
+// a finer step than stepOf's: at most 17,280 points, in n series together
+const stepIn = ([from, to], n = 1) => Math.max(1, Math.ceil((to - from) * n / 1.728e8)) * WINDOW
 const matches = (extra) => { const ms = [...extra.matchAll(/(\w+)(=~|!=|=)"([^"]*)"/g)]; return (l) => ms.every(([, k, op, v]) => op === "=~" ? k in l && new RegExp(v).test(l[k]) : ((l[k] ?? "") === v) === (op === "=")) }
 export function cut(points, n, step = WINDOW * 1e3) {
   const by = new Map(), out = []
   for (const [t, v] of points) if (v > 0) by.set(t, (by.get(t) ?? 0) + v)
   const at = [...by].sort((x, y) => x[0] - y[0]), all = sum(at.map(([, v]) => v))
   let done = 0, from = at[0]?.[0]
-  for (const [i, [t, v]] of at.entries()) if ((done += v) >= all * (out.length + 1) / n || i === at.length - 1) { out.push([from, t + step - 1]); from = t + step }
+  for (const [i, [t, v]] of at.entries()) if ((done += v) >= all * (out.length + 1) / n * (1 - 1e-9) || i === at.length - 1) { out.push([from, t + step - 1]); from = t + step }
   return out
 }
-async function inParts(p, { cpu, sel, seen, range: [from, to], n }) {
-  const step = Math.max(1, Math.ceil((to - from) / 1.728e8)) * WINDOW, points = async (q) => (await p.series(q, [from, to], [], `${step}s`)).flatMap((s) => s.points) // at most 17,280 points
-  const family = (t) => t.split(":")[0], counts = uniq([JS_CPU, CALLS, ...WAITS.map(([, , c]) => c)]).filter((t) => !SHOWN.test(t)), had = await Promise.all(counts.map((t) => points(sel(t)))), work = had.filter((_, i) => WORK_TYPES.test(counts[i])).flat()
+// Which parts have requests to speak of, at least half as many as a typical one, by the requests and calls of each. null:
+// too few to go by (100 requests in six parts, with a quarter of the calls): -in was off, or the app works without being called
+const withRequests = (requests, calls) => {
+  const least = median(requests.filter(Boolean)) / 2, on = requests.map((x) => x > 0 && x >= least)
+  return sum(requests) >= 100 && on.filter(Boolean).length >= 6 && sum(calls.filter((_, i) => on[i])) >= sum(calls) / 4 ? on : null
+}
+// A side with requests is cut where a part has its share of them, and finer in two places, up to n parts more. Windows with less
+// than half a typical one's requests count by their calls when that is more: a start, or a time in which -in was off or nobody
+// called the app, is then in parts of its own. And a stretch as long as a part with k times its share of the calls gets k parts:
+// a job of 20 minutes in an hour. Not single windows: a job that runs once a minute would leave parts without it
+function cutBoth(calls, requests, n, step) {
+  const by = new Map(), many = (xs) => sum(xs.map(([, v]) => v)), inside = (xs, [a, b]) => many(xs.filter(([t]) => t >= a && t <= b))
+  for (const [w, xs] of [calls, requests].entries()) { const all = many(xs); for (const [t, v] of xs) { if (!by.has(t)) by.set(t, [0, 0]); by.get(t)[w] += v / all } }
+  const least = median([...by.values()].map((x) => x[1]).filter(Boolean)) / 2, busy = [...by].filter(([, x]) => x[1] >= least).sort(([a], [b]) => a - b), half = Math.ceil(busy.length / n / 2)
+  const share = new Map([...by].map(([t, x]) => [t, Math.max(...x)]))
+  for (const [i, [t, x]] of busy.entries()) { const near = busy.slice(Math.max(0, i - half), i + half), of = (w) => sum(near.map(([, y]) => y[w])); share.set(t, x[1] * Math.max(1, of(0) / of(1))) }
+  const parts = cut([...share], Math.round(n * many([...share])), step)
+  return withRequests(parts.map((x) => inside(requests, x)), parts.map((x) => inside(calls, x))) && parts
+}
+async function inParts(p, { cpu, sel, ran, range: [from, to], n }) { // ran: when each container ran
+  const step = stepIn([from, to]), points = async (q) => (await p.series(q, [from, to], [], `${step}s`)).flatMap((s) => s.points)
+  const family = (t) => t.split(":")[0], counts = uniq([JS_CPU, CALLS, ...WAITS.map(([, , c]) => c)]).filter((t) => !SHOWN.test(t)), had = await Promise.all(counts.map((t) => points(sel(t)))), called = had.filter((_, i) => WORK_TYPES.test(counts[i]) && family(counts[i]) !== "prioby_in").flat()
   const has = new Set(counts.filter((_, i) => had[i].length).map(family)), types = uniq([CPU, JS_CPU, CALLS, ...WAITS.flatMap(([, w, c]) => [w, c])]).filter((t) => t === CPU || has.has(family(t))), kinds = WAITS.map(([title, w, c, extra]) => [title, w, c, matches(extra)])
-  const busy = cut(sum(work.map(([, v]) => v)) >= MIN_WORK ? work : await points(cpu), n, step * 1e3).map(([a, b]) => [Math.max(a, from), Math.min(b, to)])
+  const asked = has.has("prioby_in") ? await points(sel(counts.find((t) => family(t) === "prioby_in"), `,route!~"${esc(`(?i)${PROBE.source}`)}"`)) : [], work = [...called, ...asked]
+  const parts = cutBoth(called, asked, n, step * 1e3) ?? cut(sum(work.map(([, v]) => v)) >= MIN_WORK ? work : await points(cpu), n, step * 1e3)
+  const busy = parts.map(([a, b]) => [Math.max(a, from), Math.min(b, to)])
   if (!busy.length) return []
-  const long = stepOf([from, to]) * 1e3, ran = seen.map((s) => [Math.min(...s.points.map(([t]) => t)), s.last + long]) // when each container ran
   const idle = [[from, busy[0][0] - 1], [busy.at(-1)[1] + 1, to]].filter(([a, b]) => a < b && (had.flat().some(([t]) => t >= a && t <= b) || ran.some(([x, y]) => x < b && y > a)))
   return Promise.all([...busy, ...idle].map(async ([a, b], i) => {
     const got = Object.fromEntries(await Promise.all(types.map(async (t) => { const gz = await p.pprof(t === CPU ? cpu : sel(t), [a, b], t === CPU ? [] : LABELS); return [t, gz ? parseProfile(gz) : []] })))
@@ -382,14 +431,17 @@ async function inParts(p, { cpu, sel, seen, range: [from, to], n }) {
 // The app's own code, by a function's name and its file: not the kernel, libc, a language's runtime or standard library,
 // nor a package the app installed, nor runc, which starts a container from inside it. It picks what a report shows and
 // how it names a cause. A wrong guess hides nothing: the gate judges every stack.
-const LIB_FILE = /@v\d|\/go\/src\/|opencontainers\/runc\/|\/vendor\/|\/rustc\/|cargo\/registry\/|^(?:System|Microsoft|netstandard|mscorlib|Npgsql|Dapper|Newtonsoft|StackExchange|Grpc|Google|MongoDB|MySql|Serilog|OpenTelemetry)\b.*\.dll$/
+const LIB_FILE = /@v\d|\/go\/src\/|opencontainers\/runc\/|\/vendor\/|\/rustc\/|cargo\/registry\/|^(?:System|Microsoft|netstandard|mscorlib|Npgsql|Dapper|Newtonsoft|StackExchange|Grpc|Google|MongoDB|MySql|Serilog|OpenTelemetry|Prioby)\b.*\.dll$/
 const GO_STD = /^(?:_|github\.com\/opencontainers\/runc|archive|bufio|bytes|cmp|compress|container|context|crypto|database|debug|embed|encoding|errors|expvar|flag|fmt|go|hash|html|image|internal|io|iter|log|maps|math|mime|net|os|path|plugin|reflect|regexp|runtime|slices|sort|strconv|strings|structs|sync|syscall|testing|text|time|type|unicode|unique|unsafe|vendor|weak)[./:]/
-const JAVA_LIB = /^(?:[^\s(]+ )?(?:java|javax|jdk|sun|com\.sun|kotlinx?|scala|org\.(?:springframework|apache|slf4j|eclipse|hibernate|jboss|postgresql|mariadb|junit|glassfish)|io\.(?:grpc|netty|micrometer|opentelemetry|prometheus|undertow|vertx|quarkus|lettuce)|com\.(?:google|fasterxml|zaxxer|mysql|oracle)|ch\.qos|reactor|okhttp3|okio|jakarta|redis)\./
+const JAVA_LIB = /^(?:[^\s(]+ )?(?:java|javax|jdk|sun|com\.sun|prioby|kotlinx?|scala|org\.(?:springframework|apache|slf4j|eclipse|hibernate|jboss|postgresql|mariadb|junit|glassfish)|io\.(?:grpc|netty|micrometer|opentelemetry|prometheus|undertow|vertx|quarkus|lettuce)|com\.(?:google|fasterxml|zaxxer|mysql|oracle)|ch\.qos|reactor|okhttp3|okio|jakarta|redis)\./
 const RUST_LIB = /^<?(?:&(?:mut )?)?(?:std|core|alloc|tokio|hyper|h2|http|tower|tonic|axum|futures|mio|tracing|serde|bytes|rustls|reqwest|sqlx)\w*::/
 const JAVA_NAME = /^[^\s(]+ (?:[\w$]+\.)+[\w$<>]+\(/ // "void com.shop.Cart.add(int)"
-export const OWN = { test: (fn, file = "") => (/\.(?:go|[cm]?[jt]sx?|py|rb|php|java|kt|scala|cs|dll|exs?|erl|p[lm])$|^\/\$bunfs\//.test(file) || JAVA_NAME.test(fn)) && !DEP.test(file) && !LIB_FILE.test(file) && !(file.endsWith(".go") && GO_STD.test(fn)) && !JAVA_LIB.test(fn) }
+// main.* is the app's own whatever its file: a Go frame of a stock Parca agent, or of Prioby up to v1.3.0, has the file of
+// the library code inlined at its address. Not main.init: runc's runs inside every container that starts
+const GO_MAIN = /^main\.(?!init\b)/
+export const OWN = { test: (fn, file = "") => file.endsWith(".go") && GO_MAIN.test(fn) ? !file.includes("opencontainers/runc/") : (/\.(?:go|[cm]?[jt]sx?|py|rb|php|java|kt|scala|cs|dll|exs?|erl|p[lm])$|^\/\$bunfs\//.test(file) || JAVA_NAME.test(fn)) && !DEP.test(file) && !LIB_FILE.test(file) && !(file.endsWith(".go") && GO_STD.test(fn)) && !JAVA_LIB.test(fn) }
 // C, C++ and Rust: any function with a source file that is not a library's; counts only in an app with nothing in OWN
-const NATIVE = { test: (fn, file) => /\.(?:c|cc|cpp|cxx|h|hpp|rs)$/.test(file ?? "") && !LIB_FILE.test(file) && !RUST_LIB.test(fn) }
+export const NATIVE = { test: (fn, file) => /\.(?:c|cc|cpp|cxx|h|hpp|rs)$/.test(file ?? "") && !LIB_FILE.test(file) && !/(?:^|\/)deps\//.test(file) && !RUST_LIB.test(fn) } // deps/: Node's own C++ libraries
 const ANY = { test: () => true }
 const ownCode = (sides) => [OWN, NATIVE].find((o) => sides.some((X) => [X.cpu, ...Object.values(X.waits).map((w) => w.wait)].some((t) => Object.keys(t.fns).some((f) => o.test(f, t.files?.[f]))))) ?? ANY
 
@@ -430,7 +482,7 @@ export function compare(A, B, { fns, match, top = 15, failOver = null, every = f
       if (a.calls || b.calls) out.waits[title].push({ fn, a, b, ...(route && { route }) })
     }
   }
-  const cover = (t) => ({ total: t.total, unnamed: t.unnamed ?? 0, runtime: t.runtime ?? 0, notUnwound: Object.entries(t.fns).reduce((s, [f, v]) => s + (MARKER.test(f) ? v : 0), 0) })
+  const cover = (t) => ({ total: t.total, unnamed: t.unnamed ?? 0, runtime: t.runtime ?? 0, runc: t.runc ?? 0, notUnwound: Object.entries(t.fns).reduce((s, [f, v]) => s + (MARKER.test(f) ? v : 0), 0) })
   out.unnamed = { cpu: { a: cover(A.cpu), b: cover(B.cpu) }, ...Object.fromEntries(WAITS.map(([t]) => [t, { a: cover(A.waits[t].wait), b: cover(B.waits[t].wait) }])) }
   const none = fnTotals(null)
   for (const type of new Set([...Object.keys(A.memory), ...Object.keys(B.memory)])) {
@@ -439,17 +491,18 @@ export function compare(A, B, { fns, match, top = 15, failOver = null, every = f
     if (m.a.total || m.b.total) out.memory[type] = { live: (A.memory[type] ?? B.memory[type]).live, rows: shown(all(m.a, m.b)).map((fn) => ({ fn, a: m.a.fns[fn] ?? 0, b: m.b.fns[fn] ?? 0, shareA: m.a.total ? (m.a.fns[fn] ?? 0) / m.a.total : 0, shareB: m.b.total ? (m.b.fns[fn] ?? 0) / m.b.total : 0 })) }
   }
   if (failOver != null) {
-    const { marks, judged, idle, rises, work, ...verdict } = gate(A, B, { own, filter, fns, failOver, blocked, notes }), lift = 1 + failOver / 100
+    const { marks, judged, idle, rises, work, cpu: judgedCpu, ...verdict } = gate(A, B, { own, filter, fns, failOver, blocked, notes }), lift = 1 + failOver / 100
     out.gate = verdict
     out.regressions = verdict.slower.map((c) => `${c.fn}: ${c.text}`.replace(/\s+/g, " ")) // one line each: in a job's log, a line of a name could read as a command to the runner
     for (const [title, rows] of [["cpu", out.cpu], ...Object.entries(out.waits)]) for (const r of rows) {
       const { a, b } = r, key = `${title}\n${r.fn}`, cpu = title === "cpu", rise = rises.get(key), rose = () => `+${Math.round(100 * (r.ratio - 1))}%, not judged as slower: `
-      // B over A: the time per call; CPU without counted calls: for the same work
-      r.ratio = a.calls && b.calls && a.nsPerCall ? b.nsPerCall / a.nsPerCall : cpu && work && a.ns ? b.ns / a.ns / work : null
+      // B over A: the time per call; CPU without counted calls: for the same work, in the parts that the gate compared
+      const [x, y] = [a, b].map(({ ns }, w) => judgedCpu[w] ? judgedCpu[w][r.fn] ?? 0 : ns)
+      r.ratio = a.calls && b.calls && a.nsPerCall ? b.nsPerCall / a.nsPerCall : cpu && work && x ? y / x / work : null
       if (marks.has(key)) { Object.assign(r, { gate: "slower", ...marks.get(key), ...(a.ns || a.calls ? {} : { ratio: null }) }); continue }
       const why = IDLE.has(title) ? "includes idle time, not judged" : !a.ns && !a.calls ? "only in B" : !b.ns && !b.calls ? "only in A"
         : (cpu ? Math.max(a.ns, b.ns) < MIN_CPU : Math.min(a.calls, b.calls) < MIN_CALLS) ? `too few ${cpu ? "CPU samples" : "calls"} to judge`
-        : r.ratio == null ? "not judged: nothing tells how much work each side did"
+        : r.ratio == null ? cpu && work && a.ns ? "not judged: in A it ran only while no requests were counted" : "not judged: nothing tells how much work each side did"
         : rise?.how === "calls" && !rise.told ? `${times(rise.ratio)} the calls, not judged as slower: other traffic may explain it`
         : r.ratio <= lift ? null
         : HOST.has(title) ? `${rose()}it follows the host's disk or CPU load`
@@ -479,9 +532,12 @@ const median = (xs) => { const s = [...xs].sort((a, b) => a - b), n = s.length; 
 const [NET, , , , , , CONNECT, DNS, FAILED, , LOCK, , RUNQ, , GC, IN] = WAITS.map(([t]) => t), NOUN = Object.fromEntries(WAITS.map(([t, , , , noun]) => [t, noun]))
 // the calls that stand for an app's work: its requests, and the calls they make
 const WORK = WAITS.map(([t]) => t).filter((t) => !IDLE.has(t) && ![CONNECT, DNS, LOCK, RUNQ, GC].includes(t))
+// health checks and scrapes come at their own pace, whatever the app has to do: no measure of its work. Names that an app's
+// own routes have too (/matches/live, POST /v1/metrics) only for GET and HEAD, and at the start of the path or after a usual prefix
+export const PROBE = /^(?:GET|HEAD) \/(?:(?:[^\s:]*\/)?[-_]*(?:health[zy]?|liveness|livez|readiness|readyz|startupz|(?:lb)?heartbeat)(?:[-_]?checks?)?_*(?:\/[\w-]+)?|(?:(?:-|_+|api|v\d+|internal|actuator|manage(?:ment)?|q)\/)*_*(?:up|a?live|ready|startup|ping|metrics|prometheus))\/?$/i
 const lost = (s) => s.frames.some((f) => MARKER.test(f.fn))
 const dur = (ns) => ns >= 9.995e8 ? `${(ns / 1e9).toFixed(1)} s` : `${(ns / 1e6).toFixed(ns >= 9.95e6 ? 0 : ns >= 9.95e5 ? 1 : 2)} ms`
-const times = (x) => `${x >= 9.95 ? Math.round(x) : x.toFixed(1)} times`, pct = (x) => `${(100 * x).toFixed(x >= 0.0995 || x === 0 ? 0 : 1)}%`
+const times = (x) => x === Infinity ? "many times" : `${x >= 9.95 ? Math.round(x) : x.toFixed(1)} times`, pct = (x) => `${(100 * x).toFixed(x >= 0.0995 || x === 0 ? 0 : 1)}%`
 const many = (noun) => noun.replace(/sh$/, "she") + "s", an = (noun) => `${noun.startsWith("H") ? "an" : "a"} ${noun}`
 
 function gate(A, B, { own, filter, fns, failOver, blocked, notes }) {
@@ -493,8 +549,8 @@ function gate(A, B, { own, filter, fns, failOver, blocked, notes }) {
     return false
   }
   const busy = (title, list) => list?.filter((s) => { const wait = forWork(s); if (wait) for (const x of s.frames) idle.add(`${title}\n${x.fn}`); return !wait })
-  // the functions on a stack that count, deepest first (Go's method-value wrapper f-fm is f)
-  const fits = new Map(), fit = (x, scope) => { const k = `${scope === own}${x.fn}\n${x.file}`; if (!fits.has(k)) fits.set(k, !x.address && !MARKER.test(x.fn) && !libc(x) && scope.test(x.fn, x.file)); return fits.get(k) }
+  // the functions on a stack that count, deepest first, never the kernel's (Go's method-value wrapper f-fm is f)
+  const fits = new Map(), fit = (x, scope) => { const k = `${scope === own}${x.fn}\n${x.file}`; if (!fits.has(k)) fits.set(k, !x.address && x.file !== "vmlinux" && !MARKER.test(x.fn) && !libc(x) && scope.test(x.fn, x.file)); return fits.get(k) }
   const sides = [A, B].map((X) => X.parts.map((x) => ({ ...x, cpu: cpuOf(X)(x), ...Object.fromEntries(WORK.flatMap((t) => [t, `${t} calls`]).map((k) => [k, busy(k, x[k])])) })))
   const secs = sides.map((parts) => parts.map((x) => x.secs)), zero = () => sides.map((parts) => parts.map(() => 0))
   const names = (s, scope) => { const f = new Set(s.frames.filter((x) => fit(x, scope)).map((x) => x.fn)); return [...f].filter((x) => !(x.endsWith("-fm") && f.has(x.slice(0, -3)))) }
@@ -506,27 +562,33 @@ function gate(A, B, { own, filter, fns, failOver, blocked, notes }) {
   // Work is the app's incoming requests (-in), or else every call it makes. Its calls are then no measure of traffic
   // alone: traffic is what most of them have in common, the weighted median of how much each path of functions, port and
   // operation changed, so one function that makes more calls is not taken for more traffic.
-  const requests = zero(), every = zero()
+  const requests = zero(), calls = zero(), route = (s) => s.labels?.route ?? "other"
+  let probes = 0
+  const eachCall = (f) => sides.forEach((parts, w) => parts.forEach((x, i) => { for (const t of ["", ...WORK]) for (const s of x[`${t} calls`.trim()] ?? []) f(t, s, w, i) }))
+  eachCall((t, s, w, i) => { if (t !== IN) calls[w][i] += s.value; else if (PROBE.test(route(s))) probes += s.value; else requests[w][i] += s.value })
+  const every = calls.map((v, w) => v.map((x, i) => x + requests[w][i]))
+  // -in was off for a while, or nobody called the app: a part without its requests tells how long its calls took, but
+  // nothing per request. on: the parts that do
+  const asking = requests.map((v, w) => withRequests(v, calls[w])), perRequest = asking.every(Boolean)
+  const on = perRequest ? asking : sides.map((parts) => parts.map(() => true)), only = (v, w) => v.filter((_, i) => on[w][i]), tot = (v, w) => sum(only(v, w))
+  const work = perRequest ? requests : calls.every((v) => sum(v) >= MIN_WORK) ? calls : every, all = work.map(tot), measured = all.every((v) => v >= MIN_WORK)
   // per function: its requests by route, its calls by path, port and operation, and the calls of the functions right under it
   const asks = new Map([[ALL, new Map()]]), makes = new Map([[ALL, new Map()]]), below = new Map()
   const bump = (m, fn, k, w, v) => { if (!m.has(fn)) m.set(fn, new Map()); const x = m.get(fn); if (!x.has(k)) x.set(k, [0, 0]); x.get(k)[w] += v }
-  sides.forEach((parts, w) => parts.forEach((x, i) => { for (const t of ["", ...WORK]) for (const s of x[`${t} calls`.trim()] ?? []) {
-    every[w][i] += s.value
-    if (t === IN) requests[w][i] += s.value
-    if (lost(s)) continue
-    const f = [...owner(s), ALL], k = t === IN ? s.labels?.route ?? "other" : [t === FAILED ? NET : t, ...f, s.labels?.dport, s.labels?.operation].join("\n")
+  eachCall((t, s, w, i) => {
+    if (lost(s) || !on[w][i]) return
+    const f = [...owner(s), ALL], k = t === IN ? route(s) : [t === FAILED ? NET : t, ...f, s.labels?.dport, s.labels?.operation].join("\n")
     f.forEach((fn, j) => { bump(t === IN ? asks : makes, fn, k, w, s.value); if (t !== IN && fn !== ALL) bump(below, f[j + 1], fn, w, s.value) })
-  } }))
-  const perRequest = requests.every((v) => sum(v) >= 100), work = perRequest ? requests : every, all = work.map(sum), measured = all.every((v) => v >= MIN_WORK)
+  })
   const up = ([a, b]) => b / all[1] / (a / all[0]), known = (x) => x?.[0] >= MIN_CALLS && x[1] >= MIN_CALLS // up: B over A, for the same work
-  const cpuNs = sides.map((parts) => sum(parts.flatMap((x) => (x.cpu ?? []).map((s) => s.value)))), cpuUp = measured && cpuNs.every((v) => v > MIN_CPU) ? up(cpuNs) : null
+  const cpuNs = sides.map((parts, w) => sum(only(parts, w).flatMap((x) => (x.cpu ?? []).map((s) => s.value)))), cpuUp = measured && cpuNs.every((v) => v > MIN_CPU) ? up(cpuNs) : null
   const votes = [...makes.get(ALL).values()].filter(known).map((x) => [up(x), 1 / (0.02 + 1 / x[0] + 1 / x[1])]).sort((x, y) => x[0] - y[0]), off = (x) => Math.abs(Math.log(x / cpuUp))
   const vote = (q) => { let left = q * sum(votes.map(([, k]) => k)); return votes.find(([, k]) => (left -= k) <= 0)?.[0] }, some = votes.length > 2
   // three paths or more outvote the odd one; of two, the one that moved like the app's CPU
   const traffic = perRequest || !votes.length ? 1 : some ? vote(0.5) : votes.reduce((x, y) => (cpuUp ? off(y[0]) < off(x[0]) : y[1] > x[1]) ? y : x)[0]
   // sure of the traffic: requests, or paths that agree with each other and with the app's CPU
   const trusted = perRequest || (some && vote(0.75) < 1.5 * vote(0.25) && cpuUp != null && off(traffic) < Math.log(2))
-  const perWork = (v, w) => v.map((x, i) => x / Math.max(1, work[w][i]) / (w ? traffic : 1)), perSec = (v, w) => v.map((x, i) => x / secs[w][i])
+  const perWork = (v, w) => only(v.map((x, i) => x / Math.max(1, work[w][i]) / (w ? traffic : 1)), w), perSec = (v, w) => only(v.map((x, i) => x / secs[w][i]), w)
   const rate = work.map((v, w) => median(perSec(v, w))), speed = rate[0] && measured ? rate[1] / rate[0] * traffic : null // B's traffic over A's, per second
 
   // --- the tables: per path, port and operation, the time (t) and calls (c) of every part, [A's, B's]
@@ -541,7 +603,7 @@ function gate(A, B, { own, filter, fns, failOver, blocked, notes }) {
     return [...by.values()]
   }
   const units = Object.fromEntries(["cpu", ...WAITS.map(([t]) => t).filter((t) => !IDLE.has(t) && ![RUNQ, GC].includes(t))].map((t) => [t, unitsOf(t)]))
-  const both = (us, field) => sides.map((_, w) => us.reduce((r, u) => r.map((x, i) => x + u[field][w][i]), secs[w].map(() => 0))), total = (us, field, w) => sum(us.map((u) => sum(u[field][w])))
+  const both = (us, field) => sides.map((_, w) => us.reduce((r, u) => r.map((x, i) => x + u[field][w][i]), secs[w].map(() => 0))), total = (us, field, w) => sum(us.map((u) => tot(u[field][w], w)))
   // a last message that needs no reply (Postgres' Terminate) is no failed call: an app that gave up has waited
   units[FAILED] = units[FAILED].filter((u) => u.reply !== "none" || sum(u.t.flat()) >= MIN_WAIT_NS * sum(u.c.flat()))
   const inA = new Set(), inB = new Set()
@@ -550,12 +612,16 @@ function gate(A, B, { own, filter, fns, failOver, blocked, notes }) {
   // handler tell (-in), or its calls, when all of them moved alike. Else it can be as much as the route that grew most
   // (without -in, the path of calls), less what chance explains. k: that factor; told: by the requests of its handler
   const grew = (x) => Math.max(1, up(x) / traffic), noise = (x) => Math.exp(Math.sqrt(1 / x[0] + 1 / x[1])), peak = (xs) => xs.reduce((x, y) => Math.max(x, y), 0)
-  const seen = (x) => [...x?.values() ?? []].filter(([a, b]) => a && b >= MIN_CALLS), got = seen((perRequest ? asks : makes).get(ALL)), most = perRequest ? peak([1, ...got.map(up)]) : Infinity, sure = peak([1, ...got.map((x) => grew(x) / noise(x))])
-  const came = (m) => new Map([...m].map(([fn, x]) => [fn, seen(x)]).filter(([fn, xs]) => fn !== ALL && xs.length).map(([fn, xs]) => {
+  const seen = (x) => [...x?.values() ?? []].filter(([a, b]) => a && b >= MIN_CALLS), got = perRequest ? seen(new Map([...asks.get(ALL)].filter(([k]) => !PROBE.test(k)))) : seen(makes.get(ALL)), most = perRequest ? peak([1, ...got.map(up)]) : Infinity, sure = peak([1, ...got.map((x) => grew(x) / noise(x))])
+  const came = (m, most = Infinity) => new Map([...m].map(([fn, x]) => [fn, seen(x)]).filter(([fn, xs]) => fn !== ALL && xs.length).map(([fn, xs]) => {
     const alike = peak(xs.map((x) => up(x) / noise(x))) * peak(xs.map((x) => 1 / up(x) / noise(x))) < MORE
     return [fn, alike ? Math.min(most, grew([0, 1].map((w) => sum(xs.map((x) => x[w]))))) : null]
   }))
-  const asked = perRequest ? came(asks) : new Map(), made = came(makes), near = (m, path) => path.find((f) => m.has(f))
+  const asked = perRequest ? came(asks) : new Map(), called = came(makes, most), near = (m, path) => path.find((f) => m.has(f))
+  // A loop or a timer makes the same calls a second whatever the traffic, so with fewer requests it makes more of them per
+  // request. made: the functions whose calls stayed nearer to the requests than to the clock
+  const made = new Map([...called].filter(([fn]) => { const xs = seen(makes.get(fn)), x = [0, 1].map((w) => sum(xs.map((y) => y[w]))); return up(x) <= Math.max(most * noise(x), Math.sqrt(rate[0] / rate[1])) }))
+  const served = (u) => { const f = u.path.find((f) => asked.has(f) || called.has(f)); return asked.has(f) || made.has(f) }
   // without -in, for more calls: what all calls of a function have in common (a busier route makes more of each, an N+1 more
   // of one), or the calls next to it, under the same caller, that grew most
   const beside = (fn, path) => {
@@ -579,9 +645,9 @@ function gate(A, B, { own, filter, fns, failOver, blocked, notes }) {
     return null
   }
   function judge(title, fn, index) {
-    const us = index[title].get(fn) ?? [], hits = [], hit = { title, fn }
+    const us = index[title].get(fn) ?? [], hits = [], hit = { title, fn }, mean = (v) => sum(v) / v.length
     if (!inA.has(fn) || !us.length) return hits // new in B: judged with its caller, for a renamed function is new too
-    const real = both(us, "t"), t = title === "cpu" ? [scaled(us, "t"), real[1]] : real, c = both(us, "c"), n = c.map(sum), w = t.map((v, i) => perWork(v, i)), extra = median(w[1]) - median(w[0]), each = Math.min(1, n[0] / all[0]) || 1 // each: its calls for one unit of work
+    const real = both(us, "t"), t = title === "cpu" ? [scaled(us, "t"), real[1]] : real, c = both(us, "c"), n = c.map(tot), w = t.map((v, i) => perWork(v, i)), extra = median(w[1]) - median(w[0]), each = Math.min(1, n[0] / all[0]) || 1 // each: its calls for one unit of work
     if (title === FAILED || title === IN) {
       // failed calls (or requests answered with 5xx) of all of its calls
       const bad = title === IN ? both(us.filter((u) => u.status === "5xx"), "c") : c, of = title === IN ? c : [title, NET, CONNECT, DNS].map((k) => both(index[k].get(fn) ?? [], "c")).reduce((x, y) => x.map((v, i) => v.map((z, j) => z + y[i][j])))
@@ -589,15 +655,14 @@ function gate(A, B, { own, filter, fns, failOver, blocked, notes }) {
       if (enough(a, b)) { judged.add(`${FAILED}\n${fn}`); if (above(a, b, 2) && median(b) > 0.01) hits.push({ ...hit, how: "failed", a: median(a), b: median(b), ratio: 2, extra: 1e15 * median(b), parts: [b.filter((x) => x > 2 * median(a)).length, b.length] }) }
       if (title === FAILED) return hits
     }
-    const [a, b] = t.map((v, i) => v.flatMap((x, j) => c[i][j] ? [x / c[i][j]] : [])) // the time per call of each part
     if (title === "cpu") {
-      if (!measured || !enough(...t) || Math.max(...t.map(sum)) < MIN_CPU) return hits
+      if (!measured || !enough(...w) || Math.max(...t.map(tot)) < MIN_CPU) return hits
       judged.add(`${title}\n${fn}`)
-      const least = 0.01 * cpuNs[0] / all[0], r = median(w[1]) - median(perWork(real[0], 0)) > least && more({ ...hit, how: "cpu", extra, share: [0, 1].map((i) => total(us, "t", i) / cpuNs[i]) }, us, t, lift, us.every((u) => near(asked, u.path) ?? near(made, u.path)), real[0])
+      const least = 0.01 * cpuNs[0] / all[0], r = median(w[1]) - median(perWork(real[0], 0)) > least && more({ ...hit, how: "cpu", extra, share: [0, 1].map((i) => total(us, "t", i) / cpuNs[i]) }, us, t, lift, us.every(served), real[0])
       if (r && extra > least) hits.push(r)
     } else if (title === LOCK) {
       // an idle pool waits all the time, whatever the traffic: all the waiting counts, and only when it grows per second too
-      if (!measured || !enough(...t)) return hits
+      if (!measured || !enough(...w)) return hits
       judged.add(`${title}\n${fn}`)
       const r = median(perSec(t[1], 1)) - median(perSec(t[0], 0)) > 1e7 && more({ ...hit, how: "lock", extra }, us, t, lift, false)
       if (r) hits.push(r)
@@ -609,24 +674,27 @@ function gate(A, B, { own, filter, fns, failOver, blocked, notes }) {
         judged.add(`${title}\n${fn}`)
         // was, now: one call in a typical part, so a stall is in neither
         const [was, now] = ratios.map((r) => median(r) * sum(same.map(([u, m]) => sum(u.c[1]) * m)) / sum(same.map(([u]) => sum(u.c[1])))), ratio = now / was
-        if (above(...ratios, lift) && now - was >= MIN_WAIT_NS && sum(w[1]) > sum(w[0])) hits.push({ ...hit, how: "time", a: was, b: now, ratio, extra: (now - was) * n[1] / all[1] / traffic, parts: [ratios[1].filter((x) => x > median(ratios[0]) * lift).length, ratios[1].length] })
+        const [x, y] = sum(w.flat()) ? w.map(mean) : t.map((v, i) => sum(v) / sum(secs[i])) // all of its waiting: a batch takes longer than each of the calls it replaces
+        if (above(...ratios, lift) && now - was >= MIN_WAIT_NS && y > x) hits.push({ ...hit, how: "time", a: was, b: now, ratio, extra: (now - was) * sum(c[1]) / all[1] / traffic, parts: [ratios[1].filter((x) => x > median(ratios[0]) * lift).length, ratios[1].length] })
       }
       if (title === IN || !measured || extra / each < MIN_WAIT_NS) return hits
-      if (n[0] && n[1] >= MIN_CALLS && enough(...c) && (fn !== ALL || perRequest)) {
-        // more calls for the same work, and not because more of the work came to its caller
-        const k = perRequest ? sure : beside(fn, us.reduce((x, y) => sum(y.c[1]) > sum(x.c[1]) ? y : x).path), r = more({ ...hit, how: "calls", extra, calls: n }, us, [scaled(us, "c", k), c[1]], trusted ? MORE : 2 * MORE, us.every((u) => u.told), c[0])
+      if (n[0] && n[1] >= MIN_CALLS && enough(...w) && (fn !== ALL || perRequest)) {
+        // more calls for the same work, and not because more of the work came to its caller. A handler that makes them in
+        // some of its requests only may do so by the clock (settings read again every 30 s): then also more per second
+        const mostly = us.every((u) => u.told) && n[0] >= 0.9 * sum(uniq(us.map((u) => near(asked, u.path))).flatMap((f) => [...asks.get(f).values()].map(([a]) => a)))
+        const k = perRequest ? sure : beside(fn, us.reduce((x, y) => sum(y.c[1]) > sum(x.c[1]) ? y : x).path), r = more({ ...hit, how: "calls", extra, calls: n }, us, [scaled(us, "c", k), c[1]], trusted ? MORE : 2 * MORE, mostly, c[0])
         if (r) hits.push(r)
       }
       // calls that A does not make at all, on top of the ones it makes
       const fresh = us.filter((u) => !sum(u.c[0]))
-      if (fresh.length && total(fresh, "t", 1) / all[1] / traffic > extra / 2 && enough(...t)) { const r = more({ ...hit, how: "new", extra }, us, t, lift, us.every((u) => u.told)); if (r) hits.push(r) }
+      if (fresh.length && total(fresh, "t", 1) / all[1] / traffic > extra / 2 && enough(...w)) { const r = more({ ...hit, how: "new", extra }, us, t, lift, us.every((u) => u.told)); if (r) hits.push(r) }
     }
     return hits
   }
   // the function to name: one that A does not have and that makes at least half of the rise, else the one judged
   const cause = (h) => {
     const by = new Map()
-    if (h.how === "cpu" || h.how === "new") for (const u of units[h.title]) if (u.path.includes(h.fn) && !sum(u.t[0])) { const f = u.path.filter((x) => !inA.has(x)).at(-1); if (f) by.set(f, (by.get(f) ?? 0) + sum(u.t[1])) }
+    if (h.how === "cpu" || h.how === "new") for (const u of units[h.title]) if (u.path.includes(h.fn) && !sum(u.t[0])) { const f = u.path.filter((x) => !inA.has(x)).at(-1); if (f) by.set(f, (by.get(f) ?? 0) + tot(u.t[1], 1)) }
     const [f, v] = [...by].sort((x, y) => y[1] - x[1])[0] ?? []
     return f && v / all[1] / traffic > h.extra / 2 ? { ...h, how: "new", name: f, under: h.fn } : { ...h, name: h.fn }
   }
@@ -634,7 +702,7 @@ function gate(A, B, { own, filter, fns, failOver, blocked, notes }) {
   // what one cause did, in a sentence: its kinds of waits and its CPU, the worst first
   function say(h) {
     // the port and the operation of its calls (SELECT orders); of several, the one with more than half of the rise
-    const its = units[h.title].filter((u) => u.path.includes(h.name)), rise = (u) => Math.max(0, h.how === "time" ? sum(u.t[1]) - sum(u.c[1]) * unitMean(u, 0) : sum(u.c[1]) / all[1] / traffic - sum(u.c[0]) / all[0])
+    const its = units[h.title].filter((u) => u.path.includes(h.name)), rise = (u) => Math.max(0, h.how === "time" ? sum(u.t[1]) - sum(u.c[1]) * unitMean(u, 0) : tot(u.c[1], 1) / all[1] / traffic - tot(u.c[0], 0) / all[0])
     const which = (key, word) => {
       const by = new Map()
       for (const u of its) by.set(u[key], (by.get(u[key]) ?? 0) + rise(u))
@@ -653,7 +721,7 @@ function gate(A, B, { own, filter, fns, failOver, blocked, notes }) {
 
   // --- the causes: the function that adds the most, for how much it changed, or one below it that adds nearly as much, or
   // some of it by a sharper change (a handler makes 10 times the calls, its N+1 100 times); then what is still slower
-  const mark = (h, fn) => { const k = `${h.title}\n${fn}`; if (!(marks.get(k)?.ratio > h.ratio)) marks.set(k, { how: h.how, ratio: h.ratio }) }
+  const mark = (h, fn) => { const k = `${h.title}\n${fn}`; if (!(marks.get(k)?.ratio > h.ratio)) marks.set(k, { how: h.how, ratio: h.ratio === Infinity ? null : h.ratio }) }
   const slower = [], group = () => Object.fromEntries(Object.entries(units).map(([t, us]) => { const m = new Map(); for (const u of us) for (const f of u.path) if (m.has(f)) m.get(f).push(u); else m.set(f, [u]); return [t, m] }))
   let index = group()
   for (let pairs = Object.entries(index).flatMap(([t, m]) => [...m.keys()].map((f) => [t, f])); slower.length < 20; index = group()) {
@@ -670,6 +738,9 @@ function gate(A, B, { own, filter, fns, failOver, blocked, notes }) {
   }
 
   // --- the verdict
+  // the sides with too few requests, or (when the gate judges per request) with requests in a part of their work only
+  const short = ["A", "B"].filter((_, w) => perRequest ? on[w].filter(Boolean).length < 0.8 * on[w].length : !asking[w]).join(" and "), gap = "(was -in off for a while, or did nobody call the app?)"
+  const ask = requests.some((v) => sum(v)) ? "Compare times in which -in was on and the app got requests." : probes ? "-in saw only health checks and metrics pages: requests over HTTPS, HTTP/2 and gRPC are not counted." : "Run the collector with -in, which counts the app's requests."
   const counted = [...new Set([...judged].map((k) => k.split("\n")[1]))].filter((f) => f !== ALL), left = (fns ?? []).filter((f) => !counted.includes(f)), routes = filter ? 0 : counted.filter((f) => asks.get(ALL).has(f)).length
   // functions only B has are judged with their callers: named in the report, a rename is one too
   const fresh = new Map()
@@ -682,20 +753,21 @@ function gate(A, B, { own, filter, fns, failOver, blocked, notes }) {
     return measured && c > MIN_CPU && c > cpu / 2 && t > median(X.parts.map((x) => x.secs)) && c / t > (cpu - c) / (time - t) ? c / cpu : 0
   }), one = apart.findIndex(Boolean)
   const reason = !enough(...secs) ? `${"AB"[few]} has data in only ${sides[few].length} windows of 10 seconds: a comparison needs at least a minute of load on each side, better ten.`
-    : !measured && Math.max(...cpuNs) > MIN_CPU ? `The CPU cannot be judged: A made ${Math.round(all[0])} calls and B ${Math.round(all[1])}, too few to tell how much work each did. Run the collector with -in, which counts the app's requests.`
+    : !measured && Math.max(...cpuNs) > MIN_CPU ? `The CPU cannot be judged: A made ${Math.round(all[0])} calls and B ${Math.round(all[1])}, too few to tell how much work each did. ${ask}`
     : one >= 0 ? `${"AB"[one]} used ${pct(apart[one])} of its CPU at a time when it made few or no calls, so nothing tells how much work that was.`
     : left.length ? `Too few calls or CPU samples to judge ${left.join(", ")}.`
     : !judged.size ? `No function has enough calls or CPU on both sides: A made ${Math.round(all[0])} calls and used ${dur(cpuNs[0])} of CPU, B ${Math.round(all[1])} and ${dur(cpuNs[1])}.` : null
   if (reason && !hard.length && !soft.length) soft.push(reason) // it follows from what unlike() found
   // one or two kinds of calls that moved apart from the CPU: other traffic, or other calls per request?
-  if (!perRequest && !some && cpuUp && off(traffic) > Math.log(2.5)) hard.push(`${traffic > cpuUp ? "B" : "A"} made ${times(Math.max(traffic / cpuUp, cpuUp / traffic))} the calls of ${traffic > cpuUp ? "A" : "B"} for the same CPU, and nothing tells whether that is other traffic or other calls per request. Run the collector with -in, which counts the app's requests.`)
+  if (!perRequest && !some && cpuUp && off(traffic) > Math.log(2.5)) hard.push(`${traffic > cpuUp ? "B" : "A"} made ${times(Math.max(traffic / cpuUp, cpuUp / traffic))} the calls of ${traffic > cpuUp ? "A" : "B"} for the same CPU, and nothing tells whether that is other traffic or other calls per request. ${ask}`)
   const added = [...fresh].filter(([, v]) => v >= 0.01).sort((x, y) => y[1] - x[1]).slice(0, 10).map(([f]) => f), open = [...rises.values()].filter((h) => !h.told && !slower.some((x) => x.fn === h.fn)).sort((x, y) => (x.fn === ALL) - (y.fn === ALL))
-  const facts = [speed && `B had ${speed.toFixed(2)} times A's traffic, per container and second (${perRequest ? "its incoming requests" : trusted ? "from the calls it makes" : "uncertain, so a rise counts only if it shows per second too"}).`,
+  const facts = [short && requests.some((v) => sum(v)) && (perRequest ? `Requests were counted in only a part of the work of ${short} ${gap}: CPU and numbers of calls are compared for that part.` : `Too few requests were counted in ${short} ${gap}, so the gate compares by calls, not per request.`),
+    speed && `B had ${speed.toFixed(2)} times A's traffic, per container and second (${perRequest ? "its incoming requests" : trusted ? "from the calls it makes" : "from the calls it makes, and uncertain: a rise counts only if it shows per second too, and more calls only from three times as many"}).`,
     added.length && `New in B, so judged only with what calls them: ${added.join(", ")}.`,
     open.length && `Not judged as slower, because other traffic may explain it: ${open.slice(0, 5).map((h) => `${h.fn} (${times(h.ratio)} the ${h.title === "cpu" ? "CPU" : h.title === LOCK ? "waiting for locks" : many(NOUN[h.title])} ${perRequest ? "per request" : "for the same work"})`).join(", ")}${open.length > 5 ? ` and ${open.length - 5} more` : ""}.`].filter(Boolean)
   const why = [...hard, ...soft], result = hard.length ? "unknown" : slower.length ? "slower" : soft.length ? "unknown" : "pass"
   // next to something slower, what could not be judged is a note
-  return { marks, judged, idle, rises, work: measured ? all[1] / all[0] * traffic : null, result, why: result === "unknown" ? why : [], slower, functions: counted.length - routes, routes, rose: new Set(open.map((h) => h.fn).filter((f) => f !== ALL)).size, notes: [...(result === "slower" ? soft : []), ...notes, ...facts] }
+  return { marks, judged, idle, rises, work: measured ? all[1] / all[0] * traffic : null, cpu: on.map((v, w) => v.every(Boolean) ? null : totals(only(sides[w], w).flatMap((x) => x.cpu ?? []), { skipKernel: true }).fns), result, why: result === "unknown" ? why : [], slower, functions: counted.length - routes, routes, rose: new Set(open.map((h) => h.fn).filter((f) => f !== ALL)).size, notes: [...(result === "slower" ? soft : []), ...notes, ...facts] }
 }
 
 // What was asked for but is in no profile of these sides: a gate on it would pass whatever happens
@@ -744,11 +816,12 @@ export async function compareApp(p, { container, namespace = null, a, b, fns, ma
 }
 // a side without data: what is there instead
 async function nothingThere(p, { container, version, range, namespace }) {
-  const name = container.replace(/^\^(?:\(\?:)?|\)?\$$/g, "").replace(/\\/g, ""), where = `${version != null ? ` in version ${version}` : ""}${namespace ? ` in namespace ${namespace}` : ""} between ${iso(range[0])} and ${iso(range[1])}`
-  const got = await p.labelValues(CPU + "{}", range, ["container", "namespace"]), here = version != null || namespace ? await p.labelValues(`${CPU}{container=~"${esc(container)}"}`, range, ["version", "namespace"]) : { version: [], namespace: [] }
-  const tip = here.version.length || here.namespace.length ? `It has data then${here.version.length ? ` in version ${here.version.join(", ")}` : ""}${here.namespace.length ? ` in namespace ${here.namespace.join(", ")}` : ""}.`
-    : got.container.length ? `Containers with data then: ${got.container.slice(0, 20).join(", ")}${got.container.length > 20 ? ` and ${got.container.length - 20} more` : ""}.` : "Parca has no data of any container then: is the agent running, and does Parca keep data that long?"
-  return `no data for container ${name}${where}. ${tip}`
+  const name = container.replace(/\\/g, ""), where = `${version != null ? ` in version ${version}` : ""}${namespace ? ` in namespace ${namespace}` : ""} between ${iso(range[0])} and ${iso(range[1])}`
+  const got = await p.series(CPU + "{}", range, ["container", "workload", "version", "namespace"]), here = pick(got, container), names = uniq(got.map((s) => appName(s.labels)))
+  const [versions, spaces] = ["version", "namespace"].map((k) => uniq(here.map((s) => s.labels[k])))
+  const tip = versions.length || spaces.length ? `It has data then${versions.length ? ` in version ${versions.join(", ")}` : ""}${spaces.length ? ` in namespace ${spaces.join(", ")}` : ""}.`
+    : names.length ? `Apps with data then: ${names.slice(0, 20).join(", ")}${names.length > 20 ? ` and ${names.length - 20} more` : ""}.` : "Parca has no data of any container then: is the collector running, and does Parca keep data that long?"
+  return `no data for app ${name}${where}. ${tip}`
 }
 
 // --- the report (Markdown: a pull request shows everything above its first ## as the comment, the tables folded) ---
@@ -786,8 +859,9 @@ export function report(name, out, { only = false } = {}) {
   for (const t of gate.notes) md.push(`- ${plain(t)}`)
 
   const js = out.sides.a.jsCpu, ruby = out.sides.a.cpuFrom === "ruby-collector", counted = out.cpu.some((r) => r.a.calls || r.b.calls), perCall = (v) => (v == null ? "—" : (v / 1e3).toFixed(1)) // compare() puts both sides on the same CPU
+  const lang = js ? (ruby ? "Ruby " : "JS ") : "", from = [js && (ruby ? "Prioby collector -ruby-cpu" : "Bun SDK"), counted && "calls from prioby -calls"].filter(Boolean).join("; ")
   const rise = [...out.cpu, ...Object.values(out.waits).flat()].some((r) => !r.gate && r.ratio > 1 + failOver / 100)
-  md.push("", `## ${js ? (ruby ? "Ruby CPU per function (Prioby collector -ruby-cpu" : "JS CPU per function (Bun SDK") : "CPU per function (stock agent"}${counted ? "; calls from prioby -calls" : ""}). App ${js ? (ruby ? "Ruby " : "JS ") : ""}CPU: ${arrow(out.cpuTotalNs.a, out.cpuTotalNs.b, ms)} ms`, "", ...(rise ? ["▲ got slower. A rise without ▲ was not in nearly every part of B, or it follows the host or the traffic: the JSON report has the reason for each row.", ""] : []),
+  md.push("", `## ${lang}CPU per function${from ? ` (${from})` : ""}. App ${lang}CPU: ${arrow(out.cpuTotalNs.a, out.cpuTotalNs.b, ms)} ms`, "", ...(rise ? ["▲ got slower. A rise without ▲ was not in nearly every part of B, or it follows the host or the traffic: the JSON report has the reason for each row.", ""] : []),
     `| function | CPU ms (A → B) | share of app CPU (A → B) | ${counted ? "CPU per call" : "for the same work"} |${counted ? " calls (A → B) | CPU µs per call (A → B) |" : ""}`, `|---|---|---|---|${counted ? "---|---|" : ""}`,
     ...out.cpu.map((r) => `| ${cell(r)} | ${arrow(r.a.ns, r.b.ns, ms)} | ${arrow(r.a.share, r.b.share, share)} | ${r.ratio ? `${r.ratio.toFixed(2)}×` : r.a.ns ? "—" : "new"} |` +
       (counted ? ` ${r.a.calls} → ${r.b.calls} | ${arrow(r.a.nsPerCall, r.b.nsPerCall, perCall)} |` : "")))
@@ -831,7 +905,7 @@ export const fnNames = (s) => { let open = 0; return [...s].reduce((out, c) => {
 async function main(argv) {
   if (argv.includes("--help") || argv.includes("-h")) {
     const src = readFileSync(fileURLToPath(import.meta.url), "utf8")
-    console.log(src.slice(src.indexOf("// usage:"), src.indexOf("// Needs the agent's")).replace(/^\/\/ ?/gm, "").trimEnd())
+    console.log(src.slice(src.indexOf("// usage:"), src.indexOf("\nimport ")).replace(/^\/\/ ?/gm, "").trimEnd())
     return 0
   }
   const o = parseArgs(argv), arg = (k, d) => o[k] ?? d
@@ -849,7 +923,7 @@ async function main(argv) {
   if (/\/\/[^/]*@/.test(server)) throw new Error("--parca: no login in the address, it would show in logs. PRIOBY_TOKEN is sent as a bearer token")
   const p = parcaClient(server)
   // the whole name: shop is not shop-worker (Parca's regular expressions match anywhere in a name)
-  const out = { container: o.container, namespace: arg("namespace", null), ...await compareApp(p, { container: `^(?:${o.container})$`, namespace: arg("namespace"), a: side(o.a), b: side(o.b), fns: arg("fn") && fnNames(o.fn), match, top: Number(arg("top", 15)), failOver: arg("fail-over") }).catch((e) => { throw e.cause || e.name === "TimeoutError" ? new Error(`Parca at ${server} gave no complete answer (${e.cause?.code ?? e.cause?.message ?? "none in 2 minutes"}). Is this its address, and can this machine reach it?`) : e }) }
+  const out = { container: o.container, namespace: arg("namespace", null), ...await compareApp(p, { container: o.container, namespace: arg("namespace"), a: side(o.a), b: side(o.b), fns: arg("fn") && fnNames(o.fn), match, top: Number(arg("top", 15)), failOver: arg("fail-over") }).catch((e) => { throw e.cause || e.name === "TimeoutError" ? new Error(`Parca at ${server} gave no complete answer (${e.cause?.code ?? e.cause?.message ?? "none in 2 minutes"}). Is this its address, and can this machine reach it?`) : e }) }
   const only = o["fail-over"] == null, text = report(o.container, out, { only })
   console.log(text)
   const dir = resolve(arg("out", "results")), base = join(dir, `compare-${o.container.replace(/[^\w.-]+/g, "_")}-${new Date().toISOString().replace(/[:.]/g, "-")}`)
@@ -864,4 +938,6 @@ async function main(argv) {
   return only ? 0 : { pass: 0, slower: 1, unknown: 2 }[result]
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2)).then((code) => process.exit(code), (e) => { console.error(`could not compare: ${e.message}`); process.exit(2) })
+// whether a file is the program that was started, by its own path, through a link or piped into node ([eval1]): a gate that did nothing would pass
+export const isMain = (url) => { try { return url.endsWith("/[eval1]") || realpathSync(process.argv[1]) === realpathSync(fileURLToPath(url)) } catch { return false } }
+if (isMain(import.meta.url)) main(process.argv.slice(2)).then((code) => process.exit(code), (e) => { console.error(`could not compare: ${e.message}`); process.exit(2) })
