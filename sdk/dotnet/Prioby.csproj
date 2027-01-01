@@ -44,7 +44,7 @@
   <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">
     <Compile Include="Sdk.cs" />
     <!-- MIT; live EventPipe session on the app's own process, with stacks. Without its build files: libraries for Windows -->
-    <PackageReference Include="Microsoft.Diagnostics.NETCore.Client" Version="0.2.750501" />
+    <PackageReference Include="Microsoft.Diagnostics.NETCore.Client" Version="0.2.756701" />
     <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.2" ExcludeAssets="build;buildTransitive" />
     <!-- MIT; PRIOBY_COUNT: wraps the methods named there -->
     <PackageReference Include="Lib.Harmony" Version="2.4.2" />
