@@ -13,7 +13,7 @@ require (
 	github.com/zeebo/xxh3 v1.1.0
 	go.opentelemetry.io/ebpf-profiler v0.0.0-00010101000000-000000000000
 	golang.org/x/arch v0.32.0
-	golang.org/x/sys v0.49.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
