@@ -28,7 +28,7 @@ RUN GOOS=linux GOARCH=$TARGETARCH go build -ldflags "-X main.version=$VERSION" -
 FROM scratch AS binary
 COPY --from=build /prioby /prioby
 
-FROM debian:stable-slim@sha256:a64d9dbf633e2a2503afac76be521dc25d9b5765150b30d31a3914d4ae969cab
+FROM debian:stable-slim@sha256:09afc6087a444deec19abd798c3329eb75ced50e45e37455e4fe638ef4bc84db
 ARG VERSION=dev
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="prioby" \
